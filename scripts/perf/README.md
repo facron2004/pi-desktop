@@ -45,6 +45,7 @@ nobody can run is not an instrument.
 | `change-graph.mjs` | what the change graph's read asks git, and what it costs against a topological read | the whole-history order flags it passes (none), the git commands in flight at once, and the ratio |
 | `commit-read.mjs` | opening one commit in the history, twice | the git processes each read starts (the first starts what it needs, the second none) and that both readings are identical |
 | `git-nonrepo.mjs` | six git reads in a folder outside every repository, then the same reads in a repository and in that folder after a `git init` | the processes each read starts: **0** outside a repository (14 before, 1.49 s), more than 0 in one with at most 3 for its branch menu (5 before the two disk reads), and more than 0 again after the init |
+| `git-objects.mjs` | a review's file diffs and the two sides of a file in a commit, through the warm `cat-file` child (`src/main/git-objects.ts`) | one child for the review and **0** `git` processes a read, every byte equal to `git show`'s, a commit file diff **1** process (4 before), and a stopped child replaced on the next read |
 | `file-diff.mjs` | one changed file's diff, twice, then after an edit and after a stage | the git processes each read starts, and that a kept reading is identical |
 | `file-search.mjs` | the `@` menu: one walk, then five keystrokes | how many walks the keystrokes cost (zero after the kept one) and what a forgotten list does |
 | `remote-stream.mjs` | the phone's own markdown component over a growing answer | ms per answer size |

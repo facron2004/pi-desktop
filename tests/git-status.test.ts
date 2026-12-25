@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -27,8 +28,9 @@ import {
   unstageAll,
   unstageFile
 } from '../src/main/git'
+import { stopGitObjectHelpers } from '../src/main/git-objects'
 
-function fixture(): { root: string; git: (...args: string[]) => string; cleanup: () => void } {
+function fixture(): { root: string; git: (...args: string[]) => string; cleanup: () => Promise<void> } {
   const temp = realpathSync(os.tmpdir())
   const root = mkdtempSync(path.join(temp, 'pi-desktop-git-test-'))
   const git = (...args: string[]) =>
@@ -40,11 +42,14 @@ function fixture(): { root: string; git: (...args: string[]) => string; cleanup:
   return {
     root,
     git,
-    cleanup: () => {
+    cleanup: async (): Promise<void> => {
       const target = realpathSync(root)
       assert.equal(path.dirname(target), temp)
       assert.ok(path.basename(target).startsWith('pi-desktop-git-test-'))
-      rmSync(target, { recursive: true, force: true })
+      // A warm `cat-file` child holds this repository until it is stopped, and
+      // Windows refuses a delete while it does.
+      await stopGitObjectHelpers()
+      await rm(target, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
     }
   }
 }
@@ -69,7 +74,7 @@ test('untracked line counts preserve byte boundaries, empty files and the file l
     assert.equal(added.has('60'), true)
     assert.equal(added.get('60'), undefined)
   } finally {
-    cleanup()
+    await cleanup()
   }
 })
 
@@ -90,7 +95,7 @@ test('working-tree patches query the object format once for all empty files', as
     assert.equal(patch.text.split(`index 0000000..${hash}\n`).length - 1, 20)
     assert.match(patch.text, /\+hello\n/)
   } finally {
-    cleanup()
+    await cleanup()
   }
 })
 
@@ -123,7 +128,7 @@ test('working-tree counts compare HEAD to disk for staged, unstaged, renamed and
     assert.ok(renamedDiff.oldText.includes('line 1'))
     assert.ok(renamedDiff.newText.includes('new line'))
   } finally {
-    cleanup()
+    await cleanup()
   }
 })
 
@@ -139,7 +144,7 @@ test('working-tree counts include unstaged edits in a repository without a first
     assert.equal(getGitStats().spawns - before, 4)
     assert.deepEqual([status.files[0]?.added, status.files[0]?.removed], [3, 0])
   } finally {
-    cleanup()
+    await cleanup()
   }
 })
 
@@ -171,7 +176,7 @@ test('commit rename diffs preserve paths containing tabs and newlines', async ()
     assert.equal(diff.oldText, 'original content\n')
     assert.equal(diff.newText, 'original content\n')
   } finally {
-    cleanup()
+    await cleanup()
   }
 })
 
@@ -192,7 +197,7 @@ test('Git diff previews and patches stay within their UTF-8 byte budgets', async
     assert.equal(patch.truncated, true)
     assert.ok(Buffer.byteLength(patch.text, 'utf8') <= 1024 * 1024)
   } finally {
-    cleanup()
+    await cleanup()
   }
 })
 
@@ -216,7 +221,7 @@ test('commit patches are byte capped and oversized multibyte patch input is reje
     assert.equal(result.ok, false)
     assert.match(result.error ?? '', /patch is too large/i)
   } finally {
-    cleanup()
+    await cleanup()
   }
 })
 
@@ -280,7 +285,7 @@ test('single-file staging treats pathspec syntax as a literal filename', async (
     files = (await readStatus(root)).files
     assert.ok(files.every((file) => file.staged))
   } finally {
-    cleanup()
+    await cleanup()
   }
 })
 
@@ -319,7 +324,7 @@ test('file-scoped Git operations do not expand pathspec magic in a filename', {
     assert.equal(entries.get(magicFile), undefined)
     assert.equal(entries.get(otherFile)?.worktree, 'M')
   } finally {
-    cleanup()
+    await cleanup()
   }
 })
 
@@ -338,7 +343,7 @@ test('file-scoped Git operations accept filenames beginning with two dots', asyn
     assert.equal((await stageFile(root, file)).ok, true)
     assert.equal((await unstageFile(root, file)).ok, true)
   } finally {
-    cleanup()
+    await cleanup()
   }
 })
 
@@ -371,7 +376,7 @@ test('readStatus coalesces concurrent calls and detects detached HEAD', async ()
     assert.equal(postResult.files[0]?.staged, true)
     assert.equal(postResult.files[0]?.worktree, ' ')
   } finally {
-    cleanup()
+    await cleanup()
   }
 })
 
@@ -397,7 +402,7 @@ test('readCommitWorktreeDiff reads the renamed post-commit path and async applyP
     const reverted = await readCommitWorktreeDiff(root, renameCommit, 'after-rename.txt')
     assert.equal(reverted?.newText.replace(/\r\n/g, '\n'), 'line 1\nline 2\n')
   } finally {
-    cleanup()
+    await cleanup()
   }
 })
 
@@ -488,7 +493,7 @@ test('git error classification distinguishes non-repo folders from operational f
     const brokenDiff = await readFileDiff(root, 'unborn-staged.txt')
     assert.ok(brokenDiff.error, 'failed git show HEAD must surface diff.error instead of an all-added diff')
   } finally {
-    cleanup()
+    await cleanup()
   }
 })
 
@@ -537,7 +542,7 @@ test('the worktree root is found by walking up for .git', async () => {
         rmSync(worktree, { recursive: true, force: true })
       }
     }
-    cleanup()
+    await cleanup()
   }
 })
 
@@ -577,6 +582,6 @@ test('a status read can skip the line counts, and a second read fills them', asy
     assert.equal(withCounts?.added, 2)
     assert.equal(withCounts?.removed, 1)
   } finally {
-    cleanup()
+    await cleanup()
   }
 })

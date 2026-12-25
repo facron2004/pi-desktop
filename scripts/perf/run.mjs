@@ -557,7 +557,7 @@ const CHECKS = [
     name: 'file-diff',
     script: 'file-diff.mjs',
     budget: 'one changed file\'s diff starts git the first time and none after; an edit or a stage reads again',
-    baseline: '2 processes (358 ms) once and 0 (2 ms) after; an untracked file 1 then 0; an edit and a stage each start 2',
+    baseline: '1 process (358 ms) once and 0 (2 ms) after — the old side comes from the warm child — an untracked file 1 then 0, an edit and a stage each 1',
     check: (data) => {
       if (!data.first) return 'the diff case did not run'
       if (data.first.oldLines < 30) return `the old side has ${data.first.oldLines} lines, not the committed 30`
@@ -602,7 +602,7 @@ const CHECKS = [
     name: 'commit-read',
     script: 'commit-read.mjs',
     budget: 'opening a commit starts git processes the first time and none after, and the kept reading is identical',
-    baseline: '3 processes (336 ms) the first time and 0 (0 ms) after; a file inside it 4 then 0',
+    baseline: '3 processes (336 ms) the first time and 0 (0 ms) after; a file inside it 1 then 0 (4 before the warm child)',
     check: (data) => {
       if (!data.detail) return 'the commit detail did not run'
       if (data.detailAgain?.spawns !== 0) {
@@ -654,6 +654,55 @@ const CHECKS = [
         `${plain.spawns} processes and ${plain.ms} ms for six reads outside every repository`,
         `a repository ${repo.status?.spawns} for status and ${repo.branches?.spawns} for branches`,
         `${data.becameRepository?.afterInit?.spawns} after a git init`
+      ].join(', ')
+    }
+  },
+  {
+    name: 'git-objects',
+    script: 'git-objects.mjs',
+    budget: 'one warm child answers a review\'s object reads with the bytes `git show` returns, a commit\'s file diff starts one process, and a stopped child is replaced',
+    baseline: '1 child for 3 reads (235 ms for the first, 8 ms and 1 ms after) against 147 ms a `git show`; a commit file diff 1 process (4 before); 1 child again after a stop',
+    check: (data) => {
+      // Counts first: the child is the mechanism, and neither a per-read process
+      // nor a second child moves with the runner's load.
+      const review = data.review
+      if (!review) return 'the review case did not run'
+      if (review.first?.helpers !== 1) return `${review.first?.helpers} children for the first file view`
+      if (review.first?.spawns !== 0) {
+        return `${review.first.spawns} git processes for the first file view`
+      }
+      if (review.second?.spawns !== 0) {
+        return `${review.second?.spawns} git processes for a later file view`
+      }
+      if (review.second?.helpers !== 0) return 'a later file view started another child'
+      if (data.stats?.helpersStarted !== 1) return `${data.stats?.helpersStarted} children for the review`
+      if (!(data.stats?.reads >= 3)) return `${data.stats?.reads} reads through the child`
+      // The answer is the spawned one: a helper that quietly returned something
+      // else would be worse than the process it replaced.
+      if (data.direct?.matches !== true) return 'a read is not what `git show` returns'
+      if (data.direct?.absent !== true) return 'a missing object did not read as missing'
+      if (data.direct?.pairMatches !== true) return 'a two-spec read lost or mixed its objects'
+      if (data.direct?.unexpressible?.unavailable !== true) {
+        return 'a spec the child cannot carry was answered anyway'
+      }
+      if (review.binary?.binary !== true) return 'a binary side did not read as binary'
+      if (data.commit?.spawns !== 1) {
+        return `a commit's file diff started ${data.commit?.spawns} git processes`
+      }
+      if (!(data.commit?.oldLines > 0 && data.commit?.newLines > 0)) {
+        return 'a commit file diff lost a side'
+      }
+      if (data.afterStop?.helpers !== 1) return 'a read after the child stopped did not start a new one'
+      if (data.afterStop?.spawns !== 0) return 'a read after the child stopped started a git process'
+      return null
+    },
+    describe: (data) => {
+      const review = data.review ?? {}
+      return [
+        `${review.first?.helpers} child for ${data.stats?.reads} reads (` +
+          `${review.first?.ms} ms first, ${review.second?.ms} ms and ${review.again?.ms} ms after)`,
+        `a \`git show\` ${data.spawned?.text?.ms} ms`,
+        `a commit file diff ${data.commit?.spawns} process`
       ].join(', ')
     }
   },

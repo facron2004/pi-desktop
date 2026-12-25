@@ -1,19 +1,23 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, linkSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { addWorktree, createBranch, getGitStats, readBranches, readStatus, readFileDiff, removeWorktree, switchBranch } from '../src/main/git'
+import { stopGitObjectHelpers } from '../src/main/git-objects'
 
-function createTempDir(prefix: string): { dir: string; cleanup: () => void } {
+function createTempDir(prefix: string): { dir: string; cleanup: () => Promise<void> } {
   const temp = realpathSync(os.tmpdir())
   const dir = mkdtempSync(path.join(temp, prefix))
   return {
     dir,
-    cleanup: () => {
+    cleanup: async (): Promise<void> => {
       try {
-        rmSync(dir, { recursive: true, force: true })
+        // A warm `cat-file` child holds the repository until it is stopped.
+        await stopGitObjectHelpers()
+        await rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
       } catch {
         /* ignore */
       }
@@ -40,7 +44,7 @@ test('readBranches returns { isRepo: false } on non-git directories without thro
     assert.deepEqual(result.branches, [])
     assert.deepEqual(result.worktrees, [])
   } finally {
-    cleanup()
+    await cleanup()
   }
 })
 
@@ -65,7 +69,7 @@ test('readBranches returns { isRepo: true } and active branches on a real git re
     assert.ok(result.current)
     assert.equal(result.detached, false)
   } finally {
-    cleanup()
+    await cleanup()
   }
 })
 
@@ -93,7 +97,7 @@ test('the branch menu reads the worktree root and HEAD from disk, and a detached
     assert.equal(detached.current, undefined)
     assert.ok(detached.branches.every((branch) => branch.current === false))
   } finally {
-    cleanup()
+    await cleanup()
   }
 })
 
@@ -180,7 +184,7 @@ test('removeWorktree stops its runtime only after validating the registered targ
     assert.equal(existsSync(worktree), false)
   } finally {
     rmSync(worktree, { recursive: true, force: true })
-    cleanup()
+    await cleanup()
   }
 })
 
@@ -200,7 +204,7 @@ test('addWorktree rejects a project-local target whose name begins with two dots
     assert.equal(existsSync(target), false)
   } finally {
     rmSync(target, { recursive: true, force: true })
-    cleanup()
+    await cleanup()
   }
 })
 
@@ -228,7 +232,7 @@ test('countUntracked bounds reading: large files > 512KB count as 1 line without
     assert.ok(largeFile)
     assert.equal(largeFile.added, 1)
   } finally {
-    cleanup()
+    await cleanup()
   }
 })
 
@@ -245,7 +249,7 @@ test('readFileDiff treats large file > 2MB gracefully as binary', async () => {
     assert.equal(diff.oldText, '')
     assert.equal(diff.newText, '')
   } finally {
-    cleanup()
+    await cleanup()
   }
 })
 
@@ -269,7 +273,7 @@ test('readFileDiff does not follow a directory link outside the repository', asy
     assert.equal(diff.newText, '')
     assert.doesNotMatch(diff.newText, /private external content/)
   } finally {
-    cleanup()
+    await cleanup()
     rmSync(outside, { recursive: true, force: true })
   }
 })
@@ -294,7 +298,7 @@ test('readFileDiff does not read a hard link to a file outside the repository', 
     assert.equal(diff.newText, '')
     assert.doesNotMatch(diff.newText, /private external content/)
   } finally {
-    cleanup()
+    await cleanup()
     rmSync(outside, { force: true })
   }
 })
@@ -315,7 +319,7 @@ test('readBranches never reuses a pre-write in-flight promise after a git branch
     assert.equal(postResult.current, 'feature/post-write')
     assert.equal(postResult.branches.some((branch) => branch.name === 'feature/post-write'), true)
   } finally {
-    cleanup()
+    await cleanup()
   }
 })
 
@@ -340,6 +344,6 @@ test('removeWorktree matches registered worktree paths case-insensitively on Win
     assert.equal(existsSync(worktree), false)
   } finally {
     rmSync(worktree, { recursive: true, force: true })
-    cleanup()
+    await cleanup()
   }
 })

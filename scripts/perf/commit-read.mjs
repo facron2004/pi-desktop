@@ -14,7 +14,8 @@
  */
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -25,9 +26,20 @@ const esbuild = require('esbuild')
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const out = mkdtempSync(path.join(tmpdir(), 'commit-read-'))
 const bundle = path.join(out, 'git.cjs')
+const entry = path.join(out, 'entry.ts')
 
+// One bundle that re-exports both modules, so the script can stop the warm
+// `cat-file` child before it removes the repository the child holds.
+writeFileSync(
+  entry,
+  [
+    `export * from ${JSON.stringify(path.join(root, 'src', 'main', 'git.ts'))}`,
+    `export * from ${JSON.stringify(path.join(root, 'src', 'main', 'git-objects.ts'))}`,
+    ''
+  ].join('\n')
+)
 await esbuild.build({
-  entryPoints: [path.join(root, 'src', 'main', 'git.ts')],
+  entryPoints: [entry],
   bundle: true,
   format: 'cjs',
   platform: 'node',
@@ -36,7 +48,7 @@ await esbuild.build({
   alias: { '@shared': path.join(root, 'src', 'shared') }
 })
 
-const { getGitStats, readCommitDetail, readCommitFileDiff } = require(bundle)
+const { getGitStats, readCommitDetail, readCommitFileDiff, stopGitObjectHelpers } = require(bundle)
 const repo = path.join(out, 'repo')
 mkdirSync(repo, { recursive: true })
 const git = (...args) =>
@@ -85,7 +97,9 @@ const readings = {
   }
 }
 console.log(JSON.stringify(readings, null, 2))
-rmSync(out, { recursive: true, force: true })
+// The warm `cat-file` child holds this fixture until it is stopped.
+await stopGitObjectHelpers()
+await rm(out, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
 
 assert.ok(detail.value, 'the commit detail was not read')
 assert.ok(file.value, 'the commit file diff was not read')

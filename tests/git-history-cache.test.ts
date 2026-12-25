@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, utimesSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -13,6 +14,7 @@ import {
   readLog,
   stageFile
 } from '../src/main/git'
+import { stopGitObjectHelpers } from '../src/main/git-objects'
 
 /**
  * The commit dialog and the history dialog read history, and a git process start
@@ -25,7 +27,7 @@ import {
  * starts one.
  */
 
-function fixture(): { root: string; git: (...args: string[]) => string; cleanup: () => void } {
+function fixture(): { root: string; git: (...args: string[]) => string; cleanup: () => Promise<void> } {
   const temp = realpathSync(os.tmpdir())
   const root = mkdtempSync(path.join(temp, 'pi-desktop-history-test-'))
   const git = (...args: string[]) =>
@@ -39,11 +41,14 @@ function fixture(): { root: string; git: (...args: string[]) => string; cleanup:
   return {
     root,
     git,
-    cleanup: () => {
+    cleanup: async (): Promise<void> => {
       const target = realpathSync(root)
       assert.equal(path.dirname(target), temp)
       assert.ok(path.basename(target).startsWith('pi-desktop-history-test-'))
-      rmSync(target, { recursive: true, force: true })
+      // A warm `cat-file` child holds this repository until it is stopped, and
+      // Windows refuses a delete while it does.
+      await stopGitObjectHelpers()
+      await rm(target, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
     }
   }
 }
@@ -75,7 +80,7 @@ test('history retains recently used roots and pages when older readings are evic
     assert.equal((await readCost(() => readLog(root, 1))).spawns, 0)
     assert.equal((await readCost(() => readLog(root, 2))).spawns, 1)
   } finally {
-    cleanup()
+    await cleanup()
   }
 })
 
@@ -97,7 +102,7 @@ test('a change graph notices an in-place tag move in the final partial batch', a
     assert.ok(moved.spawns > 0)
     assert.ok(moved.value.find(row => row.fullHash === second)?.refs?.some(ref => ref.name === '134'))
   } finally {
-    cleanup()
+    await cleanup()
   }
 })
 
@@ -135,7 +140,7 @@ test('a log is kept while the refs are unchanged, and reread when a commit moves
     assert.deepEqual(windows.value[2], windows.value[0])
     assert.equal(windows.spawns, 2, 'only matching windows share an in-flight read')
   } finally {
-    cleanup()
+    await cleanup()
   }
 })
 
@@ -164,7 +169,7 @@ test('a change graph is kept while the refs are unchanged, and reread when a bra
     )
     assert.ok(third.spawns > 0, 'the branch did not invalidate the graph')
   } finally {
-    cleanup()
+    await cleanup()
   }
 })
 
@@ -196,6 +201,6 @@ test('a commit is read once: the hash names one tree forever', async () => {
     assert.equal(missing.value, null)
     assert.ok(missing.spawns > 0, 'a commit that does not exist is asked for')
   } finally {
-    cleanup()
+    await cleanup()
   }
 })

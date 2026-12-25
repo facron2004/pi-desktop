@@ -7,6 +7,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { applyPatch as applyTextPatch, createTwoFilesPatch, diffLines, OMIT_HEADERS } from 'diff'
 import { TURN_UNDO_FILE_BYTES, TURN_UNDO_TOTAL_BYTES, type TurnUndoEdit, type TurnUndoFile, type TurnUndoPreview } from '@shared/turn-undo'
+import { readGitObject } from './git-objects'
 import type {
   GitBranch,
   GitBranches,
@@ -171,6 +172,56 @@ async function git(root: string, args: string[], timeoutMs = STATUS_TIMEOUT_MS):
       stderr: formatGitFailure(error)
     }
   }
+}
+
+/** One revision's bytes, or why there are none. */
+interface RevisionReading {
+  buffer: Buffer | null
+  /** git says it holds no such object (a file that HEAD does not have yet). */
+  missing: boolean
+  stderr: string
+}
+
+/**
+ * A revision's content, through the warm `cat-file` child when it can answer.
+ *
+ * `git show <revision>` costs a process — 150–200 ms measured — and the child
+ * answers the same question in 4–8 ms (see `./git-objects.ts`). A spec the child
+ * cannot express, and a child that stopped, keep the process, so the answer is
+ * the same either way.
+ */
+async function readRevision(root: string, revision: string): Promise<RevisionReading> {
+  const read = await readGitObject(root, revision)
+  if (read.buffer) return { buffer: read.buffer, missing: false, stderr: '' }
+  // The child answers `missing` both for a path git cannot resolve and for an
+  // object that is there but unreadable — a corrupt or removed blob — and only a
+  // process tells them apart: `git show` says "does not exist in 'HEAD'" for the
+  // first and "bad object" for the second, and the pane shows the second rather
+  // than drawing a corrupt file as all-added. So the rare answer keeps the
+  // process; the reads that hit are the ones the child carries.
+  const shown = await git(root, ['show', revision])
+  if (shown.code === 0) return { buffer: Buffer.from(shown.stdout, 'utf8'), missing: false, stderr: '' }
+  return { buffer: null, missing: isMissingInHeadError(shown.stderr), stderr: shown.stderr }
+}
+
+/**
+ * A commit's first parent, read from the commit object itself.
+ *
+ * A commit object begins with its tree and one `parent` line per parent, so the
+ * first line under the header is the first parent — the same commit
+ * `rev-parse <hash>^` names, without the process. A layout the child cannot read
+ * keeps the spawned lookup.
+ */
+async function firstParentOf(root: string, hash: string): Promise<string | undefined> {
+  const read = await readGitObject(root, hash)
+  if (read.buffer) {
+    const match = /^parent ([0-9a-f]{40,64})$/m.exec(read.buffer.toString('utf8'))
+    return match?.[1]
+  }
+  if (!read.unavailable) return undefined
+  const rev = await git(root, ['rev-parse', '--verify', `${hash}^`])
+  const parent = rev.code === 0 ? rev.stdout.trim() : ''
+  return parent || undefined
 }
 
 /**
@@ -1657,16 +1708,16 @@ async function readFileDiffNow(
   let oldTruncated = false
   let binary = false
   if (!untracked) {
-    const shown = await git(root, ['show', `HEAD:${oldPath.replace(/\\/g, '/')}`])
-    if (shown.code === 0) {
-      if (shown.stdout.includes('\u0000')) {
+    const shown = await readRevision(root, `HEAD:${oldPath.replace(/\\/g, '/')}`)
+    if (shown.buffer) {
+      if (shown.buffer.includes(0)) {
         binary = true
       } else {
-        const capped = capText(shown.stdout)
+        const capped = capText(shown.buffer.toString('utf8'))
         oldText = capped.text
         oldTruncated = capped.truncated
       }
-    } else if (!isMissingInHeadError(shown.stderr)) {
+    } else if (!shown.missing) {
       return {
         ...blank,
         status: letters,
@@ -2100,8 +2151,8 @@ async function commitSides(
   const posix = filePath.replace(/\\/g, '/')
 
   const showSide = async (revision: string): Promise<string> => {
-    const shown = await git(root, ['show', revision])
-    return shown.code === 0 ? shown.stdout : ''
+    const shown = await readRevision(root, revision)
+    return shown.buffer ? shown.buffer.toString('utf8') : ''
   }
 
   let oldRaw = ''
@@ -2109,12 +2160,17 @@ async function commitSides(
   if (against === 'parent') {
     // A pathspec would make git call the rename an addition (the old path is not
     // in the pathspec), so the whole commit's name-status is read instead.
-    const nameStatus = await git(root, ['-c', 'core.quotepath=false', 'show', '--name-status', '--format=', '-M', '-z', hash])
+    const [nameStatus, committedSide, parent] = await Promise.all([
+      git(root, ['-c', 'core.quotepath=false', 'show', '--name-status', '--format=', '-M', '-z', hash]),
+      // The new side is named by the pathspec alone, so it does not wait for the
+      // rename lookup; and the parent comes from the commit object, not a process.
+      showSide(`${hash}:${posix}`),
+      firstParentOf(root, hash)
+    ])
     const entry = parseNameStatus(nameStatus.stdout).get(filePath)
     const oldPath = (entry?.oldPath ?? filePath).replace(/\\/g, '/')
-    const parent = await git(root, ['rev-parse', '--verify', `${hash}^`])
-    if (parent.code === 0) oldRaw = await showSide(`${hash}^:${oldPath}`)
-    newRaw = await showSide(`${hash}:${posix}`)
+    if (parent) oldRaw = await showSide(`${parent}:${oldPath}`)
+    newRaw = committedSide
   } else {
     // Commit → working tree: the commit already stores the file at its
     // post-commit path (`posix`), while the disk is the new side.

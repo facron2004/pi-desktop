@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import https from 'node:https'
 import { syncBuiltinESMExports } from 'node:module'
@@ -10,6 +11,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { registerIpc } from '../src/main/ipc'
+import { stopGitObjectHelpers } from '../src/main/git-objects'
 import type { IpcContext } from '../src/main/ipc'
 import { SessionSupervisor } from '../src/main/pi/supervisor'
 import { properLockfile } from '../src/main/proper-lockfile'
@@ -439,7 +441,11 @@ for (const scenario of ['nested', 'sibling', 'settings-error', 'replacement'] as
 
 test('Git review targets the selected repository-relative file from a nested workspace', async (t) => {
   const root = mkdtempSync(path.join(realpathSync(tmpdir()), 'pi-nested-git-review-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
+  t.after(async () => {
+    // The warm `cat-file` child holds this repository until it is stopped.
+    await stopGitObjectHelpers()
+    await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+  })
   const workspace = path.join(root, 'sub')
   const selectedPath = 'sub/notes.txt'
   const selected = path.join(root, selectedPath)

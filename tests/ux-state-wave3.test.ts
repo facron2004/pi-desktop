@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type {
@@ -23,6 +24,7 @@ import { extractPlan } from '../src/renderer/src/lib/plan'
 import { applyEvent, type AssistantItem, type ThreadItem, type ToolItem } from '../src/renderer/src/lib/thread'
 import { getFileSearchStats, invalidateFileSearchWalk, searchWorkspaceFiles } from '../src/main/file-search'
 import { getGitStats, readFileDiff, readPatch, readStatus } from '../src/main/git'
+import { stopGitObjectHelpers } from '../src/main/git-objects'
 
 /* ------------------------------------------------------------------ *
  * Browser/preload harness for store-level Wave 3 regression tests.
@@ -1256,14 +1258,15 @@ test('ux-perf: readStatus coalesces concurrent reads, and readFileDiff/readPatch
     writeFileSync(path.join(root, 'tracked.txt'), 'one\ntwo\nthree\n')
     writeFileSync(path.join(root, 'untracked.txt'), 'fresh file\n')
 
-    // Concurrent readFileDiff misses for the same file share one read (2 spawns instead of 4).
+    // Concurrent readFileDiff misses for the same file share one read: one status
+    // read, and the old side comes from the warm `cat-file` child.
     const beforeCoalesce = getGitStats().spawns
     const [d1, d2] = await Promise.all([
       readFileDiff(root, 'tracked.txt'),
       readFileDiff(root, 'tracked.txt')
     ])
     const coalesceSpawns = getGitStats().spawns - beforeCoalesce
-    assert.equal(coalesceSpawns, 2, 'concurrent uncached readFileDiff calls should share one status + show')
+    assert.equal(coalesceSpawns, 1, 'concurrent uncached readFileDiff calls should share one status read')
     assert.equal(d1.newText, 'one\ntwo\nthree\n')
     assert.deepEqual(d1, d2)
 
@@ -1283,7 +1286,7 @@ test('ux-perf: readStatus coalesces concurrent reads, and readFileDiff/readPatch
     const beforeSnapshotTracked = getGitStats().spawns
     const modifiedDiff = await readFileDiff(root, 'tracked.txt')
     const trackedSpawns = getGitStats().spawns - beforeSnapshotTracked
-    assert.equal(trackedSpawns, 1, 'tracked readFileDiff with fresh status snapshot only needs git show HEAD')
+    assert.equal(trackedSpawns, 0, 'tracked readFileDiff with a fresh status snapshot reads the old side from the warm child')
     assert.equal(modifiedDiff.oldText, 'one\ntwo\n')
     assert.equal(modifiedDiff.newText, 'one\ntwo\nthree\nfour\n')
 
@@ -1300,7 +1303,9 @@ test('ux-perf: readStatus coalesces concurrent reads, and readFileDiff/readPatch
     assert.equal(singlePatchSpawns, 1, 'single-file readPatch with fresh status snapshot skips extra git status')
     assert.match(patch.text, /\+four/)
   } finally {
-    rmSync(realpathSync(root), { recursive: true, force: true })
+    // The warm child holds this repository until it is stopped.
+    await stopGitObjectHelpers()
+    await rm(realpathSync(root), { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
   }
 })
 

@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, realpathSync, utimesSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { getGitStats, readCommitDetail, readCommitFileDiff, readCommitPatch, readFileDiff } from '../src/main/git'
+import { stopGitObjectHelpers } from '../src/main/git-objects'
 
 /**
  * A file's worktree diff is kept while HEAD, the index and the file are unchanged.
@@ -15,7 +17,7 @@ import { getGitStats, readCommitDetail, readCommitFileDiff, readCommitPatch, rea
  * changed. An edit, a stage or a commit moves the signature and reads again.
  */
 
-function fixture(): { root: string; git: (...args: string[]) => string; cleanup: () => void } {
+function fixture(): { root: string; git: (...args: string[]) => string; cleanup: () => Promise<void> } {
   const temp = realpathSync(os.tmpdir())
   const root = mkdtempSync(path.join(temp, 'pi-desktop-diff-cache-test-'))
   const git = (...args: string[]) =>
@@ -29,11 +31,14 @@ function fixture(): { root: string; git: (...args: string[]) => string; cleanup:
   return {
     root,
     git,
-    cleanup: () => {
+    cleanup: async (): Promise<void> => {
       const target = realpathSync(root)
       assert.equal(path.dirname(target), temp)
       assert.ok(path.basename(target).startsWith('pi-desktop-diff-cache-test-'))
-      rmSync(target, { recursive: true, force: true })
+      // A warm `cat-file` child holds this repository until it is stopped, and
+      // Windows refuses a delete while it does.
+      await stopGitObjectHelpers()
+      await rm(target, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
     }
   }
 }
@@ -90,7 +95,7 @@ test('a file diff is read once, and an edit or a stage reads it again', async ()
     assert.ok(afterCommit.spawns > 0, 'a commit did not invalidate the reading')
     assert.ok(afterCommit.value.newText.includes('six'))
   } finally {
-    cleanup()
+    await cleanup()
   }
 })
 
@@ -130,9 +135,11 @@ test('commit metadata skips eager patch generation, loads commit patches lazily,
         readCommitFileDiff(root, hash, 'tracked.txt')
       ])
     )
-    assert.equal(concurrentFileDiff.spawns, 4, 'concurrent readCommitFileDiff calls coalesce into one read')
+    // One name-status read for the commit; the parent commit and both sides come
+    // from the warm `cat-file` child (`scripts/perf/git-objects.mjs` holds it).
+    assert.equal(concurrentFileDiff.spawns, 1, 'concurrent readCommitFileDiff calls coalesce into one read')
     assert.equal(concurrentFileDiff.value[0]?.newText, 'one\ntwo\nthree\nfour\n')
   } finally {
-    cleanup()
+    await cleanup()
   }
 })

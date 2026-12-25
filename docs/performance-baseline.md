@@ -44,6 +44,8 @@ under load, which is why the gate holds counts where a count exists.
 | `git status` in a folder that is not a repository | 239–256 ms, 4 processes | **3 ms, 0 processes** | ≈70x |
 | the six git reads a project refresh makes in a folder outside every repository | 14 processes, 1.49 s | **0 processes, 14 ms** | ≈100x |
 | a repository's branch menu, one branch and one worktree | 5 processes | **3 processes** | 2 fewer |
+| a changed file's old side, one file view | 1 `git show` process (147–177 ms) | **4–12 ms** through one warm `cat-file` child | 15–40x |
+| a file inside a commit, both sides | 4 processes (700–900 ms) | **1 process** (≈180 ms) | 4–5x |
 | the phone's streaming frames, 60 frames of one answer | 6 000 row re-renders | **60** | 100x |
 | the phone's snapshot refresh | the whole transcript rebuilt | **only the rows that changed** | `session-state.ts` |
 | the phone's first render, a 100-message conversation | 149 ms | **80 ms** (one page of turns) | 1.9x |
@@ -102,6 +104,8 @@ of counts, and the index a listing builds is now remembered across launches.
 | re-opening the commit history / the log (refs unchanged) | 185–320 ms | **2–19 ms, 0 git processes** | **40–100x** |
 | re-opening a commit in the history (immutable) | 336–857 ms, 3–4 processes | **0 ms, 0 processes** | **∞** |
 | re-opening a changed file's diff (nothing changed since) | 358 ms, 2 processes | **2 ms, 0 processes** | **∞** |
+| a changed file's first diff — its old side from HEAD | 358 ms, 2 processes | **1 process**, the old side **4–12 ms** from the warm child | 2 fewer, then 15–40x a read |
+| a file inside a commit (both sides) | 700–900 ms, 4 processes | **1 process** (≈180 ms) | **4–5x** |
 | the `@` menu: five keystrokes after one walk (2 400 files) | ~110 ms each, a walk each | **3–4 ms each, no walk** | **~30x per keystroke** |
 | a text search after an `@` walk (2 400 files) | walked the project again | **no walk; only the files are read** | `file-search.mjs` |
 | the picture page after an `@` walk | walked the project again | **no walk; only the pictures are sized** | `tests/fs-read.test.ts` |
@@ -2218,6 +2222,56 @@ assertion holds the number), and the two it no longer starts are 150–200 ms ea
 on this machine. What remains is the list itself (`for-each-ref`, which carries
 each branch's upstream, tip and subject) and the per-worktree dirty count.
 
+### The old side of a diff comes from a warm child
+
+Every changed file the Review page draws reads its old side from HEAD —
+`git show HEAD:<path>`, one process a file, **147–177 ms measured** on this
+machine for a file of 39–209 KB. The read itself is nothing; the process is all
+of it. `git cat-file --batch` asks the same question over a pipe and answers in
+**4–12 ms**, so the app keeps one child per worktree (`src/main/git-objects.ts`):
+the first read pays its start-up (169–202 ms measured, about what the `git show`
+it replaces costs) and every read after it is the read.
+
+| one review session: five `readFileDiff` calls | before | now |
+| --- | --- | --- |
+| `git` processes for the old sides | **5** (one `git show` a view) | **0** — one child, started by the first view |
+| the first file view | 147–177 ms | 169–202 ms (the child's start-up) |
+| every file view after it | 147–177 ms | **4–12 ms** |
+| the same old side, byte for byte | — | identical to `git show`'s |
+
+The child is killed after an idle minute and started again for the next read, so
+it never outlives the work; a reply that cannot be framed ends it, because a
+helper that guesses is worse than a process per read. It refuses what it cannot
+express (a path with a newline) and anything over the buffer a spawned read
+carries, so those callers keep their process and the answer stays what it was.
+
+**A file inside a commit went from four processes to one.** `commitSides` used to
+ask for the commit's name-status, its parent (`rev-parse --verify <hash>^`),
+the parent's side of the file and the commit's side — three of them object reads.
+The parent commit is in the commit object itself (its first `parent` line, the
+same commit `rev-parse` names) and both sides come from the child, so a file in
+the history reads in about the time one process costs:
+
+| one file in a commit | before | now |
+| --- | --- | --- |
+| processes started | **4** | **1** (the name-status read) |
+| both sides, 4 000/4 010 lines | reads in sequence | identical bytes |
+
+**A missing object still keeps the process.** The batch protocol answers `missing`
+both for a path git cannot resolve and for an object that is there but unreadable
+— a corrupt or removed blob — and only a process tells them apart (`does not
+exist in 'HEAD'` against `bad object`). A corrupt file must read as an error, not
+as an all-added diff, so the rare answer takes the spawned `git show` and the
+hits are what the child carries. `tests/git-status.test.ts` holds that case with
+a blob deleted from the object store.
+
+Instrument: `scripts/perf/git-objects.mjs` — it holds the counts (one child for a
+review, no `git` process for a revision read, a commit file's one process), the
+bytes (equal to `git show`'s for text, binary and large sides, both sides of a
+commit), and a stopped child being replaced. `tests/git-objects.test.ts` holds
+the protocol: a missing object, a spec with a newline, several specs in order,
+concurrent callers sharing one child, and a folder that is not a repository.
+
 ### The change graph's read
 
 「变更图谱」 reads the newest fifty commits across every ref, and the lanes need
@@ -2451,16 +2505,18 @@ mean the disk stopped being a disk, and a budget that claimed it would be a lie.
 
 So the objective is read as: **keep taking the fixed overhead out**, because that
 is where three and four orders of magnitude live, and hold every win with a count
-in the gate rather than with a stopwatch. This round removed fourteen process
-starts from a project refresh in a folder that is not a repository (above). What
-is left on the same principle is in *Open leads*, with its numbers.
+in the gate rather than with a stopwatch. Two rounds have taken fourteen process
+starts out of a project refresh in a folder that is not a repository, and put the
+object reads of a review on one warm child (both above). What is left on the same
+principle is in *Open leads*, with its numbers.
 
 The per-action ledger this round leaves behind — what one click or one refresh
 still starts, and where a removed process would show up:
 
 | one action | processes now | the read keeps |
 | --- | --- | --- |
-| a changed file's diff, first read | 2 (358 ms) | the same diff, 0 after |
+| a changed file's diff, first read | the status read the page makes first, then 4–12 ms for the old side in a warm child | the same diff, 0 after |
+| a file inside a commit | 1 (the name-status read; the sides and the parent come from the child) | the same file, 0 after |
 | opening a commit in the history | 3–4 (336–857 ms) | the same commit, 0 after |
 | the branch menu | 3 (5 before this round) | nothing between opens |
 | a status refresh with the ± counts | 2 | — |
@@ -2476,6 +2532,20 @@ Measured, written down, and not taken yet — so the next round starts from a
 number instead of walking the code again. Nothing here is a promise; each one
 was measured once, on an otherwise busy machine where noted.
 
+- **The first file view pays the warm child's start-up.** It is 169–202 ms,
+  against 147–177 ms for the `git show` it replaces — a wash for the first read
+  and 15–40× for every read after it. Warming the child when the Review page
+  opens (the reader saying they are about to look at diffs) would take the first
+  read to 4–12 ms for one background process, idle-stopped after a minute. That
+  is a speculative start, so it wants a decision rather than a guess; the trigger
+  would be `git:status` with counts, which is the read those panels make.
+- **Opening a commit still starts three processes**, and they are all diffs the
+  object child cannot answer: the metadata and name-status (`git show
+  --name-status`), the ± counts (`git show --numstat`) and the patch (`git show
+  -p`). A warm `git diff-tree --stdin` would answer them over one pipe the way
+  `cat-file` answers objects — measured 4–12 ms a read against 147–177 ms a
+  process — but it is a second protocol and a second child per repository, so it
+  is its own round.
 - **A branch menu's readings are not kept between opens.** Two of its five
   processes are gone (above); the three left are `for-each-ref refs/heads`,
   `worktree list --porcelain` and one `status` per worktree, and 497–518 ms for a
@@ -2685,9 +2755,10 @@ times the measured headroom where only a number can be measured:
 | `search-index` | the sidebar's content search stays bounded, and a later query of the same library reads no file again | 800 ms for an 8 MB search (25 ms with the parallel candidate scan), and 0 files read by a later query (8 ms) |
 | `mirror-stream` | the live answer is joined when a reader asks, not on every delta | at least 20x cheaper than joining per delta (198x) |
 | `file-search` | the `@` menu per keystroke | one walk answers the next queries (5 keystrokes: 0 walks, 3–4 ms each), and a forgotten list walks again |
-| `file-diff` | one changed file's diff | the first read starts git, a second read of an unchanged file starts none, and an edit or a stage reads again (2 processes / 358 ms once, 0 / 2 ms after) |
-| `commit-read` | opening a commit in the history | the first read starts the git processes it needs, re-opening it starts none, and the kept reading is identical (3 processes / 336 ms once, 0 / 0 ms after; a file inside it 4 then 0) |
+| `file-diff` | one changed file's diff | the first read starts git, a second read of an unchanged file starts none, and an edit or a stage reads again (**1** process / 358 ms once — the old side comes from the warm child — 0 / 2 ms after) |
+| `commit-read` | opening a commit in the history | the first read starts the git processes it needs, re-opening it starts none, and the kept reading is identical (3 processes / 336 ms once, 0 / 0 ms after; a file inside it **1** then 0 — it was 4) |
 | `git-nonrepo` | a folder outside every repository never starts git, a repository still does, and its branch menu asks the disk what the disk knows | 0 processes for six reads (14 before, 1.49 s), a repository 2 for status and at most 3 for branches (5 before), 2 again after that folder's `git init` |
+| `git-objects` | one warm `cat-file` child answers a review's object reads, a commit's file diff is one process, and a stopped child is replaced | 1 child for 3 reads (169–202 ms first, 4–12 ms after) against 147–177 ms a `git show`, every byte equal to `git show`'s, a commit file diff 1 process (4 before), 1 child again after a stop |
 | `change-graph` | the change graph's read asks git for no whole-history order, in one batch of git commands, and a re-opened graph starts no process | no order flag, every git command overlapping, at least 1.5x cheaper than a topological read (2.2–3.1x), and 0 processes for the re-opened read |
 | `session-list` | a listing after a turn extends the metadata, a refresh that names the changed file reads only that one, a cold listing opens each conversation once and resolves no path, a launch answers its first listing from the saved index, the phone's home screen answers every project from one listing, and a library larger than the caches' old bounds stays warm | 0 files read again after the append, 1 conversation read and 0 parsed by the refresh, 1 open and 0 realpaths per conversation on a cold listing, 0 conversations parsed by the launch after the index, 1 listing for 24 projects against 24 (the same 1 440 rows), and 0 files and 0 paths read again by a second listing of 6 000 conversations |
 | `usage-index` | a launch's Usage page reads no conversation the saved index holds and reports exactly the cold totals | 0 opens, 0 path resolutions, and identical totals (61 ms against 181 ms cold for 200 conversations) |

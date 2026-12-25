@@ -7,6 +7,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { sanitizeUrl } from '../src/main/mcp'
 import { readCommitDetail, readCommitFileDiff } from '../src/main/git'
+import { stopGitObjectHelpers } from '../src/main/git-objects'
 import { MAX_FILE_BYTES, registerIpc } from '../src/main/ipc'
 import { encodeWorkspaceDir } from '../src/main/sessions'
 import { editorLaunchSpec, spawnEditor, windowsEditorLaunchSpec } from '../src/main/editor-launch'
@@ -173,6 +174,8 @@ test('readCommitDetail and readCommitFileDiff correctly parse UTF-8 filenames wi
     assert.equal(diff.newText.includes('CV de développeur'), true)
   } finally {
     try {
+      // The warm `cat-file` child holds this repository until it is stopped.
+      await stopGitObjectHelpers()
       rmSync(tempDir, { recursive: true, force: true })
     } catch {
       /* ignore */
