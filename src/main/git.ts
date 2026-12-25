@@ -26,19 +26,22 @@ import type {
 
 const run = promisify(execFile)
 
-/** Processes started for a git read, and answers served from a kept reading. */
+/** Processes started for a git read, answers served from a kept reading, and reads the walk answered. */
 let gitSpawns = 0
 let gitCachedReads = 0
+let gitRuledOutReads = 0
 
 /**
  * What the git reads have cost this process.
  *
  * A process start is most of what a git call costs (150–200 ms on the developer's
  * machine, measured with `git --version`), so a gate on the history reads holds
- * these counts rather than a stopwatch.
+ * these counts rather than a stopwatch. `ruledOut` counts the reads a folder
+ * outside every repository answered from the disk walk — the work a process used
+ * to be started for and could only fail at.
  */
-export function getGitStats(): { spawns: number; cachedReads: number } {
-  return { spawns: gitSpawns, cachedReads: gitCachedReads }
+export function getGitStats(): { spawns: number; cachedReads: number; ruledOut: number } {
+  return { spawns: gitSpawns, cachedReads: gitCachedReads, ruledOut: gitRuledOutReads }
 }
 
 const STATUS_TIMEOUT_MS = 10_000
@@ -104,10 +107,50 @@ export function isMissingInHeadError(stderr: string): boolean {
 }
 
 /**
+ * What git answers in a folder outside every repository, without being started.
+ *
+ * Text and exit code are git's own, so every reader's existing handling —
+ * `isNotGitRepositoryError`, "This folder is not a git repository.", an empty
+ * log, `isRepo: false` — sees exactly what it saw when a process said it. The
+ * spawn counter is deliberately untouched: nothing was started.
+ */
+const NOT_A_REPOSITORY_OUTPUT: GitOutput = {
+  code: 128,
+  stdout: '',
+  stderr: 'fatal: not a git repository (or any of the parent directories): .git\n'
+}
+
+/**
+ * Whether a read in this folder cannot find a repository at all.
+ *
+ * A folder outside every worktree pays 150–200 ms of process start per git read
+ * to be told it is not a repository — 14 processes and about 1.5 s across a
+ * project refresh (status, line counts, branches, log, change graph), all of it
+ * answering a question the `stat` walk above already answered. `GIT_DIR` and
+ * `GIT_WORK_TREE` are the one way a checkout can live away from its worktree, and
+ * the walk cannot see those, so an environment that sets either keeps the
+ * spawning door.
+ */
+async function outsideEveryRepository(root: string): Promise<boolean> {
+  if (!root || process.env.GIT_DIR || process.env.GIT_WORK_TREE) return false
+  if ((await findGitWorktreeRoot(root)) !== undefined) return false
+  // A folder that is not there is a different answer, and git's own wording for
+  // it ("cannot change to …") is what a reader sees, so it keeps the process.
+  return stat(root).then(
+    () => true,
+    () => false
+  )
+}
+
+/**
  * Run git in a directory without letting a missing binary or a non-zero exit
  * become an exception. Every caller decides what a failure means.
  */
 async function git(root: string, args: string[], timeoutMs = STATUS_TIMEOUT_MS): Promise<GitOutput> {
+  if (await outsideEveryRepository(root)) {
+    gitRuledOutReads += 1
+    return { ...NOT_A_REPOSITORY_OUTPUT }
+  }
   gitSpawns += 1
   try {
     const { stdout, stderr } = await run('git', ['-C', root, ...args], {
@@ -870,6 +913,29 @@ async function headCommitFromFiles(dirs: GitDirs): Promise<string | undefined> {
       if (name === refName && isCommit(oid)) return oid
     }
     return undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The branch HEAD is on, read from `.git/HEAD` instead of `git branch --show-current`.
+ *
+ * `ref: refs/heads/<name>` is a branch — born or unborn — and a commit id is a
+ * detached HEAD, which the menu reports with no branch (`{ branch: undefined }`).
+ * A file that says neither, or cannot be read, answers `undefined`: that is a
+ * layout this walk does not cover, and the caller asks git rather than guess.
+ */
+async function branchFromHeadFiles(dirs: GitDirs): Promise<{ branch?: string } | undefined> {
+  try {
+    const head = (await readFile(path.join(dirs.gitDir, 'HEAD'), 'utf8')).trim()
+    const symbolic = /^ref:\s*(\S+)$/.exec(head)
+    if (symbolic) {
+      const refName = symbolic[1]!
+      const prefix = 'refs/heads/'
+      return { branch: refName.startsWith(prefix) ? refName.slice(prefix.length) : undefined }
+    }
+    return /^[0-9a-f]{40,64}$/i.test(head) ? { branch: undefined } : undefined
   } catch {
     return undefined
   }
@@ -2346,9 +2412,15 @@ export async function readBranches(root: string): Promise<GitBranches> {
 
   const startGeneration = gitWriteGenerations.get(key) ?? 0
   const task = (async (): Promise<GitBranches> => {
-    const [topLevelOut, currentOut, refs, worktreesOut] = await Promise.all([
-      git(root, ['rev-parse', '--show-toplevel']),
-      git(root, ['branch', '--show-current']),
+    // Two of the four reads are on disk: the walk that finds a worktree answers
+    // `rev-parse --show-toplevel`, and `.git/HEAD` answers `branch --show-current`.
+    // Each process it replaces is 150–200 ms, and the menu opens on a click.
+    // A layout the files cannot describe (a `GIT_DIR` checkout, an unreadable
+    // HEAD) falls back to the process rather than guessing.
+    const dirs = await gitDirectoryFor(root)
+    const fromHead = dirs ? await branchFromHeadFiles(dirs) : undefined
+    const [worktreeRoot, refs, worktreesOut, currentOut] = await Promise.all([
+      findGitWorktreeRoot(root),
       git(root, [
         'for-each-ref',
         // for-each-ref does not understand %x1f; a literal tab is the separator
@@ -2356,18 +2428,19 @@ export async function readBranches(root: string): Promise<GitBranches> {
         '--format=%(refname:short)\t%(upstream:short)\t%(objectname:short)\t%(contents:subject)',
         'refs/heads'
       ]),
-      git(root, ['worktree', 'list', '--porcelain'])
+      git(root, ['worktree', 'list', '--porcelain']),
+      fromHead ? Promise.resolve(undefined) : git(root, ['branch', '--show-current'])
     ])
-    if (topLevelOut.code !== 0) {
+    const currentRoot = worktreeRoot ?? (await resolveGitWorktreeRoot(root))
+    if (!currentRoot) {
       return empty
     }
-    const failed = [currentOut, refs, worktreesOut].find((result) => result.code !== 0)
+    const failed = [currentOut, refs, worktreesOut].find((result) => result && result.code !== 0)
     if (failed) {
       throw new Error(cleanError(failed.stderr) || 'Could not read branches and worktrees.')
     }
 
-    const currentRoot = path.resolve(topLevelOut.stdout.trim() || root)
-    const current = currentOut.stdout.trim() || undefined
+    const current = fromHead ? fromHead.branch : currentOut?.stdout.trim() || undefined
     const branches: GitBranch[] = refs.stdout
       .split('\n')
       .filter((line) => line.trim())

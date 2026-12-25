@@ -4,7 +4,7 @@ import { existsSync, linkSync, mkdtempSync, readFileSync, realpathSync, rmSync, 
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { addWorktree, createBranch, readBranches, readStatus, readFileDiff, removeWorktree, switchBranch } from '../src/main/git'
+import { addWorktree, createBranch, getGitStats, readBranches, readStatus, readFileDiff, removeWorktree, switchBranch } from '../src/main/git'
 
 function createTempDir(prefix: string): { dir: string; cleanup: () => void } {
   const temp = realpathSync(os.tmpdir())
@@ -64,6 +64,34 @@ test('readBranches returns { isRepo: true } and active branches on a real git re
     assert.ok(result.branches.length > 0)
     assert.ok(result.current)
     assert.equal(result.detached, false)
+  } finally {
+    cleanup()
+  }
+})
+
+test('the branch menu reads the worktree root and HEAD from disk, and a detached HEAD has no branch', async () => {
+  const { root, git, cleanup } = gitRepoFixture()
+  try {
+    writeFileSync(path.join(root, 'file.txt'), 'hello world\n')
+    git('add', 'file.txt')
+    git('commit', '-qm', 'initial commit')
+
+    const started = getGitStats().spawns
+    const attached = await readBranches(root)
+    // The list (`for-each-ref`), the worktrees (`worktree list`) and the current
+    // worktree's dirty count are processes; the worktree root — which is the
+    // `.git` walk — and the branch — which is `.git/HEAD` — are not.
+    assert.equal(getGitStats().spawns - started, 3)
+    assert.equal(attached.current, git('branch', '--show-current').trim())
+    assert.equal(attached.detached, false)
+    assert.equal(attached.branches.find((branch) => branch.current)?.name, attached.current)
+
+    git('checkout', '--quiet', '--detach', 'HEAD')
+    const detached = await readBranches(root)
+    assert.equal(detached.isRepo, true)
+    assert.equal(detached.detached, true)
+    assert.equal(detached.current, undefined)
+    assert.ok(detached.branches.every((branch) => branch.current === false))
   } finally {
     cleanup()
   }

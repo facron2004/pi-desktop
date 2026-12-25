@@ -41,7 +41,9 @@ under load, which is why the gate holds counts where a count exists.
 | one turn's own IPC handlers (a repeat, text-only turn) | 750–960 ms, 2 git reads | **254–300 ms, 0 git processes** | ≈3x |
 | reopening the commit log / the change graph (refs unchanged) | 185–320 ms, 1–3 processes | **2–19 ms, 0 processes** | 40–100x |
 | the change graph's cold read, 50 000 commits | 3 processes | **2 processes** (2.2–3.1x against a topological read) | `change-graph.mjs` |
-| `git status` in a folder that is not a repository | 239–256 ms, 4 processes | **168–199 ms, 2** | ≈1.4x |
+| `git status` in a folder that is not a repository | 239–256 ms, 4 processes | **3 ms, 0 processes** | ≈70x |
+| the six git reads a project refresh makes in a folder outside every repository | 14 processes, 1.49 s | **0 processes, 14 ms** | ≈100x |
+| a repository's branch menu, one branch and one worktree | 5 processes | **3 processes** | 2 fewer |
 | the phone's streaming frames, 60 frames of one answer | 6 000 row re-renders | **60** | 100x |
 | the phone's snapshot refresh | the whole transcript rebuilt | **only the rows that changed** | `session-state.ts` |
 | the phone's first render, a 100-message conversation | 149 ms | **80 ms** (one page of turns) | 1.9x |
@@ -2147,6 +2149,75 @@ Opening a finished command still counts once, when its body is actually
 shown. `tests/conversation-helpers.test.ts` holds the append rule to
 `countLines`, and the hinted page to the full scan.
 
+### A folder outside every repository asks git nothing
+
+The app opens projects that are not checkouts all the time — a folder of
+documents, a scratch directory, a project before its `git init` — and every git
+read in one started a process to be told the same thing. A process start is
+**150–200 ms on this machine**, and a project refresh asks several: the status
+read is two on the counts path, the branch menu is four (`rev-parse
+--show-toplevel`, `branch --show-current`, `for-each-ref`, `worktree list`), the
+change graph is three.
+
+All of it answered a question the disk already had. The walk that finds a
+worktree (`findGitWorktreeRoot`) rules a folder out from a few `stat` calls, so a
+read in a folder it has ruled out is answered here instead of by a process. The
+answer is git's own failure text and exit code (`fatal: not a git repository (or
+any of the parent directories): .git`, 128), so every reader's existing handling
+— `isNotGitRepositoryError`, *This folder is not a git repository.*, an empty
+log, `isRepo: false` with no operational error — sees exactly what it saw when a
+process said it. `GIT_DIR` and `GIT_WORK_TREE` are the one way a checkout can
+live away from its worktree and the walk cannot see those, so an environment that
+sets either keeps the spawning door.
+
+Six reads, one folder outside every repository (`scripts/perf/git-nonrepo.mjs`):
+
+| | before | now |
+| --- | --- | --- |
+| processes started, all six reads | **14** | **0** |
+| status with the ± counts | 199 ms (2) | **3 ms** |
+| status alone | 164 ms (1) | **2 ms** |
+| the ± counts alone | 673 ms (3) | **4 ms** |
+| the branch menu | 247 ms (4) | **3 ms** |
+| the log | 155 ms (1) | **2 ms** |
+| the change graph | 214 ms (3) | **2 ms** |
+
+That is about **100×** for the folder and 60–170× for the single reads. The fast
+path is not a cache and does not remember the answer: the same instrument runs
+`git init` in that folder and reads it again — **2 processes, `isRepo: true`** —
+so a project that becomes a repository is read as one on the next read, and the
+gate holds both directions: **0** processes for the six reads, a repository that
+still starts git, and a folder that becomes one that is read again.
+
+What the folder used to cost was not the disk, it was the spawn: a process start
+is 150–200 ms here (`git --version` alone measured 134–199 ms), and a process
+whose only possible answer is "no" is pure loss.
+
+### The branch menu asks the disk what the disk knows
+
+`readBranches` started five processes for one click — `rev-parse
+--show-toplevel`, `branch --show-current`, `for-each-ref refs/heads`, `worktree
+list --porcelain`, and one `status` for the worktree the menu reports a dirty
+count for. Two of them were questions the filesystem already answered:
+
+- **The worktree root** is what `findGitWorktreeRoot` walks for (a `.git`
+  directory for an ordinary checkout, a `.git` file for a linked worktree or a
+  submodule). `resolveGitWorktreeRoot` still spawns as its fallback, so a checkout
+  reached through `GIT_DIR` — which no walk can see — keeps its answer, and a
+  folder that is not a repository still reports `isRepo: false`.
+- **The current branch** is `.git/HEAD`: `ref: refs/heads/<name>` for a branch
+  (born or unborn) and a commit id for a detached HEAD, which the menu reports
+  with no branch. `branchFromHeadFiles` reads it; a HEAD that says neither — an
+  exotic layout — falls back to `git branch --show-current` rather than guessing.
+  It is the same shape `readCommitRefs` already used for HEAD's commit ("the files
+  answer it when they can; only a layout they cannot read pays for the process").
+
+The branch menu of a one-branch, one-worktree repository therefore starts **3**
+processes instead of 5 (measured with `scripts/perf/git-nonrepo.mjs`, whose
+assertion holds the number), and the two it no longer starts are 150–200 ms each
+on this machine. What remains is the list itself (`for-each-ref`, which carries
+each branch's upstream, tip and subject) and the per-worktree dirty count.
+
 ### The change graph's read
 
 「变更图谱」 reads the newest fifty commits across every ref, and the lanes need
@@ -2352,11 +2423,68 @@ source may not call `new Intl.DateTimeFormat`/`Intl.NumberFormat` or a
 `toLocale*String` method. Adding one turns `npm run lint` red with the file and
 line.
 
+## The 2000x question
+
+The objective behind this round of work is a **2000× improvement in the
+project's performance**, so it is worth writing down what that number can and
+cannot mean here — it decides which leads are worth taking.
+
+A path reaches 2000× when its cost was **fixed overhead that can be removed**,
+not when it was bytes that have to be read. Two paths have reached it, and both
+were a process start per call replaced by a warm one:
+
+| path | before | now | |
+| --- | --- | --- | --- |
+| Computer Use, cursor move to the cursor's own position | 1 050.27 ms | **0.15 ms** | 6 880× |
+| Computer Use, window enumeration | 1 283.71 ms | **0.61 ms** | 2 107× |
+| the same window enumeration, this machine, today | 1 130–1 710 ms one-shot | **1.21–2.62 ms** warm | 654–937× |
+
+A spawn is what it is: 150–200 ms for git, near a second for a PowerShell host,
+nothing at all for the disk read that replaces it. So the size of a win is the
+number of processes an action started and what each one cost — **one PowerShell
+host per call** is the 2000× class, **ten git processes in a folder that is not a
+repository** is the 100× class this round took. What is left is bounded by work
+that has to happen: a conversation has to be read (8 MB is 141 ms), a diff has to
+be aligned, a tree has to be walked (one `lstat` a conversation, 0.12 ms, is 0.7 s
+at 6 000 conversations). Those wins are real and 2–170× — a 2000× there would
+mean the disk stopped being a disk, and a budget that claimed it would be a lie.
+
+So the objective is read as: **keep taking the fixed overhead out**, because that
+is where three and four orders of magnitude live, and hold every win with a count
+in the gate rather than with a stopwatch. This round removed fourteen process
+starts from a project refresh in a folder that is not a repository (above). What
+is left on the same principle is in *Open leads*, with its numbers.
+
+The per-action ledger this round leaves behind — what one click or one refresh
+still starts, and where a removed process would show up:
+
+| one action | processes now | the read keeps |
+| --- | --- | --- |
+| a changed file's diff, first read | 2 (358 ms) | the same diff, 0 after |
+| opening a commit in the history | 3–4 (336–857 ms) | the same commit, 0 after |
+| the branch menu | 3 (5 before this round) | nothing between opens |
+| a status refresh with the ± counts | 2 | — |
+| the change graph, frozen refs | 2, then 0 | the graph |
+| a settle that wrote nothing to the tree | 0 | — |
+
+Each of those processes is 150–200 ms on this machine, so the next round's win is
+whichever of them the disk can answer.
+
 ## Open leads
 
 Measured, written down, and not taken yet — so the next round starts from a
 number instead of walking the code again. Nothing here is a promise; each one
 was measured once, on an otherwise busy machine where noted.
+
+- **A branch menu's readings are not kept between opens.** Two of its five
+  processes are gone (above); the three left are `for-each-ref refs/heads`,
+  `worktree list --porcelain` and one `status` per worktree, and 497–518 ms for a
+  one-branch fixture. The list itself changes only when a branch, a ref or HEAD
+  does, so a signature of HEAD, the index, `refs/heads`, `packed-refs` and the
+  worktrees folder would make a re-opened menu cost nothing, the way a re-opened
+  commit does. The per-worktree dirty counts are the part that would go stale
+  between two opens, so the cache would have to keep them out or say how old
+  they are.
 
 - **A 400-turn remount's parse is gone; what is left is React and the DOM.**
   The remount used to be one long task with the markdown pipeline inside it:
@@ -2559,6 +2687,7 @@ times the measured headroom where only a number can be measured:
 | `file-search` | the `@` menu per keystroke | one walk answers the next queries (5 keystrokes: 0 walks, 3–4 ms each), and a forgotten list walks again |
 | `file-diff` | one changed file's diff | the first read starts git, a second read of an unchanged file starts none, and an edit or a stage reads again (2 processes / 358 ms once, 0 / 2 ms after) |
 | `commit-read` | opening a commit in the history | the first read starts the git processes it needs, re-opening it starts none, and the kept reading is identical (3 processes / 336 ms once, 0 / 0 ms after; a file inside it 4 then 0) |
+| `git-nonrepo` | a folder outside every repository never starts git, a repository still does, and its branch menu asks the disk what the disk knows | 0 processes for six reads (14 before, 1.49 s), a repository 2 for status and at most 3 for branches (5 before), 2 again after that folder's `git init` |
 | `change-graph` | the change graph's read asks git for no whole-history order, in one batch of git commands, and a re-opened graph starts no process | no order flag, every git command overlapping, at least 1.5x cheaper than a topological read (2.2–3.1x), and 0 processes for the re-opened read |
 | `session-list` | a listing after a turn extends the metadata, a refresh that names the changed file reads only that one, a cold listing opens each conversation once and resolves no path, a launch answers its first listing from the saved index, the phone's home screen answers every project from one listing, and a library larger than the caches' old bounds stays warm | 0 files read again after the append, 1 conversation read and 0 parsed by the refresh, 1 open and 0 realpaths per conversation on a cold listing, 0 conversations parsed by the launch after the index, 1 listing for 24 projects against 24 (the same 1 440 rows), and 0 files and 0 paths read again by a second listing of 6 000 conversations |
 | `usage-index` | a launch's Usage page reads no conversation the saved index holds and reports exactly the cold totals | 0 opens, 0 path resolutions, and identical totals (61 ms against 181 ms cold for 200 conversations) |

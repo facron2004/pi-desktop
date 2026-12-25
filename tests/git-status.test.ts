@@ -12,11 +12,14 @@ import {
   getGitStats,
   isMissingInHeadError,
   isNotGitRepositoryError,
+  readBranches,
+  readChangeGraph,
   readCommitDetail,
   readCommitFileDiff,
   readCommitWorktreeDiff,
   readFileDiff,
   readLineCounts,
+  readLog,
   readPatch,
   readStatus,
   revertFile,
@@ -426,6 +429,38 @@ test('git error classification distinguishes non-repo folders from operational f
   assert.equal(isMissingInHeadError("fatal: path 'new.txt' exists on disk, but not in 'HEAD'"), true)
   assert.equal(isMissingInHeadError("fatal: invalid object name 'HEAD'."), true)
   assert.equal(isMissingInHeadError('Git timed out while reading the repository.'), false)
+
+  // A folder outside every repository starts no git at all: the disk walk that
+  // finds a worktree answers the question first, so the process a read used to
+  // start (14 across a project refresh, about 1.5 s of process starts measured)
+  // only ever said what the walk already knew.
+  const outsideDir = mkdtempSync(path.join(realpathSync(os.tmpdir()), 'pi-desktop-outside-'))
+  try {
+    const before = getGitStats()
+    const plain = await readStatus(outsideDir)
+    const counts = await readLineCounts(outsideDir)
+    const branches = await readBranches(outsideDir)
+    const log = await readLog(outsideDir)
+    const graph = await readChangeGraph(outsideDir)
+    const after = getGitStats()
+    assert.equal(after.spawns, before.spawns)
+    assert.ok(after.ruledOut > before.ruledOut, 'the walk did not answer any read')
+    assert.equal(plain.isRepo, false)
+    assert.equal(plain.error, undefined)
+    assert.deepEqual(counts, {})
+    assert.deepEqual(branches, { isRepo: false, detached: false, branches: [], worktrees: [] })
+    assert.deepEqual(log, [])
+    assert.deepEqual(graph, [])
+    // A folder that becomes a repository is read as one again: the fast path
+    // rules a folder out, it does not remember the answer.
+    execFileSync('git', ['init', '--quiet', outsideDir], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+    const started = getGitStats().spawns
+    const adopted = await readStatus(outsideDir)
+    assert.ok(getGitStats().spawns > started, 'a folder that became a repository was answered without git')
+    assert.equal(adopted.isRepo, true)
+  } finally {
+    rmSync(outsideDir, { recursive: true, force: true })
+  }
 
   // Staged brand-new files in both unborn and committed repos still read cleanly without error.
   const { root, git, cleanup } = fixture()

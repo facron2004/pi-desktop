@@ -617,6 +617,47 @@ const CHECKS = [
     }
   },
   {
+    name: 'git-nonrepo',
+    script: 'git-nonrepo.mjs',
+    budget: 'a folder outside every repository asks git nothing for six reads, a repository still starts git with at most three processes for its branch menu, and a folder that becomes one is read again',
+    baseline: '0 processes and 14 ms for six reads against 14 processes and 1.5 s; a repository 2 for status and 3 for branches (5 before the two disk reads); 2 again after a git init',
+    check: (data) => {
+      // Counts, because a process start is the whole cost: the folder the walk
+      // ruled out must start nothing, and the door the other way must still be
+      // open — a repository read that stopped starting git would mean the fast
+      // path swallowed a real one, and a `git init` that was not noticed would
+      // mean it remembered an answer it should have forgotten.
+      if (!data.plain) return 'the non-repository case did not run'
+      if (data.plain.spawns !== 0) {
+        return `${data.plain.spawns} git processes in a folder outside every repository`
+      }
+      if (!(data.repo?.status?.spawns > 0)) return 'a repository status read started no git process'
+      if (data.repo?.status?.isRepo !== true) return 'a repository status read did not report itself'
+      if (!(data.repo?.branches?.spawns > 0)) return 'a repository branch read started no git process'
+      if (data.repo.branches.spawns > 3) {
+        return `a repository's branch menu started ${data.repo.branches.spawns} git processes`
+      }
+      if (!(data.becameRepository?.afterInit?.spawns > 0)) {
+        return 'a folder that became a repository was answered without git'
+      }
+      if (data.becameRepository?.afterInit?.isRepo !== true) {
+        return 'a folder that became a repository was not read as one'
+      }
+      if (data.contract?.plainIsRepo !== false) return 'a plain folder reported itself as a repository'
+      if (data.contract?.plainError !== null) return 'a plain folder reported an operational error'
+      return null
+    },
+    describe: (data) => {
+      const plain = data.plain ?? {}
+      const repo = data.repo ?? {}
+      return [
+        `${plain.spawns} processes and ${plain.ms} ms for six reads outside every repository`,
+        `a repository ${repo.status?.spawns} for status and ${repo.branches?.spawns} for branches`,
+        `${data.becameRepository?.afterInit?.spawns} after a git init`
+      ].join(', ')
+    }
+  },
+  {
     name: 'change-graph',
     script: 'change-graph.mjs',
     budget: 'the change graph\'s read asks git for no whole-history order, in one batch of git commands, stays at least 1.5x cheaper than a topological read, and a re-opened graph starts no process',
