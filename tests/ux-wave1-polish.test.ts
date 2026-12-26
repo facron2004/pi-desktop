@@ -845,13 +845,9 @@ test('FileChangeSummary diff preview uses an accessible non-tooltip region with 
   assert.match(summary, /const previewTriggerRef = useRef<HTMLButtonElement \| null>\(null\)/)
   assert.match(summary, /if \(restoreFocus\) \{[\s\S]{0,120}?requestAnimationFrame\(\(\) => trigger\?\.focus\(\)\)/)
   assert.match(summary, /if \(event\.key !== 'Escape'\) return\s*event\.preventDefault\(\)\s*closePreview\(pinned\)/)
-  assert.match(summary, /requestAnimationFrame\(\(\) => previewRef\.current\?\.focus\(\)\)/)
   assert.match(summary, /<FileChangePreview key=\{hovered\.path\} change=\{hovered\} onClose=\{\(\) => closePreview\(true\)\} \/>/)
 
-  assert.match(
-    row,
-    /className="file-change__preview-toggle"[\s\S]{0,160}?aria-expanded=\{Boolean\(previewOpen\)\}[\s\S]{0,80}?aria-controls=\{previewOpen \? previewId : undefined\}/
-  )
+  assert.doesNotMatch(row, /file-change__preview-toggle|<Eye[\s>]/)
   assert.match(row, /className="icon-btn file-change__preview-close"/)
 })
 
@@ -983,7 +979,6 @@ test('24px WCAG pointer target locks hold while preserved 20px inline-row contro
   for (const [css, selector] of [
     [streamCss, '.assistant__usage {'],
     [streamCss, '.file-change__main {'],
-    [streamCss, '.file-change__preview-toggle {'],
     [streamCss, '.file-change__preview-close {'],
     [streamCss, '.run-status__stop {'],
     [streamCss, '.run-status__jump {'],

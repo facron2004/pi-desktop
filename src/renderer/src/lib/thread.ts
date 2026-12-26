@@ -69,6 +69,8 @@ export interface UserItem {
    * line until `message_start` returns it.
    */
   pending?: boolean
+  /** The first pending prompt of a fresh chat, before any Pi message. */
+  opening?: boolean
   /** Referenced Main Chat selections, turns, tools, errors, or file diffs attached to a Side Chat prompt. */
   sideRefs?: SideChatReference[]
   /**
@@ -330,6 +332,10 @@ function hasMessageId(items: ThreadItem[], messageId: string): boolean {
  * on top of a queued prompt must claim the right bubble.
  */
 function findPendingUser(items: ThreadItem[], text: string): UserItem | undefined {
+  // Input extensions can rewrite the first prompt. It owns the first echo
+  // even when the text changed or a later steer has the same words.
+  const first = items[0]
+  if (first?.kind === 'user' && first.opening) return first
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index]
     if (item?.kind === 'user' && item.pending && item.text === text) return item
@@ -353,6 +359,12 @@ export function clearPendingPrompts(items: ThreadItem[], id?: string): ThreadIte
     return !match
   })
   return changed ? next : items
+}
+
+/** An answer or settle without a user echo retires only the first preview. */
+export function clearOpeningPrompt(items: ThreadItem[]): ThreadItem[] {
+  const first = items[0]
+  return first?.kind === 'user' && first.opening ? items.slice(1) : items
 }
 
 function itemMessageId(item: ThreadItem | undefined): string | undefined {
@@ -1260,6 +1272,7 @@ export function applyStreamEvent(items: ThreadItem[], event: StreamEvent): Threa
             images: imagesOf(message.content),
             timestamp: message.timestamp ?? pending.timestamp,
             pending: undefined,
+            opening: undefined,
             ...(resolvedRefs?.length ? { sideRefs: resolvedRefs } : {}),
             ...(steering ? { steering: true } : {}),
             messageId: event.messageId,

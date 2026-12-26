@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { buildToolTypes } from '../scripts/build-tool-types.mts'
 import { planTestRetry } from '../scripts/test-retry.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -88,6 +89,7 @@ const suites = [
   'reveal-scroll.test.ts',
   'permissions.test.ts',
   'task-modes.test.ts',
+  'tool-types.test.ts',
   'computer-use.test.ts',
   'browser-use.test.ts',
   'subagent.test.ts',
@@ -121,6 +123,7 @@ const suites = [
   'session-scope.test.ts',
   'session-switch-lifecycle.test.ts',
   'new-chat-prewarm.test.ts',
+  'standby-startup.test.ts',
   'sessions-cache.test.ts',
   'session-delta.test.ts',
   'session-remove.test.ts',
@@ -404,10 +407,12 @@ export const screen = { getDisplayMatching: () => display, getAllDisplays: () =>
 
 try {
   const built = []
+  const toolTypes = JSON.stringify(buildToolTypes(path.resolve(here, '..')))
   for (const suite of selected) {
     const bundle = `${suite.replace(/\.ts$/, '')}.mjs`
     await esbuild.build({
       entryPoints: [path.join(here, suite)],
+      define: { __PI_TOOL_TYPES__: toolTypes },
       bundle: true,
       format: 'esm',
       platform: 'node',

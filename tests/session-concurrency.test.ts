@@ -141,7 +141,7 @@ Object.assign(globalThis, {
   },
   window: { pi: bridge, location: { search: '' }, matchMedia: () => ({ matches: false }) }
 })
-const { useAppStore, draftKeyOf, resetClientFollowUpsForTests } = await import('../src/renderer/src/store/useAppStore')
+const { useAppStore, draftKeyOf, editableComposerDraft, resetClientFollowUpsForTests } = await import('../src/renderer/src/store/useAppStore')
 await useAppStore.getState().bootstrap()
 const initial = useAppStore.getState()
 const originalRequest = bridge.runtime.request
@@ -443,6 +443,92 @@ test('a crash drops the interjection its process was holding', async () => {
   assert.deepEqual(users.map((item) => item.kind === 'user' && item.text), ['Start the report'],
     'a message no process holds stayed in the transcript')
 })
+
+test('a cold first send shows its bubble and a fresh box before startup and survives rekey and folder wait', async () => {
+  await useAppStore.getState().newChat()
+  const key = useAppStore.getState().draftId!
+  const ready = Promise.withResolvers<{ ok: boolean }>()
+  bridge.runtime.ensure = () => ready.promise
+  useAppStore.getState().updateDraft(key, {
+    text: 'First prompt',
+    images: [{ type: 'image', id: 'a', name: 'test.png', data: 'AA==', mimeType: 'image/png', bytes: 1 }]
+  })
+  const draft = useAppStore.getState().drafts[key]
+  const submission = { draft, text: draft.text, kind: 'steer' as const }
+  const sending = useAppStore.getState().submitComposerDraft(key, submission)
+  const waiting = useAppStore.getState()
+  assert.equal(waiting.run.phase, 'queued')
+  assert.equal(waiting.items.length, 1)
+  const first = waiting.items[0]
+  assert.ok(first.kind === 'user' && first.pending && !first.steering)
+  assert.equal(first.text, draft.text)
+  assert.equal(first.images[0].data, 'AA==')
+  assert.equal(waiting.drafts[key], draft)
+  assert.equal(editableComposerDraft(waiting, key)?.text, '')
+  assert.equal(calls.some(({ command }) => command === 'prompt'), false)
+  const file = 'first-send.jsonl'
+  rekey({ from: key, to: file })
+  emitQueue({ ownerId: file, cwd: 'C:/p', queued: true, position: 1 })
+  assert.equal(useAppStore.getState().items.length, 1)
+  assert.equal(editableComposerDraft(useAppStore.getState(), file)?.text, '')
+  assert.equal(await useAppStore.getState().submitComposerDraft(file, submission), false)
+  useAppStore.getState().updateDraft(file, { text: 'Next prompt' })
+  assert.deepEqual(useAppStore.getState().drafts[file].images, [])
+  ready.resolve({ ok: true })
+  await sending
+  assert.equal(calls.filter(({ command }) => command === 'prompt').length, 1)
+  assert.equal(useAppStore.getState().items[0].id, first.id)
+  emit({ ownerId: file, event: { type: 'agent_start' } })
+  emit({ ownerId: file, event: { type: 'message_start', message: { role: 'user', content: 'Rewritten by extension' } } })
+  const after = useAppStore.getState()
+  assert.equal(after.items.length, 1)
+  const confirmed = after.items[0]
+  assert.ok(confirmed.kind === 'user' && !confirmed.pending && !confirmed.opening)
+  assert.equal(confirmed.text, 'Rewritten by extension')
+  assert.equal(confirmed.id, first.id)
+  assert.equal(after.drafts[file].text, 'Next prompt')
+})
+
+for (const event of [
+  { type: 'agent_settled', crashed: true },
+  { type: 'message_start', message: { role: 'assistant', content: [] } }
+] as const) {
+  test(`a first ${event.type} without a user echo retires the preview`, async () => {
+    await useAppStore.getState().newChat()
+    const ownerId = useAppStore.getState().draftId!
+    await useAppStore.getState().send('First prompt', [])
+    assert.equal(useAppStore.getState().items.length, 1)
+    emit({ ownerId, event: { type: 'agent_start' } })
+    emit({ ownerId, event })
+    await tick()
+    assert.ok(!useAppStore.getState().items.some((item) => item.kind === 'user'))
+  })
+}
+
+for (const outcome of ['failure', 'stop'] as const) {
+  test(`a startup ${outcome} removes the waiting bubble and restores the first draft`, async () => {
+    await useAppStore.getState().newChat()
+    const key = useAppStore.getState().draftId!
+    const ready = Promise.withResolvers<{ ok: boolean }>()
+    bridge.runtime.ensure = () => ready.promise
+    useAppStore.getState().updateDraft(key, { text: 'Keep me' })
+    const draft = useAppStore.getState().drafts[key]
+    const sending = useAppStore.getState().submitComposerDraft(key, { draft, text: draft.text, kind: 'steer' })
+    assert.equal(useAppStore.getState().items.length, 1)
+    if (outcome === 'stop') {
+      await useAppStore.getState().stop()
+      ready.resolve({ ok: true })
+    } else {
+      ready.reject(new Error('Cold start failed'))
+    }
+    assert.equal(await sending, false)
+    const after = useAppStore.getState()
+    assert.deepEqual(after.items, [])
+    assert.equal(editableComposerDraft(after, key), draft)
+    assert.equal(after.run.settled, true)
+    assert.equal(calls.some(({ command }) => command === 'prompt'), false)
+  })
+}
 
 test('a send stays with its draft when the view changes during startup', async () => {
   await useAppStore.getState().newChat()

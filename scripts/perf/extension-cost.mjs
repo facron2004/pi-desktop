@@ -1,35 +1,21 @@
 /**
- * What the app's own extensions cost Pi's start-up.
- *
- * Every conversation is a Pi process, and the app hands that process eleven
- * `--extension` files: six written per process (permissions, the
- * subagent's own permissions, the workspace tools, the task modes, the
- * subagent and the swarm) and five static ones (providers, computer, image,
- * context breakdown and generation timing). The reader's
- * first prompt waits for all of them, because Pi loads them before it
- * answers its first state read.
- *
- * This measures that: the same CLI, started with none, six and eleven of the
- * app's real extension files, timed until it answers `get_state`.
- *
- * The hooks extension (`pi-desktop-hooks.mjs`) was added after this
- * instrument was written; add it to `files`, `staticFiles` and
- * `mainProcessFiles` (and the tiny baseline) when re-measuring the current
- * eleven-file loadout.
+ * Time Pi's first get_state with no extensions, tiny files, and the
+ * desktop loadout with bundled or runtime-imported TypeBox constructors.
  *
  *   node scripts/perf/extension-cost.mjs
  */
-import { execFileSync } from 'node:child_process'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { StringDecoder } from 'node:string_decoder'
+import { buildToolTypes } from '../build-tool-types.mts'
 
 const require = createRequire(import.meta.url)
 const esbuild = require('esbuild')
+const electron = require('electron')
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const cli = path.join(
   root,
@@ -52,11 +38,15 @@ mkdirSync(extDir, { recursive: true })
 /* --------------------------------------------------- the app's real extensions */
 
 const bundle = path.join(work, 'extensions.mjs')
+const toolTypes = buildToolTypes(root)
 await esbuild.build({
+  define: { __PI_TOOL_TYPES__: JSON.stringify(toolTypes) },
   stdin: {
     contents: `
 import { writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { hooksExtension } from './src/main/pi/hooks'
+import { browserUseExtension } from './src/main/pi/browser-use'
 import { permissionExtension } from './src/main/pi/permissions'
 import { workspaceToolsExtension } from './src/main/pi/workspace-tools'
 import { taskModesExtension } from './src/main/pi/task-modes'
@@ -78,6 +68,8 @@ const files = {
   'subagent.mjs': subagentExtension({}, path.join(dir, 'subagent-permissions.mjs'), title, false, { command: 'pi', prefixArgs: [] }, [], path.join(dir, 'workspace-tools.mjs')),
   'swarm.mjs': swarmExtension({ permissionExtensionPath: path.join(dir, 'subagent-permissions.mjs'), permissionTitle: title, trustProject: false, fallbackInvocation: { command: 'pi', prefixArgs: [] }, workspaceToolsExtensionPath: path.join(dir, 'workspace-tools.mjs') }),
   'providers.mjs': providerControlsExtension(),
+  'hooks.mjs': hooksExtension(),
+  'browser.mjs': browserUseExtension(),
   'computer.mjs': computerUseExtension(),
   'image.mjs': imageToolExtension(),
   'context-breakdown.mjs': contextBreakdownExtension(),
@@ -85,6 +77,8 @@ const files = {
 }
 for (const [name, source] of Object.entries(files)) {
   writeFileSync(path.join(dir, name), source, 'utf8')
+  const baseline = source.replace(__PI_TOOL_TYPES__, () => "import { Type } from 'typebox';")
+  writeFileSync(path.join(dir, 'baseline-' + name), baseline, 'utf8')
 }
 process.stdout.write(JSON.stringify(Object.fromEntries(Object.entries(files).map(([name, source]) => [name, source.length]))))
 `,
@@ -102,7 +96,7 @@ process.stdout.write(JSON.stringify(Object.fromEntries(Object.entries(files).map
 
 const sizes = JSON.parse(execFileSync(process.execPath, [bundle, extDir], { encoding: 'utf8' }))
 const perProcess = ['permissions.mjs', 'subagent-permissions.mjs', 'workspace-tools.mjs', 'task-modes.mjs', 'subagent.mjs', 'swarm.mjs']
-const staticFiles = ['providers.mjs', 'computer.mjs', 'image.mjs', 'context-breakdown.mjs', 'generation-timing.mjs']
+const staticFiles = ['hooks.mjs', 'browser.mjs', 'providers.mjs', 'computer.mjs', 'image.mjs', 'context-breakdown.mjs', 'generation-timing.mjs']
 const extensionPaths = (names) => names.map((name) => path.join(extDir, name))
 
 /* ------------------------------------------------------------------- the run */
@@ -112,14 +106,28 @@ function bootMs(extensions) {
   return new Promise((resolve, reject) => {
     const args = [cli, '--mode', 'rpc']
     for (const file of extensions) args.push('--extension', file)
-    const child = spawn(process.execPath, args, {
+    // Use the same Node runtime as the desktop. Bare module imports can
+    // take very different paths under a separately installed Node.
+    const child = spawn(electron, args, {
       cwd,
+      windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, PI_CODING_AGENT_DIR: agentDir, PI_CODING_AGENT_SESSION_DIR: path.join(agentDir, 'sessions') }
+      env: {
+        ...process.env,
+        ELECTRON_RUN_AS_NODE: '1',
+        PI_CODING_AGENT_DIR: agentDir,
+        PI_CODING_AGENT_SESSION_DIR: path.join(agentDir, 'sessions')
+      }
     })
     const decoder = new StringDecoder('utf8')
     let buffer = ''
     const started = Date.now()
+    let elapsed
+    child.once('close', (code) => {
+      clearTimeout(timer)
+      if (elapsed === undefined) reject(new Error(`Pi exited before get_state (${code})`))
+      else resolve(elapsed)
+    })
     const timer = setTimeout(() => {
       child.kill()
       reject(new Error('Pi did not answer its state read in time'))
@@ -132,9 +140,8 @@ function bootMs(extensions) {
         buffer = buffer.slice(index + 1)
         if (line.includes('"id":"boot-probe"')) {
           clearTimeout(timer)
-          const elapsed = Date.now() - started
+          elapsed = Date.now() - started
           child.kill()
-          resolve(elapsed)
           return
         }
         index = buffer.indexOf('\n')
@@ -170,9 +177,9 @@ const tinyFiles = Array.from({ length: 12 }, (_, index) => `tiny-${index}.mjs`)
 /**
  * The set the main conversation's process actually loads.
  *
- * The app writes eleven files, but two of them — the subagent's own
+ * The app writes thirteen files, but two of them — the subagent's own
  * permissions and the workspace tools — are only handed to the *child*
- * process the subagent spawns. The conversation's own Pi loads nine.
+ * process the subagent spawns. The conversation's own Pi loads eleven.
  */
 const mainProcessFiles = [
   'permissions.mjs',
@@ -180,6 +187,8 @@ const mainProcessFiles = [
   'subagent.mjs',
   'swarm.mjs',
   'providers.mjs',
+  'hooks.mjs',
+  'browser.mjs',
   'computer.mjs',
   'image.mjs',
   'context-breakdown.mjs',
@@ -189,8 +198,9 @@ const mainProcessFiles = [
 const cases = [
   { name: 'none', files: [] },
   { name: 'twelve-tiny', files: tinyFiles },
-  { name: 'main-process-nine', files: mainProcessFiles },
-  { name: 'all-eleven', files: [...perProcess, ...staticFiles] }
+  { name: 'main-process', files: mainProcessFiles },
+  { name: 'runtime-import', files: mainProcessFiles.map((name) => 'baseline-' + name) },
+  { name: 'all-thirteen', files: [...perProcess, ...staticFiles] }
 ]
 
 const readings = []
@@ -210,7 +220,7 @@ for (let round = 0; round < 4; round += 1) {
 
 const byName = new Map(readings.map((reading) => [reading.name, reading]))
 const bare = byName.get('none')
-const app = byName.get('main-process-nine')
+const app = byName.get('main-process')
 const tiny = byName.get('twelve-tiny')
 
 /**
@@ -218,7 +228,7 @@ const tiny = byName.get('twelve-tiny')
  *
  * A machine that is busy for one minute and idle for the next moves the
  * medians apart: the bare start-up measured while the disk was busy can be
- * slower than the nine-extension one measured while it was quiet, and the
+ * slower than the eleven-extension one measured while it was quiet, and the
  * difference between them says more about the machine than about the
  * extensions. Pairing the two readings of the same round cancels that.
  */
@@ -249,4 +259,4 @@ console.log(JSON.stringify({
   appShareRatio: ratios.length ? Math.round(median(ratios) * 100) / 100 : undefined,
   perFileOverheadMs: perFile.length ? Math.round(median(perFile)) : undefined
 }, null, 2))
-rmSync(work, { recursive: true, force: true })
+rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })

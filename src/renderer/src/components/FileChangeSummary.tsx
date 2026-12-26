@@ -233,25 +233,11 @@ export const FileChangeSummary = memo(function FileChangeSummary({
           <FileChangeRow
             key={change.path}
             change={change}
-            previewOpen={hovered?.path === change.path}
-            previewId={hovered?.path === change.path ? previewId : undefined}
             onHover={(next, row) => {
               if (pinned) return
               cancelClose()
               setHovered(next)
               setAnchor(previewAnchor(row))
-            }}
-            onTogglePreview={(next, row, trigger) => {
-              if (pinned && hovered?.path === next.path) {
-                closePreview(false)
-                return
-              }
-              cancelClose()
-              previewTriggerRef.current = trigger
-              setPinned(true)
-              setHovered(next)
-              setAnchor(previewAnchor(row))
-              requestAnimationFrame(() => previewRef.current?.focus())
             }}
           />
         ))}

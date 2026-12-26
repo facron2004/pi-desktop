@@ -113,6 +113,12 @@ export default tseslint.config(
     languageOptions: { globals: { ...globals.node, ...globals.browser } }
   },
   {
+    // The composer input instrument is the same shape: a Node driver whose
+    // `probe` function is stringified into the isolated renderer.
+    files: ['scripts/perf/composer-input.mjs'],
+    languageOptions: { globals: { ...globals.node, ...globals.browser } }
+  },
+  {
     // A probe injected into the page, and the script that paints the startup
     // screen before React: browser code that lives outside `src/renderer`.
     files: ['scripts/verify-update/probe.js', 'src/renderer/public/**/*.js'],

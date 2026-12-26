@@ -45,6 +45,22 @@ test('a relative @ mention stays in the message', () => {
   assert.equal(result.text, '请检查 @src/main/ipc.ts 这段')
 })
 
+test('only whole file lines are lifted and the surrounding text stays in order', () => {
+  const files = ['@/first', '  @"C:/folder/name @ 2.txt" ', '@/third']
+  const prose = 'text @one @two\n@src/relative\nname@example.org\n正文'
+  for (const [text, expected] of [
+    [files.join('\n'), ''],
+    [[files[0], prose, files[1], files[2]].join('\n'), prose],
+    [[prose, ...files, 'tail'].join('\n'), prose + '\ntail'],
+    [[...files, prose, ''].join('\n'), prose + '\n'],
+    [[prose, files[0], '', files[1], 'tail', files[2]].join('\n'), prose + '\n\ntail']
+  ]) {
+    const result = extractFilePathMentions(text)
+    assert.equal(result.text, expected)
+    assert.deepEqual(result.files.map((file) => file.path), ['/first', 'C:/folder/name @ 2.txt', '/third'])
+  }
+})
+
 test('the file token uses the absolute path Pi already understands', () => {
   const file = makeComposerFile('C:\\Users\\Facron\\Downloads\\需求.md')
   assert.equal(composerFileToken(file), '@"C:/Users/Facron/Downloads/需求.md"')

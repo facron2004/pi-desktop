@@ -266,9 +266,14 @@ export interface IpcContext {
  * appended after the user's own instructions so the explicit text stays the
  * first thing the model reads.
  */
-function runtimeInstructions(context: IpcContext, cwd: string): string | undefined {
-  const user = context.settings.get().customInstructions?.trim()
-  const memory = context.memory.promptFor(cwd).trim()
+function runtimeInstructions(
+  context: IpcContext,
+  cwd: string,
+  settingsSnapshot?: AppSettings
+): string | undefined {
+  const current = settingsSnapshot ?? context.settings.get()
+  const user = current.customInstructions?.trim()
+  const memory = context.memory.promptFor(cwd, current).trim()
   const combined = [user, memory].filter(Boolean).join('\n\n---\n\n')
   return combined || undefined
 }
@@ -691,13 +696,17 @@ interface ResolvedRuntimeCwd {
   registration: RuntimeCwdRegistration
 }
 
-function runtimeCwdStillRegistered(context: IpcContext, resolved: ResolvedRuntimeCwd): boolean {
+function runtimeCwdStillRegistered(
+  context: IpcContext,
+  resolved: ResolvedRuntimeCwd,
+  settingsSnapshot?: AppSettings
+): boolean {
   const registration = resolved.registration
   if (registration.kind === 'projectless') {
     return workspacePathKey(projectlessPath()) === workspacePathKey(registration.path)
   }
   const targetKey = workspacePathKey(registration.path)
-  return context.settings.get().workspaces.some(workspace =>
+  return (settingsSnapshot ?? context.settings.get()).workspaces.some(workspace =>
     workspace.id === registration.id &&
     [workspace.path, ...(workspace.folders ?? [])].some(
       (folder) => typeof folder === 'string' && folder.trim() && workspacePathKey(folder) === targetKey
@@ -705,7 +714,11 @@ function runtimeCwdStillRegistered(context: IpcContext, resolved: ResolvedRuntim
   )
 }
 
-async function resolveRuntimeCwd(context: IpcContext, cwd: unknown): Promise<ResolvedRuntimeCwd | null> {
+async function resolveRuntimeCwd(
+  context: IpcContext,
+  cwd: unknown,
+  settingsSnapshot?: AppSettings
+): Promise<ResolvedRuntimeCwd | null> {
   if (cwd !== undefined && cwd !== null && typeof cwd !== 'string') return null
   const requested = typeof cwd === 'string' ? cwd : ''
   if (requested && !path.isAbsolute(requested)) return null
@@ -714,7 +727,7 @@ async function resolveRuntimeCwd(context: IpcContext, cwd: unknown): Promise<Res
   const roots: { path: string; registration: RuntimeCwdRegistration }[] = [
     { path: projectless, registration: { kind: 'projectless', path: projectless } }
   ]
-  for (const workspace of context.settings.get().workspaces ?? []) {
+  for (const workspace of (settingsSnapshot ?? context.settings.get()).workspaces ?? []) {
     const seenWorkspaceFolders = new Set<string>()
     for (const candidate of [workspace.path, ...(workspace.folders ?? [])]) {
       const trimmed = typeof candidate === 'string' ? candidate.trim() : ''
@@ -729,8 +742,12 @@ async function resolveRuntimeCwd(context: IpcContext, cwd: unknown): Promise<Res
     }
   }
 
-  for (const root of roots) {
-    if (!root.path) continue
+  const targetKey = workspacePathKey(target)
+  const orderedRoots = [
+    ...roots.filter((root) => root.path && workspacePathKey(root.path) === targetKey),
+    ...roots.filter((root) => root.path && workspacePathKey(root.path) !== targetKey)
+  ]
+  for (const root of orderedRoots) {
     const location = await resolveWorkspaceLocation(root.path, target)
     if (!location || location.root !== location.target) continue
     try {
@@ -742,6 +759,85 @@ async function resolveRuntimeCwd(context: IpcContext, cwd: unknown): Promise<Res
     }
   }
   return null
+}
+
+/** Fingerprint of every setting baked into a Pi process at spawn time. */
+export function standbyConfigFingerprint(settings: Partial<AppSettings>, cwd: string): string {
+  return JSON.stringify([
+    settings.piPath ?? '',
+    effectiveTrust(settings as AppSettings, cwd),
+    settings.externalChatFolder ?? '',
+    settings.computerUse === true,
+    settings.browserUse === true,
+    settings.skillContext === 'all' ? 'all' : 'on-demand',
+    settings.imageOutputDir ?? '',
+    settings.subagentModel ?? '',
+    settings.subagentProvider ?? '',
+    settings.subagentThinking ?? '',
+    settings.defaultPlanMode === true
+  ])
+}
+
+function matchPreverifiedStandbyCwd(
+  context: IpcContext,
+  cwd: unknown,
+  settingsSnapshot?: AppSettings
+): ResolvedRuntimeCwd | null {
+  if (cwd !== undefined && cwd !== null && typeof cwd !== 'string') return null
+  const hint = context.supervisor.standbyCwdHint?.()
+  if (!hint?.cwd || !hint.cwdRegistration) return null
+  const requested = typeof cwd === 'string' ? cwd : ''
+  if (requested === '') {
+    if (hint.requestedCwd !== '') return null
+  } else {
+    if (!path.isAbsolute(requested) || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(requested)) return null
+    const matches =
+      requested === hint.cwd ||
+      requested === hint.requestedCwd ||
+      workspacePathKey(requested) === workspacePathKey(hint.cwd) ||
+      (Boolean(hint.requestedCwd) && workspacePathKey(requested) === workspacePathKey(hint.requestedCwd!))
+    if (!matches) return null
+  }
+  const resolved: ResolvedRuntimeCwd = {
+    cwd: hint.cwd,
+    registration: hint.cwdRegistration as RuntimeCwdRegistration
+  }
+  return runtimeCwdStillRegistered(context, resolved, settingsSnapshot) ? resolved : null
+}
+
+/**
+ * Start a standby Pi process for the startup conversation while the Electron
+ * window and renderer bundle are loading.
+ *
+ * Uses the same workspace selection rule as `bootstrap()` in the renderer so
+ * the first conversation's `runtime:ensure` claims an already-ready runtime in
+ * memory instead of paying Pi's cold start after the composer appears.
+ */
+export async function prebootStartupConversation(
+  context: Pick<IpcContext, 'settings' | 'supervisor' | 'memory'>
+): Promise<boolean> {
+  if (process.env.PI_DESKTOP_STANDBY === '0') return false
+  if (process.env.PI_DESKTOP_SESSION || process.env.PI_DESKTOP_SETTINGS || process.env.PI_DESKTOP_EXPORT) {
+    return false
+  }
+  const current = context.settings.get()
+  const active = current.workspaces.find((workspace) => workspace.id === current.activeWorkspaceId)
+  const target = current.activeWorkspaceId === null ? undefined : (active ?? current.workspaces[0])
+  const requestedCwd = target?.path ?? ''
+  const resolvedCwd = await resolveRuntimeCwd(context as IpcContext, requestedCwd)
+  if (!resolvedCwd || !runtimeCwdStillRegistered(context as IpcContext, resolvedCwd)) return false
+  const cwd = resolvedCwd.cwd
+  const latest = context.settings.get()
+  return context.supervisor.prebootStandby({
+    cwd,
+    requestedCwd,
+    cwdRegistration: resolvedCwd.registration,
+    model: latest.model,
+    thinkingLevel: latest.thinkingLevel,
+    defaultAgentMode: latest.defaultPlanMode === true ? 'plan' : 'default',
+    customInstructions: runtimeInstructions(context as IpcContext, cwd),
+    configFingerprint: standbyConfigFingerprint(latest, cwd)
+  })
 }
 
 /** An explicit directory belongs to the original hand-off, even after a view change. */
@@ -3884,7 +3980,11 @@ export function registerIpc(context: IpcContext): void {
 
   ipcMain.handle('runtime:ensure', async (_event, options: RuntimeEnsureOptions) => {
     if (!options || typeof options !== 'object') return { ok: false, error: 'Invalid runtime options.' }
-    const resolvedCwd = await resolveRuntimeCwd(context, options.cwd)
+    const initialSettings = context.settings.get()
+    const preverified = matchPreverifiedStandbyCwd(context, options.cwd, initialSettings)
+    let didAsyncWork = false
+    const resolvedCwd =
+      preverified ?? (didAsyncWork = true, await resolveRuntimeCwd(context, options.cwd, initialSettings))
     if (!resolvedCwd) return { ok: false, error: 'Working folder is not an available workspace.' }
     const cwd = resolvedCwd.cwd
     if (typeof options.sessionKey !== 'string' || !options.sessionKey) {
@@ -3894,10 +3994,15 @@ export function registerIpc(context: IpcContext): void {
       options.role === 'side' || isSideSessionKey(options.sessionKey) || isSideSessionKey(options.sessionFile)
         ? 'side'
         : 'main'
-    const sessionRoots = resolveSessionRoots(context.settings.get().externalChatFolder)
+    const currentSettings = didAsyncWork ? context.settings.get() : initialSettings
+    const sessionRoots =
+      options.sessionFile !== undefined || (role === 'side' && options.parentSessionKey !== undefined)
+        ? resolveSessionRoots(currentSettings.externalChatFolder)
+        : undefined
     let parentSessionKey: string | undefined
     if (role === 'side' && options.parentSessionKey !== undefined) {
-      const validParent = await resolveValidatedParentKey(options.parentSessionKey, cwd, sessionRoots)
+      didAsyncWork = true
+      const validParent = await resolveValidatedParentKey(options.parentSessionKey, cwd, sessionRoots!)
       if (!validParent) return { ok: false, error: "Parent conversation file is not in Pi's session store." }
       parentSessionKey = validParent
     }
@@ -3911,7 +4016,7 @@ export function registerIpc(context: IpcContext): void {
         role
       })
     ) {
-      if (!runtimeCwdStillRegistered(context, resolvedCwd)) {
+      if (didAsyncWork && !runtimeCwdStillRegistered(context, resolvedCwd)) {
         return { ok: false, error: 'Working folder is no longer an available workspace.' }
       }
       if (role === 'side' && parentSessionKey) {
@@ -3924,7 +4029,10 @@ export function registerIpc(context: IpcContext): void {
         cwd
       })
     }
-    const validated = await validateRuntimeSessionFile(options.sessionFile, cwd, sessionRoots)
+    const validated =
+      options.sessionFile === undefined
+        ? ({ ok: true, sessionFile: undefined } as const)
+        : ((didAsyncWork = true), await validateRuntimeSessionFile(options.sessionFile, cwd, sessionRoots!))
     // Pi can report a newly assigned session path before it has flushed the
     // JSONL. A hot runtime already owns that key, so reuse it without treating
     // the not-yet-written path as a request to open a session file.
@@ -3935,6 +4043,7 @@ export function registerIpc(context: IpcContext): void {
     const liveInfo = runtimeIsLive ? supervisor.sessionInfo?.(options.sessionKey) : undefined
     if (runtimeIsLive) {
       if (!liveInfo?.cwd) return { ok: false, error: runtimeSessionFileError('metadata') }
+      didAsyncWork = true
       if (!(await runtimeCwdsMatch(liveInfo.cwd, cwd))) {
         return { ok: false, error: runtimeSessionFileError('cwd') }
       }
@@ -3949,20 +4058,26 @@ export function registerIpc(context: IpcContext): void {
     if (!validated.ok && !isPendingLiveFile) {
       return { ok: false, error: runtimeSessionFileError(validated.reason) }
     }
-    if (!runtimeCwdStillRegistered(context, resolvedCwd)) {
+    const latestSettings = didAsyncWork ? context.settings.get() : initialSettings
+    if (didAsyncWork && !runtimeCwdStillRegistered(context, resolvedCwd, latestSettings)) {
       return { ok: false, error: 'Working folder is no longer an available workspace.' }
     }
     if (role === 'side' && parentSessionKey) {
       context.sideChatBindings?.noteSideAssociation(options.sessionKey, parentSessionKey, cwd)
     }
-    return supervisor.ensure({
-      ...options,
-      role,
-      ...(parentSessionKey ? { parentSessionKey } : {}),
-      sessionFile: validated.ok ? validated.sessionFile : undefined,
-      cwd,
-      customInstructions: runtimeInstructions(context, cwd)
-    })
+    const configFingerprint = standbyConfigFingerprint(latestSettings, cwd)
+    return supervisor.ensure(
+      {
+        ...options,
+        role,
+        ...(parentSessionKey ? { parentSessionKey } : {}),
+        sessionFile: validated.ok ? validated.sessionFile : undefined,
+        cwd,
+        customInstructions: runtimeInstructions(context, cwd, latestSettings)
+      },
+      undefined,
+      configFingerprint
+    )
   })
 
   // The composer's ghost text. The renderer names the conversation it just saw

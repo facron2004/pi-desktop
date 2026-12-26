@@ -510,8 +510,8 @@ export class MemoryService extends EventEmitter {
   }
 
   /** The memory block appended to a new Pi process, or an empty string. */
-  promptFor(cwd: string): string {
-    if (this.getSettings().memoriesEnabled === false) return ''
+  promptFor(cwd: string, settingsOverride?: AppSettings): string {
+    if ((settingsOverride ?? this.getSettings()).memoriesEnabled === false) return ''
     const summary = this.store
       .summaryFor(cwd)
       .trim()

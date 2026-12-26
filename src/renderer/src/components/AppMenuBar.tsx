@@ -43,7 +43,7 @@ interface MenuGroupProps {
 function MenuGroup({
   label,
   items,
-  width = 260,
+  width = 220,
   preserveFocus = false,
   index,
   entriesRef
@@ -372,7 +372,7 @@ export const AppMenuBar = memo(function AppMenuBar({
           index={2}
           entriesRef={menuEntriesRef}
           label={t('View')}
-          width={280}
+          width={240}
           items={[
             {
               label: sidebarOpen ? t('Hide sidebar') : t('Show sidebar'),

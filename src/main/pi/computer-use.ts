@@ -1,3 +1,5 @@
+import { TOOL_TYPES } from './tool-types'
+
 /**
  * Builds the Pi extension that adds the `computer` tool.
  *
@@ -25,7 +27,7 @@ export function computerUseExtension(): string {
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Type } from 'typebox';
+${TOOL_TYPES}
 
 const SCRIPT = ${JSON.stringify(HELPER_SCRIPT)};
 const START_TIMEOUT_MS = 30000;

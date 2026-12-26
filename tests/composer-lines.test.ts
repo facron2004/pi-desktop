@@ -3,6 +3,26 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { remarkSoftBreaks, type SoftBreakNode } from '../src/renderer/src/lib/remark-soft-breaks'
+import { countComposerBreaks, detectMention } from '../src/renderer/src/lib/composer-input'
+
+test('composer sizing stops at overflow and recomputes after deletes or replacements', () => {
+  for (const limit of [1, 3, 5, 9, Infinity]) {
+    for (const text of ['', 'abc', '\n'.repeat(6), '中文\n行\n\n结尾', 'a'.repeat(10000), 'row\n'.repeat(10000)]) {
+      assert.equal(countComposerBreaks(text, limit), Math.min(limit, text.split('\n').length - 1))
+    }
+  }
+})
+
+test('file suggestions match the word at every caret position, including long and non-ASCII paths', () => {
+  const text = '邮件 user@example.org\n@相对目录/' + '子'.repeat(128) +
+    '\t@a@b @src/a.ts\u3000@末尾\n' + 'word '.repeat(100) + '@'
+  for (let cursor = 0; cursor <= text.length; cursor++) {
+    const prefix = text.slice(0, cursor)
+    const match = /(?:^|\s)@([^@\s]*)$/u.exec(prefix)
+    const expected = match ? { start: prefix.lastIndexOf('@'), query: match[1], cursor } : null
+    assert.deepEqual(detectMention(text, cursor), expected, 'cursor ' + cursor)
+  }
+})
 
 /**
  * The box at the bottom of the conversation, and what leaves it.

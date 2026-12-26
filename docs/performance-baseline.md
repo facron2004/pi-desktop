@@ -76,6 +76,7 @@ under load, which is why the gate holds counts where a count exists.
 | Computer Use window enumeration | 1 283.71 ms | **0.61 ms** | 2 107x |
 | Computer Use cursor move to its current position | 1 050.27 ms | **0.15 ms** | 6 880x |
 | Computer Use screenshot (1280×800) | 1 298.25 ms | **46.44 ms** | 28x |
+| first-conversation startup (`runtime:ensure` → live Pi `get_state`), cold vs startup standby | 613–883 ms (1 Pi spawn) | **0.20–0.23 ms** IPC / **0.09–0.12 ms** supervisor (**0 spawns**) | **2 981–4 062x** (IPC) / **5 026–7 708x** (supervisor) |
 | the storage page's measurement, a real profile (a 16 111-file Pi CLI tree) | 17.2–19.8 s | **4.8 s cold, 30–37 ms after the first reading** | 2–4x, then ~150x |
 
 The gate (`node scripts/perf/run.mjs`) holds each of these where a count exists;
@@ -294,6 +295,107 @@ wants the message count and the branch shape.
 Instrument: `scripts/perf/session-scan.mjs`.
 
 ## Pi's start-up, and the app's share of it
+
+### First prompt on Windows
+
+The desktop build bundles the TypeBox constructors used by its seven
+schema-producing extensions. Each extension keeps its own file and registers
+its own tools. This adds about 12 KB per file and avoids resolving a large
+module graph at process start. `tests/tool-types.test.ts` compares the
+registered parameters against the full library for all seven extensions.
+
+During the first send, Pi can become ready at the same time that the composer
+adopts a prewarmed process. Both used to request command and model lists.
+The store now makes one set of reads after Pi answers the prompt. Explicit
+model and thinking-level changes still complete before the prompt goes out.
+
+`node scripts/perf/extension-cost.mjs` starts the bundled CLI under Electron
+in Node mode. Compare `main-process` with `runtime-import` in the same run.
+This measures time to the first state response. The working directory and
+the location of the generated files affect module resolution, so compare
+like-for-like profiles.
+
+The Windows desktop comparison pinned both builds to the same bundled
+`cli.js` and used isolated temporary profiles outside the checkout. Eight
+launches alternated the builds in ABBA and BAAB order. Each discarded its
+initial send and then measured three immediate sends and three sends after
+Pi was ready, each in a new chat. Medians below cover 12 sends per cell.
+
+| From pressing Send | Previous build | Bundled schemas and deferred reads |
+| --- | ---: | ---: |
+| Immediate send to local provider | 1,076 ms | 712 ms |
+| Immediate send to visible reply | 1,117 ms | 757 ms |
+| Prewarmed send to local provider | 98 ms | 100 ms |
+| Prewarmed send to visible reply | 140 ms | 137 ms |
+
+The loopback provider immediately streamed a short fixed reply. The renderer
+checked the transcript on animation frames. These figures isolate desktop
+latency and exclude remote inference and network time. Across all 28 starts
+per build the first schema-using extension's median import fell from 191 ms
+to 6 ms. The remaining variation includes machine load and process startup.
+
+### Startup standby for the first conversation
+
+Starting a fresh Pi process with all eleven desktop extensions still costs
+580–880 ms on a quiet Windows machine even with bundled TypeBox schemas. To
+remove that wait from the first conversation, the main process now overlaps
+Pi's boot with Electron's own window creation and renderer load:
+
+1. **Early main-process initialization**: `src/main/index.ts` enables Node's
+   V8 compile cache before loading `app-main`, and `src/main/app-main.ts`
+   starts core services and loopback bridges immediately after
+   `userDataAclReady` (in parallel with `app.whenReady()`), kicking off the
+   standby child process and letting `spawn()` finish before synchronous
+   `BrowserWindow` construction blocks the main thread.
+2. **Speculative startup standby**: `SessionSupervisor.prebootStandby()`
+   (`src/main/pi/supervisor.ts`) and `prebootStartupConversation()`
+   (`src/main/ipc.ts`) boot one invisible standby Pi process for the startup
+   workspace using the same workspace selection rule as renderer `bootstrap()`
+   (opt-out via `PI_DESKTOP_STANDBY=0`, skipped for explicit session/settings/export
+   launches). Events stay buffered until claimed; unexpected blocking extension
+   dialogs, early exits, mismatches, workspace removal, or a 30 s TTL retire the
+   process silently. A matching first conversation (`cwd`, `model`,
+   `thinkingLevel`, `defaultAgentMode`, `customInstructions`, and spawn-time
+   `configFingerprint`) claims a ready standby purely in memory
+   (`claimReadyStandby`) or seamlessly adopts an in-flight boot
+   (`adoptStartingStandby`) without spawning a second Pi process.
+3. **Lower cold-start floor**: static extension files live in a content-hashed
+   cache (`pi-desktop-ext-cache-<sha256-16>` in `src/main/pi/runtime.ts`) that
+   persists across launches so V8's compile cache stays warm and static writes
+   drop to zero; `workspaceToolsExtension()` moved into the static set (9 static
+   / 5 per-process); `ensurePatientRetrySettingsAsync()` runs in parallel with
+   extension preparation; and `PiRpcClient` calls `node:child_process.spawn`
+   directly when launching `process.execPath` instead of `cross-spawn`.
+4. **Fast verified `runtime:ensure` hand-off**: `matchPreverifiedStandbyCwd`
+   matches the main-process-verified standby folder without redundant `realpath`
+   disk walks (while rejecting `..` traversal and re-checking live workspace
+   registration on every call) and avoids redundant `settings.json` stats on the
+   synchronous claim path.
+
+Three consecutive quiet runs of `node scripts/perf/first-chat-startup.mjs`
+(paired cold vs standby rounds against the real bundled Pi CLI and all eleven
+desktop extensions, verifying a live `get_state` RPC on every claimed process):
+
+| path (real bundled Pi CLI, 11 extensions) | cold median | standby median | speedup | spawns during `ensure` |
+| --- | ---: | ---: | ---: | ---: |
+| full `runtime:ensure` IPC handler | 612.7–882.6 ms | **0.197–0.226 ms** | **2,981×–4,062×** | **0** (1 cold) |
+| `SessionSupervisor.ensure` | 612.7–882.6 ms | **0.090–0.122 ms** | **5,026×–7,708×** | **0** (1 cold) |
+
+Real Electron launches on the same Windows machine (`scripts/perf/boot-window.mjs`
+and `output/audit/check-cold-start.mjs`, before vs after):
+
+| launch milestone | before | after |
+| --- | ---: | ---: |
+| `boot-window.mjs`: Pi `bootMs` from `ensure` to ready (warm launches) | 907 ms | **2.11 ms** (ready standby) / **59.96 ms** (adopted in-flight) |
+| `boot-window.mjs`: process launch to Pi ready (warm launches) | 2,225 ms | **1,252–1,343 ms** (ready 14 ms before composer on run 2) |
+| `check-cold-start.mjs`: warm send → model (prewarm duration) | 375 ms (1,083 ms) | **190 ms** (**203 ms**) |
+| `check-cold-start.mjs`: cold new-chat send → model | 1,109 ms | **621 ms** |
+
+Instrument: `scripts/perf/first-chat-startup.mjs` (gated in `npm run perf`),
+`scripts/perf/boot-window.mjs`, `output/audit/check-cold-start.mjs`, and
+`tests/standby-startup.test.ts`.
+
+### Earlier ten-extension baseline
 
 Pi's bare start-up on this machine — same CLI, no extensions, no MCP servers —
 is **614 ms**. The app hands a conversation's process **ten** extension files
@@ -2888,6 +2990,7 @@ times the measured headroom where only a number can be measured:
 | `session-selectors` | indexed session lookups and a warm tray refresh | 0 file field reads across two lookups and at most 24 for the tray (11) |
 | `task-registry` | unchanged conversations reuse their records; one changed thread rebuilds one; Recent is 3; the index is bounded | 500-row index, 0 rebuilds for unchanged threads, 20 ms warm |
 | `extension-writes` | the six per-process extension files stay cheap to write before Pi starts | 60 ms for 168 KB (15 ms) |
+| `first-chat-startup` | claiming the startup standby for the first conversation spawns no Pi process, answers live `get_state`, and stays orders of magnitude faster than cold spawn | 0 spawns during `ensure`, `verifiedRealState === true`, under 5 ms IPC / 2 ms supervisor and at least 200x/500x faster (baseline 0.20–0.23 ms IPC / 2 981–4 062x, 0.09–0.12 ms supervisor / 5 026–7 708x) |
 | `storage-walk` | the storage page's walk keeps its file stats in flight instead of one at a time, and counts exactly the tree it walked | at least 8 stats in flight at the peak (the pool is 64; a serial walk peaks at 1), and every area's bytes and files exactly the fixture's |
 | `computer-use` | one helper handles repeated actions and screenshots stay bounded | one process for the run, median window list under 10 ms and at least 200x faster than a fresh process, JPEG screenshot under 500 ms on an interactive desktop |
 | `draft-parse` | the composer snapshot stays cheap to parse | 25 ms for 2.9 MB (3 ms) |
@@ -2953,6 +3056,7 @@ npm run perf:launch                    # the launch instruments, one command
 node scripts/perf/entry-graph.mjs      # the renderer's static import graph
 node scripts/perf/store-update.mjs     # one store update, by transcript length
 node scripts/perf/extension-writes.mjs # the per-process extension files, before Pi starts
+node scripts/perf/first-chat-startup.mjs # first-conversation cold Pi spawn vs startup standby claim
 node scripts/perf/draft-parse.mjs      # the composer draft snapshot
 node scripts/perf/remote-render.mjs    # the phone client's markdown cost
 node scripts/perf/remote-cache.mjs     # the phone's transcript cache, one burst against one write per frame

@@ -1278,6 +1278,7 @@ button.tool-link__target {
 .turn-artifacts__row {
   display: flex;
   align-items: center;
+  cursor: pointer;
   gap: var(--sp-3);
   width: 100%;
   min-height: 56px;
@@ -1329,7 +1330,8 @@ button.tool-link__target {
 
 /* A document preview is a tiny page: the content laid out at its own size and
    scaled into the frame, inert so a link inside it is never a control inside
-   the row's button. Markdown keeps its typesetting; other text is lines. */
+   the row's button. Markdown keeps its typesetting, HTML is the page itself,
+   and other text is lines. */
 .turn-artifacts__page {
   position: absolute;
   top: 0;
@@ -1340,6 +1342,24 @@ button.tool-link__target {
   transform-origin: top left;
   pointer-events: none;
   color: var(--text-secondary);
+}
+
+/* The frame is 64×44. The page is drawn at 256×176 and scaled to fit, so the
+   glance is the top of the page rather than a few magnified letters. */
+.turn-artifacts__page[data-render='html'] {
+  width: 256px;
+  height: 176px;
+  transform: scale(0.25);
+  background: #fff;
+}
+
+.turn-artifacts__html {
+  display: block;
+  width: 256px;
+  height: 176px;
+  border: 0;
+  pointer-events: none;
+  background: #fff;
 }
 
 .turn-artifacts__page[data-render='markdown'] {
@@ -1600,32 +1620,6 @@ button.tool-link__target {
   color: var(--text);
   font-family: var(--font-mono);
   font-size: var(--text-sm);
-}
-
-.file-change__preview-toggle {
-  display: inline-grid;
-  place-items: center;
-  flex: 0 0 auto;
-  width: var(--ctl-xs);
-  height: var(--ctl-xs);
-  padding: 0;
-  border: 0;
-  border-radius: var(--r-sm);
-  background: transparent;
-  color: var(--text-tertiary);
-  cursor: pointer;
-  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
-}
-
-.file-change__preview-toggle:hover,
-.file-change__preview-toggle:focus-visible,
-.file-change__preview-toggle[aria-expanded='true'] {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.file-change__preview-toggle[aria-expanded='true'] {
-  color: var(--accent-text);
 }
 
 .file-change__preview {
@@ -2179,11 +2173,6 @@ html[data-reduce-motion='true'] .process__icon {
   .assistant__fork {
     opacity: 1;
     pointer-events: auto;
-    width: 30px;
-    height: 30px;
-  }
-
-  .file-change__preview-toggle {
     width: 30px;
     height: 30px;
   }

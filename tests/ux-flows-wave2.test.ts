@@ -301,7 +301,7 @@ test('Finding 7: ReviewView handles filter Escape/ArrowDown, keys DiffView by fi
   assert.match(changes, /if \(savingDiff\) return/)
   assert.match(changes, /savingDiff \? t\('Updating…'\)/)
   assert.match(changes, /!git[\s\S]{0,80}?t\('Reading Git status'\)/, 'an unread tree must not say that nothing changed')
-  assert.match(viewer, /if \(content\?\.language === 'markdown' && !sourceMode\) resetFind\(\)/, 'FileViewer must reset find state when switching Markdown to preview')
+  assert.match(viewer, /if \(\(content\?\.language === 'markdown' \|\| content\?\.language === 'html'\) && !sourceMode\) resetFind\(\)/, 'FileViewer must reset find state when switching a rendered document to preview')
   assert.match(viewer, /if \(sourceMode\) resetFind\(\)\s*setSourceMode\(\(value\) => !value\)/, 'FileViewer toggle must immediately reset find when leaving source mode')
 })
 

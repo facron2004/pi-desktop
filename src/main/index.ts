@@ -1,3 +1,11 @@
+import { enableCompileCache } from 'node:module'
+
+try {
+  enableCompileCache()
+} catch {
+  /* compile cache is an optimization; ignore if unavailable or read-only */
+}
+
 /**
  * Two applications share one executable: the normal Pi Desktop window, and the
  * installer/uninstaller that must run before (or after) an installation

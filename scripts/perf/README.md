@@ -16,6 +16,7 @@ nobody can run is not an instrument.
 | `session-selectors.mjs` | renderer lookups and tray refreshes for 6,000 sessions, plus 2,000 task deliverables | reads of the file field after indexing (zero for two lookups, at most 24 for the tray), with separate timings for fresh, changed and unchanged lists |
 | `task-registry.mjs` | the command registry over 300 loaded conversations, then one thread changed | unchanged conversations reuse their record arrays (0 rebuilds), one changed thread rebuilds one, Recent is 3, and the page index is bounded at 500 |
 | `extension-writes.mjs` | writing the six per-process extension files before Pi starts | ms for 168 KB |
+| `first-chat-startup.mjs` | first-conversation startup through the real `runtime:ensure` IPC handler and `SessionSupervisor` against the bundled Pi CLI and all 11 desktop extensions: cold spawn vs claiming the startup standby | spawns during `ensure` (0), live `get_state` verification, median standby latency and cold-vs-standby speedup |
 | `storage-walk.mjs` | the storage page's measurement over a profile-shaped fixture (a 300-file package in the CLI tree) | the file stats in flight at the peak (the bounded pool; a serial walk peaks at 1), and that every area counts exactly the bytes and files it was given |
 | `computer-use.mjs` | the same window-list action in three fresh processes and through one warm helper, followed by five screenshots | helper starts, median window-list speedup, screenshot latency and JPEG output |
 | `draft-parse.mjs` | parsing the composer draft snapshot | ms for 2.9 MB |

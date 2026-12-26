@@ -2,7 +2,9 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { isChunkLoadFailure } from '../src/renderer/src/lib/lazy-door'
+import { isChunkLoadFailure, lazyDoor } from '../src/renderer/src/lib/lazy-door'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server.browser'
 
 /**
  * Wave 12: a door's own loader is not a suspense round-trip.
@@ -17,6 +19,21 @@ import { isChunkLoadFailure } from '../src/renderer/src/lib/lazy-door'
  */
 
 const read = (file: string) => readFileSync(path.resolve(process.cwd(), file), 'utf8')
+
+test('preloading a conversation shares one load and skips the fallback on first open', async () => {
+  let loads = 0
+  const Thread = lazyDoor(async () => {
+    loads++
+    return { default: () => createElement('article', null, 'first message') }
+  }, 'loading')
+  assert.equal(loads, 0)
+  Thread.preload()
+  Thread.preload()
+  assert.equal(renderToStaticMarkup(createElement(Thread)), 'loading')
+  await Promise.resolve()
+  assert.equal(renderToStaticMarkup(createElement(Thread)), '<article>first message</article>')
+  assert.equal(loads, 1)
+})
 
 test('the door starts its loader itself and re-renders when it lands', () => {
   const source = read('src/renderer/src/lib/lazy-door.tsx')

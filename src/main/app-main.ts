@@ -9,7 +9,8 @@ import {
   SIDE_CHAT_DIR_NAME,
   type SessionRuntimeRole
 } from '@shared/types'
-import { bridgeRuntime, registerIpc, sendToWindow } from './ipc'
+import { bridgeRuntime, prebootStartupConversation, registerIpc, sendToWindow } from './ipc'
+import { markBoot } from './pi/boot-timing'
 import { WindowMessageQueue } from './desktop-notification'
 import { syncApplicationMenu } from './menu'
 import { MemoryService } from './memory/service'
@@ -803,26 +804,30 @@ async function cleanupOrphanedScratchFiles(): Promise<void> {
   }
 }
 
-async function start(): Promise<void> {
-  // A toast is filed under the process's AppUserModelID. The installer's
-  // shortcuts carry one; claiming it here is what labels a notification
-  // "Pi Desktop" instead of Electron's default "electron.app.Pi Desktop".
-  registerNotificationIdentity()
-  installSessionPermissionPolicies()
-  void cleanupOrphanedScratchFiles()
-  // The private data folder is restricted before anything is read from it.
-  // A folder that cannot be restricted is a folder this app must not use.
-  if (!(await userDataAclReady)) {
-    const message = 'Pi Desktop could not restrict access to its private app data directory and will exit to protect saved data.'
-    console.error(`[pi-desktop] ${message}`)
-    dialog.showErrorBox('Pi Desktop could not start', message)
-    process.exit(1)
-  }
+interface CoreServices {
+  settingsStore: SettingsStore
+  supervisor: SessionSupervisor
+  memoryService: MemoryService
+  autoTitleService: AutoTitleService
+  scheduledTaskService: ScheduledTaskService
+  sideChatBindings: SideChatBindingService
+  mainMirror: MainConversationMirror
+  sideChatBridge: SideChatBridgeServer
+  browserUseService: BrowserUseService
+  standbyStarted: boolean
+}
+
+/**
+ * Initialize non-UI core services and start the standby Pi runtime as soon as
+ * `userDataAclReady` resolves, without waiting for Electron's `app.whenReady()`
+ * UI/GPU initialization. That gives the standby child process an extra ~150 ms
+ * head start before Chromium creates the window and loads the renderer.
+ */
+async function initCoreServicesAndStandby(): Promise<CoreServices | null> {
+  if (!(await userDataAclReady)) return null
+  markBoot('main-acl-ready')
   const settingsStore = new SettingsStore()
   settings = settingsStore
-  // The switch is a preference of the running app, so a launch restores it
-  // before the window is up; the IPC handler applies later changes.
-  applyKeepAwake(settingsStore.get().keepAwake === true)
   configureExternalSessionRoots(() => {
     const current = settingsStore.get()
     return [current.externalChatFolder ?? '', ...(current.externalChatFolderHistory ?? [])]
@@ -832,7 +837,7 @@ async function start(): Promise<void> {
   // loopback bridge every Pi process reaches through its environment. A bind
   // failure is not a startup failure — the capability simply reports it when a
   // tool call arrives.
-  browserUseService = new BrowserUseService({
+  const browserUse = new BrowserUseService({
     getSettings: () => ({
       engine: settingsStore.get().browserUseEngine,
       visible: settingsStore.get().browserUseVisible === true
@@ -852,8 +857,12 @@ async function start(): Promise<void> {
       return environment
     }
   })
-  browserBridge = new BrowserBridgeServer(browserUseService)
-  const browserBridgeEndpoint = await browserBridge.start().catch((error: unknown) => {
+  browserUseService = browserUse
+  browserBridge = new BrowserBridgeServer(browserUse)
+  const browserBridgeRef: { endpoint?: { url: string; token: string } } = {}
+  // Start binding the browser loopback bridge immediately so it runs in
+  // parallel with setting up the supervisor, memory, and scheduled-task store.
+  const browserBridgeReady = browserBridge.start().catch((error: unknown) => {
     console.error('[pi-desktop] browser bridge failed to start:', error)
     return undefined
   })
@@ -864,15 +873,17 @@ async function start(): Promise<void> {
   if (forcedWorkspace) {
     const workspaces = initialSettings.workspaces
     const existing = workspaces.find((item) => item.path === forcedWorkspace)
-    const workspace = existing ?? {
-      // The whole path has to go into the hash: sibling folders share a long
-      // prefix and a truncated one would give them the same id.
-      id: `env-${createHash('sha256').update(forcedWorkspace).digest('hex').slice(0, 12)}`,
-      path: forcedWorkspace,
-      name: path.basename(forcedWorkspace) || forcedWorkspace,
-      lastOpenedAt: Date.now()
+    if (!existing || initialSettings.activeWorkspaceId !== existing.id) {
+      const workspace = existing ?? {
+        // The whole path has to go into the hash: sibling folders share a long
+        // prefix and a truncated one would give them the same id.
+        id: `env-${createHash('sha256').update(forcedWorkspace).digest('hex').slice(0, 12)}`,
+        path: forcedWorkspace,
+        name: path.basename(forcedWorkspace) || forcedWorkspace,
+        lastOpenedAt: Date.now()
+      }
+      settingsStore.addWorkspace(workspace)
     }
-    settings.addWorkspace(workspace)
   }
 
   const runtimeOptions = {
@@ -906,7 +917,7 @@ async function start(): Promise<void> {
     getComputerUse: () => settingsStore.get().computerUse === true,
     getBrowserUse: () => settingsStore.get().browserUse === true,
     getSkillContext: () => (settingsStore.get().skillContext === 'all' ? 'all' : 'on-demand'),
-    getBrowserBridge: () => browserBridgeEndpoint,
+    getBrowserBridge: () => browserBridgeRef.endpoint,
     // The scheduled-task bridge is created once the service exists, which is
     // after this options object; the closure reads the endpoint when a process
     // starts, and the window (the only thing that starts one) is created after.
@@ -932,49 +943,156 @@ async function start(): Promise<void> {
     // same gate `.pi/mcp.json` passes through.
     getAgentPresets: (cwd: string) => readAgentPresets(cwd, effectiveTrust(settingsStore.get(), cwd))
   }
-  supervisor = new SessionSupervisor(
+  const sup = new SessionSupervisor(
     () => new PiRuntime(runtimeOptions),
     path.join(app.getPath('userData'), 'cwd-gate')
   )
-  const getSideSessionRoots = () => resolveSessionRoots(settingsStore.get().externalChatFolder)
-  sideChatBindings = new SideChatBindingService({
-    userData: app.getPath('userData'),
-    supervisor,
-    getSessionRoots: getSideSessionRoots
-  })
-  mainMirror = new MainConversationMirror({
-    supervisor,
-    getSessionRoots: getSideSessionRoots
-  })
-  sideChatBridge = new SideChatBridgeServer({
-    mirror: mainMirror,
-    bindings: sideChatBindings,
-    supervisor,
-    getSessionRoots: getSideSessionRoots
-  })
+  supervisor = sup
   const memoryStore = new MemoryStore(path.join(app.getPath('userData'), 'memories'))
-  memoryService = new MemoryService(memoryStore, () => settingsStore.get())
-  memoryService.attach(supervisor)
-  memoryService.startupScan()
+  const mem = new MemoryService(memoryStore, () => settingsStore.get())
+  memoryService = mem
+  mem.attach(sup)
+  mem.startupScan()
+
+  const scheduledTasks = new ScheduledTaskService({
+    userData: app.getPath('userData'),
+    settings: settingsStore,
+    supervisor: sup,
+    customInstructions: (cwd) => {
+      const user = settingsStore.get().customInstructions?.trim()
+      const memory = mem.promptFor(cwd).trim()
+      return [user, memory].filter(Boolean).join('\n\n---\n\n') || undefined
+    }
+  })
+  scheduledTaskService = scheduledTasks
+  // The conversation's `desktop_schedule` tool creates a task through this
+  // loopback door. A bind failure is not a startup failure: the tool reports
+  // the capability as unavailable when it is called. Start both loopback
+  // bridges together so the standby Pi can launch immediately.
+  scheduledTaskBridge = new ScheduledTaskBridgeServer({
+    service: scheduledTasks,
+    settings: settingsStore
+  })
+  // `browserBridgeReady` is already in flight above, so awaiting
+  // `scheduledTaskBridge.start()` here still runs both loopback binds in
+  // parallel before standby pre-boot launches.
+  scheduledTaskBridgeEndpoint = await scheduledTaskBridge.start().catch((error: unknown) => {
+    console.error('[pi-desktop] scheduled task bridge failed to start:', error)
+    return undefined
+  })
+  browserBridgeRef.endpoint = await browserBridgeReady
+  markBoot('main-bridges-ready')
+
+  // Kick off the standby Pi runtime before initializing side-chat bindings or
+  // auto-title listeners, so Pi begins spawning on another core while the
+  // remaining main-process services finish initializing.
+  const standbyStarted = await prebootStartupConversation({
+    settings: settingsStore,
+    supervisor: sup,
+    memory: mem
+  }).catch((error: unknown) => {
+    console.error('[pi-desktop] startup standby preboot warning:', error)
+    return false
+  })
+
+  const getSideSessionRoots = () => resolveSessionRoots(settingsStore.get().externalChatFolder)
+  const sideBindings = new SideChatBindingService({
+    userData: app.getPath('userData'),
+    supervisor: sup,
+    getSessionRoots: getSideSessionRoots
+  })
+  sideChatBindings = sideBindings
+  const mirror = new MainConversationMirror({
+    supervisor: sup,
+    getSessionRoots: getSideSessionRoots
+  })
+  mainMirror = mirror
+  const sideBridge = new SideChatBridgeServer({
+    mirror,
+    bindings: sideBindings,
+    supervisor: sup,
+    getSessionRoots: getSideSessionRoots
+  })
+  sideChatBridge = sideBridge
   // A second listener on the same stream, deliberately not part of MemoryService:
   // a title is wanted for every new conversation, while memory skips the ones that
   // used MCP or a subagent. One service's rules must not edit the other's.
-  autoTitleService = new AutoTitleService(() => settingsStore.get())
-  autoTitleService.attach(supervisor)
+  const autoTitle = new AutoTitleService(() => settingsStore.get())
+  autoTitleService = autoTitle
+  autoTitle.attach(sup)
+
+  return {
+    settingsStore,
+    supervisor: sup,
+    memoryService: mem,
+    autoTitleService: autoTitle,
+    scheduledTaskService: scheduledTasks,
+    sideChatBindings: sideBindings,
+    mainMirror: mirror,
+    sideChatBridge: sideBridge,
+    browserUseService: browserUse,
+    standbyStarted
+  }
+}
+
+const coreServicesReady: Promise<CoreServices | null> = primaryInstance
+  ? initCoreServicesAndStandby()
+  : Promise.resolve(null)
+// Prevent an early unhandledRejection before `app.whenReady()` attaches `start()`;
+// `start()` still awaits `coreServicesReady` and handles any startup failure.
+coreServicesReady.catch(() => {})
+
+async function start(): Promise<void> {
+  markBoot('main-start')
+  // A toast is filed under the process's AppUserModelID. The installer's
+  // shortcuts carry one; claiming it here is what labels a notification
+  // "Pi Desktop" instead of Electron's default "electron.app.Pi Desktop".
+  registerNotificationIdentity()
+  installSessionPermissionPolicies()
+  void cleanupOrphanedScratchFiles()
+  // The private data folder is restricted before anything is read from it.
+  // A folder that cannot be restricted is a folder this app must not use.
+  const core = await coreServicesReady
+  if (!core) {
+    const message = 'Pi Desktop could not restrict access to its private app data directory and will exit to protect saved data.'
+    console.error(`[pi-desktop] ${message}`)
+    dialog.showErrorBox('Pi Desktop could not start', message)
+    process.exit(1)
+  }
+  const {
+    settingsStore,
+    supervisor: sup,
+    memoryService: mem,
+    scheduledTaskService: scheduledTasks,
+    sideChatBindings: sideBindings,
+    mainMirror: mirror,
+    sideChatBridge: sideBridge,
+    browserUseService: browserUse,
+    standbyStarted
+  } = core
+  // The switch is a preference of the running app, so a launch restores it
+  // before the window is up; the IPC handler applies later changes.
+  applyKeepAwake(settingsStore.get().keepAwake === true)
+
+  // Let the standby child process finish `spawn()` before synchronous window
+  // creation blocks the main thread, so Pi boots out-of-process in parallel.
+  if (standbyStarted) {
+    await sup.waitUntilStandbySpawned(150)
+  }
+
   terminalManager = new TerminalManager(
     (channel, payload) => sendToWindow(mainWindow, channel, payload),
     lazyPtySpawn
   )
-
   remoteAccess = new RemoteAccessService({
     userData: app.getPath('userData'),
     uiDirectory: path.join(app.getAppPath(), 'out', 'remote'),
     version: app.getVersion(),
     settings: settingsStore,
-    supervisor,
+    supervisor: sup,
     customInstructions: (cwd) => {
       const user = settingsStore.get().customInstructions?.trim()
-      const memory = memoryService?.promptFor(cwd).trim() ?? ''
+      const memory = mem.promptFor(cwd).trim()
       return [user, memory].filter(Boolean).join('\n\n---\n\n') || undefined
     }
   })
@@ -985,35 +1103,13 @@ async function start(): Promise<void> {
   })
   remoteInitialization = remoteReady
 
-  scheduledTaskService = new ScheduledTaskService({
-    userData: app.getPath('userData'),
-    settings: settingsStore,
-    supervisor,
-    customInstructions: (cwd) => {
-      const user = settingsStore.get().customInstructions?.trim()
-      const memory = memoryService?.promptFor(cwd).trim() ?? ''
-      return [user, memory].filter(Boolean).join('\n\n---\n\n') || undefined
-    }
-  })
-  // The conversation's `desktop_schedule` tool creates a task through this
-  // loopback door. A bind failure is not a startup failure: the tool reports
-  // the capability as unavailable when it is called.
-  scheduledTaskBridge = new ScheduledTaskBridgeServer({
-    service: scheduledTaskService,
-    settings: settingsStore
-  })
-  scheduledTaskBridgeEndpoint = await scheduledTaskBridge.start().catch((error: unknown) => {
-    console.error('[pi-desktop] scheduled task bridge failed to start:', error)
-    return undefined
-  })
-
   imChannelService = new ImChannelService({
     userData: app.getPath('userData'),
     settings: settingsStore,
-    supervisor,
+    supervisor: sup,
     customInstructions: (cwd) => {
       const user = settingsStore.get().customInstructions?.trim()
-      const memory = memoryService?.promptFor(cwd).trim() ?? ''
+      const memory = mem.promptFor(cwd).trim()
       return [user, memory].filter(Boolean).join('\n\n---\n\n') || undefined
     },
     createAdapter: createChannelAdapter
@@ -1024,28 +1120,20 @@ async function start(): Promise<void> {
     console.error('[pi-desktop] im channel initialization failed:', error)
   })
 
-  applyApplicationMenu()
-  mainWindow = createWindow()
-  applyTray()
-  // The child ACL pass is a migration, not a launch step: it touches tens of
-  // thousands of cached files, so it waits until the window is up and only runs
-  // when this launch actually rewrote the root ACL.
-  if (didUserDataAclChange()) scheduleUserDataAclSweep(app.getPath('userData'))
-
   const context = {
-    supervisor,
-    settings,
+    supervisor: sup,
+    settings: settingsStore,
     getWindow: () => mainWindow,
     terminals: terminalManager,
-    memory: memoryService,
+    memory: mem,
     remote: remoteAccess,
     remoteReady,
-    scheduledTasks: scheduledTaskService,
+    scheduledTasks,
     imChannels: imChannelService,
-    sideChatBindings,
-    mainMirror,
-    sideChatBridge,
-    browserUse: browserUseService,
+    sideChatBindings: sideBindings,
+    mainMirror: mirror,
+    sideChatBridge: sideBridge,
+    browserUse,
     syncTray: () => applyTray(),
     syncMenu: () => applyApplicationMenu(),
     revealWindow: () => revealMainWindow(),
@@ -1054,8 +1142,18 @@ async function start(): Promise<void> {
   }
   registerIpc(context)
   bridgeRuntime(context)
+  markBoot('main-before-window')
 
-  scheduleCapture({ window: mainWindow, supervisor })
+  mainWindow = createWindow()
+  applyApplicationMenu()
+  applyTray()
+  markBoot('main-after-window')
+  // The child ACL pass is a migration, not a launch step: it touches tens of
+  // thousands of cached files, so it waits until the window is up and only runs
+  // when this launch actually rewrote the root ACL.
+  if (didUserDataAclChange()) scheduleUserDataAclSweep(app.getPath('userData'))
+
+  scheduleCapture({ window: mainWindow, supervisor: sup })
   scheduleWindowClose({ window: mainWindow })
 
   // Warm the catalog index while the window settles: the desk page asks for

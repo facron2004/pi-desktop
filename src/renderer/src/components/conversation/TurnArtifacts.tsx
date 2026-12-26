@@ -20,7 +20,8 @@ const PREVIEW_CHARS = 900
  * artifact is the card: a preview of it (the picture itself, or the top of the
  * rendered document), its name, its format and size, and an arrow that is the
  * door — a press opens the file in the right panel (the Files viewer renders a
- * document, the Images page selects a picture), where it is read at full size.
+ * document, an HTML page as the page itself, the Images page selects a
+ * picture), where it is read at full size.
  * There is no section head above the list: one artifact is one card, and a
  * count above them only repeated what the cards already say. The card is a
  * glance; it is not a second viewer.
@@ -57,16 +58,26 @@ function ArtifactRow({ file }: { file: Deliverable }) {
   }, [target])
   const format = extensionOf(file.name)
   const detail = [format, size !== null ? formatBytes(size) : ''].filter(Boolean).join(' · ')
+  const open = () => openProducedFile(file.name, target)
   return (
     <li>
-      <button
-        type="button"
+      {/* A button cannot contain the HTML glance: an iframe inside one is not
+          painted, and a click on it never reaches the control. The row is that
+          control — one tab stop, Enter or Space — and the frame stays inert. */}
+      <div
+        role="button"
+        tabIndex={0}
         className="turn-artifacts__row"
         data-kind={picture ? 'picture' : 'document'}
         title={file.path}
         draggable={picture || undefined}
         onDragStart={picture ? (event) => startPictureDrag(event.dataTransfer, target) : undefined}
-        onClick={() => openProducedFile(file.name, target)}
+        onClick={open}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter' && event.key !== ' ') return
+          event.preventDefault()
+          open()
+        }}
       >
         {picture ? (
           <PicturePreview target={target} />
@@ -78,7 +89,7 @@ function ArtifactRow({ file }: { file: Deliverable }) {
           {detail ? <span className="turn-artifacts__meta">{detail}</span> : null}
         </span>
         <ArrowUpRight className="turn-artifacts__arrow" size={14} aria-hidden="true" />
-      </button>
+      </div>
     </li>
   )
 }
@@ -129,10 +140,14 @@ function PicturePreview({ target }: { target: string }) {
 }
 
 /** A document shows the top of its own rendering: Markdown as it is typeset,
- *  any other text as lines. A file whose bytes cannot be read keeps its mark. */
+ *  HTML as the page, any other text as lines. A file whose bytes cannot be
+ *  read keeps its mark. */
 function DocumentPreview({ file, target }: { file: Deliverable; target: string }) {
   const [text, setText] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
+  const tone = fileTone(file.name)
+  const markdown = tone === 'markdown'
+  const html = tone === 'html'
   useEffect(() => {
     let cancelled = false
     setText(null)
@@ -141,7 +156,10 @@ function DocumentPreview({ file, target }: { file: Deliverable; target: string }
       .read(target)
       .then((result) => {
         if (cancelled) return
-        const content = result.ok ? result.file.content.slice(0, PREVIEW_CHARS) : ''
+        // A page is a document: cutting it after a few hundred characters
+        // leaves an unclosed tag and a blank frame. Prose can spare the tail.
+        const raw = result.ok ? result.file.content : ''
+        const content = html ? raw : raw.slice(0, PREVIEW_CHARS)
         if (content.trim()) setText(content)
         else setFailed(true)
       })
@@ -151,18 +169,26 @@ function DocumentPreview({ file, target }: { file: Deliverable; target: string }
     return () => {
       cancelled = true
     }
-  }, [target])
-  const markdown = fileTone(file.name) === 'markdown'
+  }, [html, target])
+  const render = html ? 'html' : markdown ? 'markdown' : 'text'
   return (
     <span className="turn-artifacts__frame" data-state={text ? 'ready' : failed ? 'failed' : 'loading'}>
       {text ? (
         <span
           className={`turn-artifacts__page${markdown ? ' md' : ''}`}
-          data-render={markdown ? 'markdown' : 'text'}
+          data-render={render}
           aria-hidden="true"
           inert
         >
-          {markdown ? <Markdown>{text}</Markdown> : <pre>{text}</pre>}
+          {html ? (
+            // No scripts in the glance: the frame is a picture of the page,
+            // and the click belongs to the row, which opens the page itself.
+            <iframe className="turn-artifacts__html" sandbox="" tabIndex={-1} srcDoc={text} title="" />
+          ) : markdown ? (
+            <Markdown>{text}</Markdown>
+          ) : (
+            <pre>{text}</pre>
+          )}
         </span>
       ) : failed ? (
         <FileIcon name={file.name} size={20} />

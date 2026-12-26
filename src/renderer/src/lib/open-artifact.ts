@@ -6,8 +6,9 @@ import { isImageName } from './files'
  *
  * A picture is not worth reading as text, so it goes to the Images page with
  * its own path so the stage selects that picture; everything else opens in the
- * Files viewer. The rail's deliverables and the turn's artifacts card are two
- * doors to the same file, so they share this one opener.
+ * Files viewer, which renders Markdown and HTML instead of their source. The
+ * rail's deliverables and the turn's artifacts card are two doors to the same
+ * file, so they share this one opener.
  */
 export function openProducedFile(name: string, target: string): void {
   const detail: InspectorRequest = isImageName(name)

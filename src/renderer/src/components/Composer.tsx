@@ -19,6 +19,7 @@ import {
 import { useShallow } from 'zustand/react/shallow'
 import {
   draftKeyOf,
+  editableComposerDraft,
   useAppStore,
   type ComposerDraft,
   type ComposerDraftCommand,
@@ -49,6 +50,7 @@ import { parseSwarmSnapshots, summarizeSwarm, SWARM_STATUS_KEY } from '../lib/sw
 import { commandIcon } from '../lib/command-source'
 import { revealRow } from '../lib/reveal-scroll'
 import { composerDraftAfterSend } from '../lib/composer-drafts'
+import { countComposerBreaks, detectMention, type MentionMatch } from '../lib/composer-input'
 import { composerUseText } from '../lib/composer-use'
 import {
   composerFileToken,
@@ -88,12 +90,6 @@ import { GoalBar } from './GoalBar'
 import { UsageBar } from './UsageBar'
 
 interface SlashMatch {
-  query: string
-  start: number
-  cursor: number
-}
-
-interface MentionMatch {
   query: string
   start: number
   cursor: number
@@ -265,22 +261,6 @@ export function promptHistoryStep({
 }
 
 /**
- * Detect an `@file` token that ends at the caret.
- *
- * The `@` has to start a word, so an address in a sentence does not open the
- * file list.
- */
-function detectMention(text: string, cursor: number): MentionMatch | null {
-  const before = text.slice(0, cursor)
-  const at = before.lastIndexOf('@')
-  if (at === -1) return null
-  if (at > 0 && !/\s/.test(before[at - 1])) return null
-  const query = before.slice(at + 1)
-  if (/\s/.test(query)) return null
-  return { query, start: at, cursor }
-}
-
-/**
  * The height at which the box stops growing.
  *
  * The box grows with the prompt and then scrolls inside itself, so a long
@@ -375,7 +355,7 @@ export const Composer = memo(function Composer() {
   const undoEdit = useAppStore((state) => state.rewindUndo === true)
   const undoRewind = useAppStore((state) => state.undoRewind)
   const draftEntry = useAppStore(
-    useCallback((state) => (draftKey ? state.drafts[draftKey] : undefined), [draftKey])
+    useCallback((state) => (draftKey ? editableComposerDraft(state, draftKey) : undefined), [draftKey])
   )
   const hasSideQuotes = useAppStore(
     useCallback(
@@ -469,7 +449,7 @@ export const Composer = memo(function Composer() {
   )
 
   const readTargetDraft = useCallback((targetKey: string): ComposerDraft => {
-    if (targetKey) return useAppStore.getState().drafts[targetKey] ?? { text: '', images: EMPTY_IMAGES }
+    if (targetKey) return editableComposerDraft(useAppStore.getState(), targetKey) ?? { text: '', images: EMPTY_IMAGES }
     return fallbackDraftRef.current
   }, [])
 
@@ -645,11 +625,15 @@ export const Composer = memo(function Composer() {
    * message, not a file attachment.
    */
   useEffect(() => {
+    if (!text.includes('@')) return
     const extracted = extractFilePathMentions(text)
     if (!extracted.files.length) return
-    setFiles((current) => mergeComposerFiles(current, extracted.files))
-    setText(extracted.text)
-  }, [text, setFiles, setText])
+    patchDraft(draftKey, (current) => current.text === text ? {
+      ...current,
+      text: extracted.text,
+      files: mergeComposerFiles(current.files ?? EMPTY_FILES, extracted.files)
+    } : current)
+  }, [draftKey, text, patchDraft])
 
   const pendingBytesByKeyRef = useRef<Map<string, number>>(new Map())
   const pendingAddsByKeyRef = useRef<Map<string, number>>(new Map())
@@ -1003,11 +987,12 @@ export const Composer = memo(function Composer() {
     minHeight: number
     len: number
     newlines: number
-    width: number
+    layout: number
+    lines: number
     fontScale: number
     /** The stylesheet's max height, cached until the box is measured again. */
     cap: number
-  }>({ height: 0, minHeight: 0, len: 0, newlines: 0, width: 0, fontScale, cap: 0 })
+  }>({ height: 0, minHeight: 0, len: 0, newlines: 0, layout: -1, lines: 0, fontScale, cap: 0 })
   const [textareaLayoutVersion, setTextareaLayoutVersion] = useState(0)
 
   useEffect(() => {
@@ -1035,21 +1020,32 @@ export const Composer = memo(function Composer() {
     const node = textareaRef.current
     if (!node) return
     const prev = textareaSizeRef.current
-    const width = node.clientWidth
-    const sameBox = prev.width === width && prev.fontScale === fontScale
+    const layout = textareaLayoutVersion
+    const sameBox = prev.layout === layout && prev.fontScale === fontScale
     // The stylesheet owns the limit, so the line count and the font scale stay
     // in one place. It is read again only when the box is measured again —
     // typing never asks for computed style.
     const cap = sameBox && prev.cap > 0 ? prev.cap : composerMaxHeight(node)
+    const lines = sameBox ? prev.lines :
+      Number.parseInt(getComputedStyle(node).getPropertyValue('--composer-lines'), 10)
     const caretAtEnd =
       document.activeElement === node &&
       node.selectionStart === text.length &&
       node.selectionEnd === text.length
-    let newlines = 0
-    for (let i = 0; i < text.length; i += 1) {
-      if (text.charCodeAt(i) === 10) newlines += 1
-    }
+    const newlines = countComposerBreaks(text, lines > 0 ? lines : Infinity)
     const minHeight = sameBox ? prev.minHeight : 0
+    const size = { minHeight, len: text.length, newlines, layout, lines, fontScale, cap }
+    // For a long paste or a delete inside it, collapsing to auto and then
+    // restoring the cap would lay out every line twice on every edit.
+    if (lines > 0 && newlines >= lines && Number.isFinite(cap)) {
+      if (!sameBox || prev.height !== cap || prev.newlines < lines) {
+        node.style.height = cap + 'px'
+        node.style.overflowY = 'auto'
+      }
+      if (caretAtEnd) node.scrollTop = node.scrollHeight
+      textareaSizeRef.current = { ...size, height: cap }
+      return
+    }
     // A single-line edit that stays within the empty placeholder minimum height
     // cannot shrink below `minHeight`, so skip collapsing `'auto'` on deletes.
     if (
@@ -1059,15 +1055,7 @@ export const Composer = memo(function Composer() {
       newlines === 0 &&
       text.length <= prev.len
     ) {
-      textareaSizeRef.current = {
-        height: prev.height,
-        minHeight,
-        len: text.length,
-        newlines,
-        width,
-        fontScale,
-        cap
-      }
+      textareaSizeRef.current = { ...size, height: prev.height }
       return
     }
     // Single-character additions that keep line breaks can only grow: skip the
@@ -1080,15 +1068,7 @@ export const Composer = memo(function Composer() {
     if (canOnlyGrow) {
       if (prev.height >= cap) {
         if (caretAtEnd) node.scrollTop = node.scrollHeight
-        textareaSizeRef.current = {
-          height: prev.height,
-          minHeight,
-          len: text.length,
-          newlines,
-          width,
-          fontScale,
-          cap
-        }
+        textareaSizeRef.current = { ...size, height: prev.height }
         return
       }
       const contentHeight = node.scrollHeight
@@ -1100,15 +1080,7 @@ export const Composer = memo(function Composer() {
       if (contentHeight > cap && caretAtEnd) {
         node.scrollTop = contentHeight
       }
-      textareaSizeRef.current = {
-        height: Math.max(prev.height, nextHeight),
-        minHeight,
-        len: text.length,
-        newlines,
-        width,
-        fontScale,
-        cap
-      }
+      textareaSizeRef.current = { ...size, height: Math.max(prev.height, nextHeight) }
       return
     }
     const previousScrollTop = node.scrollTop
@@ -1121,13 +1093,9 @@ export const Composer = memo(function Composer() {
       node.scrollTop = caretAtEnd ? contentHeight : previousScrollTop
     }
     textareaSizeRef.current = {
+      ...size,
       height: nextHeight,
-      minHeight: text.length === 0 ? nextHeight : minHeight,
-      len: text.length,
-      newlines,
-      width,
-      fontScale,
-      cap
+      minHeight: text.length === 0 ? nextHeight : minHeight
     }
   }, [text, fontScale, inputPrompt, textareaLayoutVersion])
 
@@ -2374,7 +2342,7 @@ export const Composer = memo(function Composer() {
             onChange={(event) => {
               const value = event.target.value
               const cursor = event.target.selectionStart ?? value.length
-              setHistoryIndex(-1)
+              if (historyIndex !== -1) setHistoryIndex(-1)
               const recognized = command ? undefined : recognizeCommandInput(value, commands, language)
               if (recognized) {
                 const argumentStart = value.length - recognized.argument.length

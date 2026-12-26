@@ -207,8 +207,8 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
   // How far down the source the mounted page reaches, and which file it
   // belongs to — see the adjustment where the code is rendered.
   const [revealed, setRevealed] = useState({ file, through: 0 })
-  // A Markdown file reads as a document by default; the source view is a
-  // deliberate switch. A line to reveal (a text-search hit) needs the source,
+  // A Markdown or HTML file reads as a document by default; the source view is
+  // a deliberate switch. A line to reveal (a text-search hit) needs the source,
   // because only the numbered lines can be jumped to.
   const [sourceMode, setSourceMode] = useState(() => Boolean(line))
   const [findOpen, setFindOpen] = useState(false)
@@ -299,8 +299,8 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
   }, [file, reloadToken])
 
   // A new file (or a new line to reveal in the same one) picks its own view:
-  // a Markdown document without a target line reads as a document, and a
-  // search hit goes back to the numbered source it points into.
+  // a Markdown or HTML document without a target line reads as a document, and
+  // a search hit goes back to the numbered source it points into.
   useEffect(() => {
     setSourceMode(Boolean(line))
   }, [file, line])
@@ -335,10 +335,10 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
     setRefreshing(false)
   }, [file, resetFind])
 
-  // Switching a Markdown document back to rendered preview hides the find bar;
-  // clear its state and highlights so Escape is not trapped by a hidden bar.
+  // Switching a rendered document back to preview hides the find bar; clear
+  // its state and highlights so Escape is not trapped by a hidden bar.
   useEffect(() => {
-    if (content?.language === 'markdown' && !sourceMode) resetFind()
+    if ((content?.language === 'markdown' || content?.language === 'html') && !sourceMode) resetFind()
   }, [content?.language, sourceMode, resetFind])
 
   useEffect(() => {
@@ -563,7 +563,10 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
   // cleanup, so a host swap cannot overwrite the place with 0.
   useEffect(() => {
     const markdown = content?.language === 'markdown' && !sourceMode
-    const node = markdown ? mdHost : codeHost
+    // An HTML page scrolls inside its own frame, not in the code host. Using
+    // the code host here would restore a place onto an element that is gone.
+    const html = content?.language === 'html' && !sourceMode
+    const node = markdown ? mdHost : html ? null : codeHost
     if (!node) return
     const key = `${file}#${markdown ? 'md' : 'code'}`
     const saved = line ? 0 : readFileScroll(key)
@@ -747,7 +750,9 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
       event.stopPropagation()
       // Finding walks the numbered source, so a document reader is switched
       // over first; the find bar then searches the lines that just rendered.
-      if (isMarkdown && !sourceMode) setSourceMode(true)
+      if ((content?.language === 'markdown' || content?.language === 'html') && !sourceMode) {
+        setSourceMode(true)
+      }
       openFind()
       return
     }
@@ -799,9 +804,10 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
   }
 
   const isMarkdown = content.language === 'markdown'
+  const isHtml = content.language === 'html'
   // The source-only tools (find, line jump, wrap, line selection) need the
   // numbered code; a rendered document has none of them.
-  const codeTools = !isMarkdown || sourceMode
+  const codeTools = (!isMarkdown && !isHtml) || sourceMode
   // The mounted page only grows while one file is on screen. Find mounts the
   // whole file (its search walks rendered lines) and closing the bar must not
   // unmount the lines the reader is standing on: that threw away their place
@@ -896,7 +902,7 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
               tools wrap: the eye, refresh, copy, and the door out of the app
               are read together, the way the screenshot arranges them. */}
           <div className="viewer__primary">
-            {isMarkdown ? (
+            {isMarkdown || isHtml ? (
               <button
                 type="button"
                 className="ghost-btn viewer__preview-toggle"
@@ -1092,6 +1098,17 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
             {content.content}
           </Markdown>
         </div>
+      ) : isHtml && !sourceMode ? (
+        // Scripts may run; the frame stays a unique origin, so a page cannot
+        // read the app that opened it. Same-origin is the grant that would
+        // let it, and it is deliberately absent.
+        <iframe
+          className="viewer__html"
+          sandbox="allow-scripts allow-forms"
+          referrerPolicy="no-referrer"
+          srcDoc={content.content}
+          title={t('Preview')}
+        />
       ) : (
         <div className="viewer__code-wrap" onClick={handleCodeClick} onKeyDown={handleCodeKeyDown}>
           <CodeSnippet

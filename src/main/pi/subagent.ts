@@ -3,6 +3,7 @@ import {
   SUBAGENT_EDITOR_PENDING_STATUS_KEY
 } from '@shared/types'
 import type { AgentPreset } from './agents'
+import { TOOL_TYPES } from './tool-types'
 import { childRpcReader } from './child-rpc-reader'
 
 /** Settings choices for a spawned subagent; an absent one follows the conversation. */
@@ -134,7 +135,7 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpat
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { Type } from 'typebox';
+${TOOL_TYPES}
 
 const MAX_PARALLEL_TASKS = 8;
 const DEFAULT_CONCURRENCY = 4;

@@ -86,6 +86,35 @@ const CHECKS = [
     check: (data) => (data.medianMs <= 100 ? null : `${data.medianMs} ms`)
   },
   {
+    name: 'first-chat-startup',
+    script: 'first-chat-startup.mjs',
+    budget: 'first-conversation standby claim starts zero Pi processes, answers get_state, stays under 5 ms through IPC (2 ms in supervisor) and at least 200x/500x faster than cold spawn',
+    baseline: '~585 ms cold vs ~0.18-0.24 ms standby IPC (~2500-3500x) and ~0.08-0.10 ms supervisor (~6000x)',
+    check: (data) => {
+      if (data.spawnsDuringEnsure !== 0) {
+        return `standby claim spawned ${data.spawnsDuringEnsure} Pi process(es)`
+      }
+      if (data.verifiedRealState !== true) {
+        return 'claimed standby runtime did not answer get_state'
+      }
+      if (!(data.standbyIpcMedianMs <= 5)) {
+        return `${data.standbyIpcMedianMs} ms median standby IPC ensure`
+      }
+      if (!(data.standbySupervisorMedianMs <= 2)) {
+        return `${data.standbySupervisorMedianMs} ms median standby supervisor claim`
+      }
+      if (!(data.ipcSpeedup >= 200)) {
+        return `${data.ipcSpeedup}x IPC speedup (cold ${data.coldMedianMs} ms / standby ${data.standbyIpcMedianMs} ms)`
+      }
+      if (!(data.supervisorSpeedup >= 500)) {
+        return `${data.supervisorSpeedup}x supervisor speedup (cold ${data.coldMedianMs} ms / standby ${data.standbySupervisorMedianMs} ms)`
+      }
+      return null
+    },
+    describe: (data) =>
+      `cold ${data.coldMedianMs} ms vs standby IPC ${data.standbyIpcMedianMs} ms (${data.ipcSpeedup}x) / supervisor ${data.standbySupervisorMedianMs} ms (${data.supervisorSpeedup}x)`
+  },
+  {
     name: 'storage-walk',
     script: 'storage-walk.mjs',
     budget: 'the storage walk keeps at least 8 file stats in flight and counts exactly the bytes it was given',

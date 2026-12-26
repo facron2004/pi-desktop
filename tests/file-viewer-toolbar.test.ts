@@ -46,6 +46,19 @@ test('the viewer bar reads path and size on the left and keeps every action on t
   assert.match(viewer, /className="viewer__primary"/)
 })
 
+test('an HTML file opens as the rendered page, with the same preview toggle as Markdown', () => {
+  const viewer = read('src/renderer/src/components/FileViewer.tsx')
+  const css = read('src/renderer/src/styles/file-viewer.css')
+
+  assert.match(viewer, /const isHtml = content\.language === 'html'/)
+  assert.match(viewer, /const codeTools = \(!isMarkdown && !isHtml\) \|\| sourceMode/)
+  assert.match(viewer, /\{isMarkdown \|\| isHtml \? \(/)
+  assert.match(viewer, /isHtml && !sourceMode \? \([\s\S]{0,500}?className="viewer__html"/)
+  assert.match(viewer, /sandbox="allow-scripts allow-forms"/)
+  assert.doesNotMatch(viewer, /allow-same-origin/)
+  assert.match(css, /\.viewer__html \{[^}]*flex: 1 1 auto;/)
+})
+
 test('refresh reads the file again without unmounting the code', () => {
   const viewer = read('src/renderer/src/components/FileViewer.tsx')
 

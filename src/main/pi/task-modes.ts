@@ -10,6 +10,7 @@ import {
   LOCAL_BUILTIN_TOOL_NAMES,
   LOCAL_TOOL_NAMES
 } from '../memory/policy'
+import { TOOL_TYPES } from './tool-types'
 import { WORKSPACE_TOOL_HOOKS } from './workspace-tools'
 import { TURN_UNDO_HOOKS } from './turn-undo'
 
@@ -69,7 +70,7 @@ export function taskModesExtension(
   // Narrowed before it is interpolated, so the literal can only ever be a known mode.
   const seededMode = defaultMode === 'plan' ? 'plan' : 'default'
   const seededSkillContext = skillContext === 'all' ? 'all' : 'on-demand'
-  return `import { Type } from 'typebox';
+  return `${TOOL_TYPES}
 import { readFileSync } from 'node:fs';
 export default function (pi) {
   const stateType = ${JSON.stringify(TASK_MODE_STATUS_KEY)};

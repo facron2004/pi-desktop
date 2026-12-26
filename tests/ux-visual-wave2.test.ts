@@ -712,6 +712,14 @@ test('the project and conversation action menus run at their own densities', () 
   const generic = extractBlock(globalCss, '\n.popover__item {')
   assert.match(generic, /min-height:\s*32px;/)
   assert.match(generic, /font-size:\s*var\(--text-body\);/)
+  // The application menu is its own card: the generic 32px row made Help a
+  // tall panel over the thread. Other popovers keep the generic density.
+  const appMenu = extractBlock(globalCss, '.app-menu__popover .popover__item {')
+  assert.match(appMenu, /min-height:\s*26px;/)
+  assert.match(appMenu, /font-size:\s*var\(--text-small\);/)
+  const menuBar = read('src/renderer/src/components/AppMenuBar.tsx')
+  assert.match(menuBar, /width = 220/)
+  assert.match(menuBar, /width=\{240\}/)
 })
 
 test('thread bottom clearance keeps response metadata clear of the floating scroll-jump button', () => {

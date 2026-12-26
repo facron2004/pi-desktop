@@ -1,4 +1,4 @@
-import { execFile, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { execFile, spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { StringDecoder } from 'node:string_decoder'
 import type { ExtensionUiResponse, PiEvent, RpcResponse } from '@shared/types'
@@ -315,7 +315,11 @@ export class PiRpcClient extends EventEmitter {
   start(): void {
     if (this.child) return
     const { command, args, cwd, env } = this.options
-    const child = spawn(command, args, {
+    // The bundled CLI runs under Electron itself (`process.execPath`), which is
+    // already an exact native executable — skip cross-spawn's sync PATH/shebang
+    // inspection and keep cross-spawn only for user-configured commands/shims.
+    const spawnProcess = command === process.execPath ? nodeSpawn : spawn
+    const child = spawnProcess(command, args, {
       cwd,
       env,
       stdio: ['pipe', 'pipe', 'pipe'],

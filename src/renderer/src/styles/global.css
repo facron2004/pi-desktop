@@ -227,6 +227,24 @@
   z-index: var(--z-popover);
 }
 
+/* The menu bar's lists are a desktop menu, not the generic 32px popover.
+   Six rows at that height made the Help menu a tall card over the thread. */
+.app-menu__popover.popover {
+  min-width: 0;
+  padding: var(--sp-1);
+}
+
+.app-menu__popover .popover__item {
+  min-height: 26px;
+  padding: 0 var(--sp-2);
+  font-size: var(--text-small);
+  line-height: var(--leading-small);
+}
+
+.app-menu__popover .popover__divider {
+  margin: 2px 0;
+}
+
 .app-menu__popover .popover__item:disabled {
   cursor: not-allowed;
   opacity: 0.45;
@@ -235,7 +253,7 @@
 /* A desktop menu puts the chord on the right edge, in one quiet voice. */
 .app-menu__chord {
   flex: 0 0 auto;
-  padding-left: var(--sp-5);
+  padding-left: var(--sp-3);
   color: var(--text-faint);
   font-size: var(--text-assist);
   font-variant-numeric: tabular-nums;

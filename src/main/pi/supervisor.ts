@@ -6,6 +6,7 @@ import path from 'node:path'
 import type { FileHandle } from 'node:fs/promises'
 import {
   isSideSessionKey,
+  type AgentMode,
   type ClearedQueuePrompt,
   type ClearedRuntimeQueue,
   type ExtensionUiResponse,
@@ -36,6 +37,10 @@ export class SessionFileLockError extends Error {}
 
 /** How long an idle hot session keeps its process. Viewing it does not reset this. */
 const WARM_MS = 10 * 60 * 1000
+/** How long an unclaimed startup standby stays warm before retiring on its own. */
+const STANDBY_TTL_MS = 30 * 1000
+/** Max startup status notices buffered on an unclaimed standby runtime. */
+const MAX_STANDBY_BUFFERED_EVENTS = 32
 /** Grace after Pi's own dialog timeout before the approval stops holding its session. */
 const DIALOG_TIMEOUT_GRACE_MS = 300
 export const MAX_IDLE_RUNTIMES = 4
@@ -116,6 +121,50 @@ export interface ManagedSessionRuntime extends EventEmitter {
 }
 
 export type SessionRuntimeFactory = () => ManagedSessionRuntime
+
+export interface StandbyBootOptions {
+  cwd: string
+  /** Unresolved cwd string passed by the renderer (or '' for projectless) for fast IPC match. */
+  requestedCwd?: string
+  /** Opaque registration metadata verified by the main process when the standby started. */
+  cwdRegistration?: unknown
+  model?: string
+  thinkingLevel?: string
+  customInstructions?: string
+  defaultAgentMode?: AgentMode
+  /** Main-process fingerprint of runtime-baked settings so config changes never reuse a stale standby. */
+  configFingerprint?: string
+  /** Optional idle lifetime before an unclaimed standby retires (defaults to 30s). */
+  ttlMs?: number
+}
+
+export interface StandbyCwdHint {
+  cwd: string
+  requestedCwd?: string
+  cwdRegistration?: unknown
+}
+
+interface StandbySlot {
+  id: string
+  cwd: string
+  cwdKey: string
+  requestedCwd?: string
+  cwdRegistration?: unknown
+  model: string
+  thinkingLevel: string
+  defaultAgentMode: AgentMode
+  customInstructions: string
+  configFingerprint: string
+  runtime: ManagedSessionRuntime
+  phase: 'starting' | 'ready' | 'claimed' | 'discarded'
+  bufferedEvents: PiEvent[]
+  /** Precomputed canonical key for Pi's announced sessionFile so claim does zero sync disk I/O. */
+  announcedFileCanon?: string
+  bootPromise: Promise<{ ok: boolean; error?: string }>
+  spawnedPromise: Promise<void>
+  retireTimer?: ReturnType<typeof setTimeout>
+  detachListeners: () => void
+}
 
 type RequestPreflight = (ownerId: string, busy: boolean) => void
 
@@ -198,6 +247,10 @@ export class SessionSupervisor extends EventEmitter {
   private readonly cwdReleaseRetries = new Map<string, { ownerId: string }>()
   private readonly activity = new WeakMap<ManagedSessionRuntime, RuntimeActivity>()
   private readonly sideByParent = new Map<string, Set<string>>()
+  /** One speculative startup runtime booted while the window loads, ready for the first chat. */
+  private standby?: StandbySlot
+  /** Retired standby shutdowns still draining, awaited by full shutdown / stopCwd / CLI upgrade. */
+  private readonly discardingStandbys = new Set<{ cwd: string; done: Promise<void> }>()
   private shuttingDown = false
   private cliUpgradeInProgress = false
   private accessClock = 0
@@ -310,6 +363,249 @@ export class SessionSupervisor extends EventEmitter {
     return [...this.runtimes.keys()].filter((key) => this.runtimes.get(key)?.isRunning)
   }
 
+  hasStandby(): boolean {
+    return Boolean(this.standby && (this.standby.phase === 'starting' || this.standby.phase === 'ready'))
+  }
+
+  isStandbyReady(): boolean {
+    return Boolean(this.standby && this.standby.phase === 'ready' && this.standby.runtime.isRunning)
+  }
+
+  standbyCwdHint(): StandbyCwdHint | undefined {
+    const slot = this.standby
+    if (!slot || (slot.phase !== 'starting' && slot.phase !== 'ready')) return undefined
+    return {
+      cwd: slot.cwd,
+      requestedCwd: slot.requestedCwd,
+      cwdRegistration: slot.cwdRegistration
+    }
+  }
+
+  /** Wait for the current standby boot to finish (diagnostic / test helper). */
+  async waitForStandby(): Promise<boolean> {
+    const slot = this.standby
+    if (!slot) return false
+    const result = await slot.bootPromise.catch(() => ({ ok: false }))
+    return Boolean(result.ok && this.standby === slot && slot.phase === 'ready' && slot.runtime.isRunning)
+  }
+
+  /**
+   * Wait briefly until the standby child process has been spawned so subsequent
+   * synchronous window/tray creation overlaps with Pi's out-of-process boot.
+   */
+  async waitUntilStandbySpawned(timeoutMs = 150): Promise<void> {
+    const slot = this.standby
+    if (!slot || slot.phase === 'ready') return
+    if (timeoutMs <= 0) {
+      await slot.spawnedPromise
+      return
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([
+        slot.spawnedPromise,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, timeoutMs)
+          timer.unref?.()
+        })
+      ])
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }
+
+  /**
+   * Pre-boot one standby Pi process for the startup conversation while the
+   * Electron window and renderer bundle are still loading.
+   *
+   * Nothing is emitted to the renderer until `ensure()` claims the slot with a
+   * matching `(cwd, model, thinkingLevel, defaultAgentMode, customInstructions,
+   * configFingerprint)` signature, so an unclaimed or mismatched standby is
+   * invisible and retires cleanly on its own.
+   */
+  prebootStandby(options: StandbyBootOptions): boolean {
+    if (this.shuttingDown || this.cliUpgradeInProgress) return false
+    if (!options.cwd) return false
+    if (this.stoppingCwds.size > 0 && [...this.stoppingCwds.keys()].some(root => this.gate.contains(root, options.cwd))) {
+      return false
+    }
+    if (this.standby) void this.discardStandby(this.standby)
+
+    const id = `standby:${randomUUID()}`
+    const runtime = this.factory()
+    const defaultAgentMode: AgentMode = options.defaultAgentMode === 'plan' ? 'plan' : 'default'
+    const bufferedEvents: PiEvent[] = []
+    let markSpawned!: () => void
+    const spawnedPromise = new Promise<void>((resolve) => {
+      markSpawned = resolve
+    })
+
+    const bootStartedAt = performance.now()
+    markBoot('standby-start', { key: id, cwd: options.cwd })
+
+    const slot: StandbySlot = {
+      id,
+      cwd: options.cwd,
+      cwdKey: CwdGate.key(options.cwd),
+      requestedCwd: options.requestedCwd,
+      cwdRegistration: options.cwdRegistration,
+      model: options.model ?? '',
+      thinkingLevel: options.thinkingLevel ?? '',
+      defaultAgentMode,
+      customInstructions: options.customInstructions ?? '',
+      configFingerprint: options.configFingerprint ?? '',
+      runtime,
+      phase: 'starting',
+      bufferedEvents,
+      bootPromise: Promise.resolve({ ok: false }),
+      spawnedPromise,
+      detachListeners: () => {}
+    }
+
+    const onEvent = (event: PiEvent): void => {
+      if (slot.phase !== 'starting' && slot.phase !== 'ready') return
+      if (event.type === 'extension_ui_request') {
+        const method = String((event as { method?: unknown }).method ?? '')
+        if (method === 'select' || method === 'confirm' || method === 'input' || method === 'editor') {
+          // A speculative standby has no visible UI; never leave a dialog hanging.
+          void this.discardStandby(slot)
+          return
+        }
+        if (method === 'setStatus' && bufferedEvents.length < MAX_STANDBY_BUFFERED_EVENTS) {
+          bufferedEvents.push(event)
+        }
+      }
+    }
+    const onStatus = (_status: RuntimeStatus, processExited?: boolean): void => {
+      if (processExited && (slot.phase === 'ready' || slot.phase === 'starting')) {
+        void this.discardStandby(slot)
+      }
+    }
+    const onStderr = (): void => {
+      /* standby diagnostics stay silent unless claimed */
+    }
+    const onSpawned = (): void => {
+      markSpawned()
+    }
+    runtime.on('event', onEvent)
+    runtime.on('status', onStatus)
+    runtime.on('stderr', onStderr)
+    runtime.once('spawned', onSpawned)
+
+    slot.detachListeners = (): void => {
+      runtime.removeListener('event', onEvent)
+      runtime.removeListener('status', onStatus)
+      runtime.removeListener('stderr', onStderr)
+      runtime.removeListener('spawned', onSpawned)
+      markSpawned()
+    }
+    this.standby = slot
+
+    slot.bootPromise = runtime.start({
+      cwd: options.cwd,
+      role: 'main',
+      model: options.model,
+      thinkingLevel: options.thinkingLevel,
+      customInstructions: options.customInstructions,
+      defaultAgentMode,
+      trace: { sourceAction: 'standby-boot', uiSessionId: id }
+    }).catch((error): { ok: boolean; error?: string } => ({
+      ok: false,
+      error: error instanceof Error ? error.message : String(error)
+    })).then(async (started) => {
+      markSpawned()
+      if (slot.phase === 'claimed') return started
+      if (slot.phase !== 'starting' || this.standby !== slot || this.shuttingDown || this.cliUpgradeInProgress) {
+        slot.phase = 'discarded'
+        slot.detachListeners()
+        if (this.standby === slot) this.standby = undefined
+        await runtime.stop().catch(() => {})
+        return { ok: false }
+      }
+      if (!started.ok || !runtime.isRunning) {
+        slot.phase = 'discarded'
+        slot.detachListeners()
+        if (this.standby === slot) this.standby = undefined
+        await runtime.stop().catch(() => {})
+        return started
+      }
+      const announcedFile = runtime.currentStatus.sessionFile
+      if (announcedFile) {
+        // Compute canonical key while still idle in the background so claiming
+        // this standby from `ensure()` executes purely in memory with zero disk I/O.
+        slot.announcedFileCanon = canonicalSessionFile(announcedFile)
+      }
+      slot.phase = 'ready'
+      markBoot('standby-ready', {
+        key: id,
+        cwd: options.cwd,
+        ms: Math.round((performance.now() - bootStartedAt) * 100) / 100
+      })
+      const ttlMs = options.ttlMs ?? STANDBY_TTL_MS
+      if (ttlMs > 0) {
+        slot.retireTimer = setTimeout(() => {
+          if (this.standby === slot && slot.phase === 'ready') {
+            void this.discardStandby(slot)
+          }
+        }, ttlMs)
+        slot.retireTimer.unref?.()
+      }
+      return { ok: true }
+    })
+
+    return true
+  }
+
+  /** Stop and clear the unclaimed standby runtime, if one is present. */
+  async discardStandby(target?: StandbySlot): Promise<void> {
+    const slot = target ?? this.standby
+    if (!slot) return
+    if (slot.phase === 'claimed') return
+    if (this.standby === slot) this.standby = undefined
+    if (slot.retireTimer !== undefined) {
+      clearTimeout(slot.retireTimer)
+      slot.retireTimer = undefined
+    }
+    if (slot.phase === 'discarded') return
+    slot.phase = 'discarded'
+    slot.detachListeners()
+    const entry: { cwd: string; done: Promise<void> } = {
+      cwd: slot.cwd,
+      done: Promise.resolve()
+    }
+    entry.done = (async () => {
+      try {
+        await slot.runtime.stop().catch(() => {})
+        await slot.bootPromise.catch(() => {})
+        if (slot.runtime.isRunning) await slot.runtime.stop().catch(() => {})
+      } finally {
+        this.discardingStandbys.delete(entry)
+      }
+    })()
+    this.discardingStandbys.add(entry)
+    await entry.done
+  }
+
+  private matchesStandby(
+    slot: StandbySlot,
+    options: RuntimeEnsureOptions,
+    configFingerprint?: string
+  ): boolean {
+    if (slot.phase !== 'ready' && slot.phase !== 'starting') return false
+    if (options.sessionFile) return false
+    if (!options.sessionKey.startsWith('draft:')) return false
+    const role: SessionRuntimeRole =
+      options.role === 'side' || isSideSessionKey(options.sessionKey) ? 'side' : 'main'
+    if (role !== 'main') return false
+    if (slot.cwd !== options.cwd && slot.cwdKey !== CwdGate.key(options.cwd)) return false
+    if (slot.model !== (options.model ?? '')) return false
+    if (slot.thinkingLevel !== (options.thinkingLevel ?? '')) return false
+    if (slot.defaultAgentMode !== (options.defaultAgentMode ?? 'default')) return false
+    if (slot.customInstructions !== (options.customInstructions ?? '')) return false
+    if (slot.configFingerprint !== (configFingerprint ?? '')) return false
+    return true
+  }
+
   /** Stop idle Pi processes and block new work while the bundled CLI is replaced. */
   async prepareForCliUpgrade(): Promise<boolean> {
     if (
@@ -325,7 +621,11 @@ export class SessionSupervisor extends EventEmitter {
 
     this.cliUpgradeInProgress = true
     try {
-      const stopped = await Promise.allSettled(this.runningKeys().map((key) => this.stop(key)))
+      const stopped = await Promise.allSettled([
+        ...this.runningKeys().map((key) => this.stop(key)),
+        this.discardStandby(),
+        ...[...this.discardingStandbys].map((entry) => entry.done)
+      ])
       const failed = stopped.find((result): result is PromiseRejectedResult => result.status === 'rejected')
       if (failed) throw failed.reason
       return true
@@ -424,14 +724,15 @@ export class SessionSupervisor extends EventEmitter {
   /** A scheduled run may reopen an idle conversation to apply its launch choices. */
   async ensure(
     options: RuntimeEnsureOptions,
-    scheduledRunIsCurrent?: () => boolean
+    scheduledRunIsCurrent?: () => boolean,
+    configFingerprint?: string
   ): Promise<{ ok: boolean; error?: string }> {
-    const ensureStartedAt = Date.now()
     markBoot('ensure', {
       key: options.sessionKey,
       cwd: options.cwd,
       prewarm: options.prewarm === true
     })
+    const ensureStartedAt = performance.now()
     if (scheduledRunIsCurrent && !scheduledRunIsCurrent()) return { ok: false }
     if (this.cliUpgradeInProgress) return { ok: false, error: 'The Pi CLI is updating. Try again when it finishes.' }
     if (this.shuttingDown) return { ok: false, error: 'Pi is shutting down.' }
@@ -458,7 +759,7 @@ export class SessionSupervisor extends EventEmitter {
     const stopping = existing && this.activity.get(existing)?.stopping
     if (stopping) {
       await stopping
-      return this.ensure(options, scheduledRunIsCurrent)
+      return this.ensure(options, scheduledRunIsCurrent, configFingerprint)
     }
     if (existing?.isRunning && existing.currentStatus.phase === 'ready') {
       const activity = this.activity.get(existing)
@@ -483,7 +784,7 @@ export class SessionSupervisor extends EventEmitter {
           }
           // Startup flags apply the task's choices without rewriting Pi defaults.
           await this.stop(id)
-          return this.ensure(options, scheduledRunIsCurrent)
+          return this.ensure(options, scheduledRunIsCurrent, configFingerprint)
         }
       }
       if (activity) {
@@ -504,7 +805,7 @@ export class SessionSupervisor extends EventEmitter {
         }
       }
       this.pruneIdleRuntimes(id)
-      markBoot('ensure-ready', { key: id, ms: Date.now() - ensureStartedAt })
+      markBoot('ensure-ready', { key: id, ms: Math.round((performance.now() - ensureStartedAt) * 100) / 100 })
       return { ok: true }
     }
     const pending = this.starting.get(id)
@@ -516,7 +817,7 @@ export class SessionSupervisor extends EventEmitter {
       }
       const res = await pending
       if (res.ok && scheduledRunIsCurrent && (options.model || options.thinkingLevel)) {
-        return this.ensure(options, scheduledRunIsCurrent)
+        return this.ensure(options, scheduledRunIsCurrent, configFingerprint)
       }
       const settledId = this.canonical(id)
       const settledRuntime = this.runtimes.get(settledId)
@@ -531,8 +832,28 @@ export class SessionSupervisor extends EventEmitter {
           await this.adoptAnnouncedFile(settledId, settledRuntime)
         }
       }
-      markBoot('ensure-joined', { key: settledId, ms: Date.now() - ensureStartedAt, prewarm: options.prewarm === true })
+      markBoot('ensure-joined', {
+        key: settledId,
+        ms: Math.round((performance.now() - ensureStartedAt) * 100) / 100,
+        prewarm: options.prewarm === true
+      })
       return res
+    }
+    const standby = this.standby
+    if (standby) {
+      if (this.matchesStandby(standby, options, configFingerprint)) {
+        if (standby.phase === 'ready' && standby.runtime.isRunning) {
+          return this.claimReadyStandby(standby, id, options, ensureStartedAt)
+        }
+        if (standby.phase === 'starting') {
+          return this.adoptStartingStandby(standby, id, options, ensureStartedAt)
+        }
+      } else if (options.role !== 'side' && !isSideSessionKey(options.sessionKey) && !isSideSessionKey(options.sessionFile)) {
+        // The first main conversation did not use the startup standby (for
+        // example, a reload restored an existing session or settings changed).
+        // Retire the unused process in the background so it does not hold RAM.
+        void this.discardStandby(standby)
+      }
     }
     this.cancelledStarts.delete(id)
     this.startingCwds.set(id, options.cwd)
@@ -540,7 +861,181 @@ export class SessionSupervisor extends EventEmitter {
     this.starting.set(id, init)
     try {
       const result = await init
-      markBoot('ensure-started', { key: id, ms: Date.now() - ensureStartedAt, prewarm: options.prewarm === true })
+      markBoot('ensure-started', {
+        key: id,
+        ms: Math.round((performance.now() - ensureStartedAt) * 100) / 100,
+        prewarm: options.prewarm === true
+      })
+      return result
+    } finally {
+      this.starting.delete(id)
+      this.startingCwds.delete(id)
+      this.cancelledStarts.delete(id)
+      this.pruneIdleRuntimes(this.canonical(id))
+    }
+  }
+
+  private async claimReadyStandby(
+    slot: StandbySlot,
+    id: string,
+    options: RuntimeEnsureOptions,
+    ensureStartedAt: number
+  ): Promise<{ ok: boolean; error?: string }> {
+    if (slot.retireTimer !== undefined) {
+      clearTimeout(slot.retireTimer)
+      slot.retireTimer = undefined
+    }
+    slot.phase = 'claimed'
+    if (this.standby === slot) this.standby = undefined
+    slot.detachListeners()
+
+    const runtime = slot.runtime
+    const activity: RuntimeActivity = {
+      ownerId: id,
+      cwd: options.cwd,
+      role: 'main',
+      writes: 0,
+      running: false,
+      settlements: 0,
+      nameWrites: 0,
+      fresh: true,
+      promptStarts: 0,
+      externalContext: false,
+      prewarmOnly: options.prewarm === true,
+      lastAccessed: 0
+    }
+    this.runtimes.set(id, runtime)
+    this.activity.set(runtime, activity)
+    this.attach(runtime)
+
+    const file = runtime.currentStatus.sessionFile
+    try {
+      if (file && file !== id && options.prewarm !== true) {
+        await this.bindFile(id, file, true)
+      } else if (file) {
+        this.fileOwners.set(slot.announcedFileCanon ?? canonicalSessionFile(file), id)
+      }
+    } catch (error) {
+      const owner = this.ownerOf(runtime) ?? id
+      this.approvals.delete(owner)
+      this.clearPendingDialogs(runtime)
+      await runtime.stop()
+      if (this.runtimes.get(owner) === runtime) this.runtimes.delete(owner)
+      if (this.runtimes.get(id) === runtime) this.runtimes.delete(id)
+      await this.release(owner)
+      await this.releaseFile(owner)
+      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+    }
+
+    const owner = this.ownerOf(runtime) ?? id
+    this.touchRuntime(activity)
+    this.scheduleWarm(owner)
+    this.pruneIdleRuntimes(owner)
+
+    for (const event of slot.bufferedEvents) {
+      this.note(owner, runtime, event)
+      this.emit('event', { ownerId: owner, event })
+    }
+    this.emit('status', { ownerId: owner, status: runtime.currentStatus })
+
+    const elapsedMs = Math.round((performance.now() - ensureStartedAt) * 1000) / 1000
+    markBoot('runtime-ready', { key: owner, ms: elapsedMs, prewarm: options.prewarm === true, standbyClaim: true })
+    markBoot('ensure-claimed', { key: owner, ms: elapsedMs, prewarm: options.prewarm === true, standbyClaim: true })
+    return { ok: true }
+  }
+
+  private async adoptStartingStandby(
+    slot: StandbySlot,
+    id: string,
+    options: RuntimeEnsureOptions,
+    ensureStartedAt: number
+  ): Promise<{ ok: boolean; error?: string }> {
+    if (slot.retireTimer !== undefined) {
+      clearTimeout(slot.retireTimer)
+      slot.retireTimer = undefined
+    }
+    slot.phase = 'claimed'
+    if (this.standby === slot) this.standby = undefined
+    slot.detachListeners()
+
+    const runtime = slot.runtime
+    const activity: RuntimeActivity = {
+      ownerId: id,
+      cwd: options.cwd,
+      role: 'main',
+      writes: 0,
+      running: false,
+      settlements: 0,
+      nameWrites: 0,
+      fresh: true,
+      promptStarts: 0,
+      externalContext: false,
+      prewarmOnly: options.prewarm === true,
+      lastAccessed: 0
+    }
+    this.runtimes.set(id, runtime)
+    this.activity.set(runtime, activity)
+    this.attach(runtime)
+    for (const event of slot.bufferedEvents) {
+      this.note(id, runtime, event)
+      this.emit('event', { ownerId: id, event })
+    }
+
+    this.cancelledStarts.delete(id)
+    this.startingCwds.set(id, options.cwd)
+    const init = (async (): Promise<{ ok: boolean; error?: string }> => {
+      const started = await slot.bootPromise
+      if (activity.stopping || this.runtimes.get(id) !== runtime || this.cancelledStarts.has(id)) {
+        if (this.runtimes.get(id) === runtime) {
+          await runtime.stop().catch(() => {})
+          this.runtimes.delete(id)
+          await this.release(id)
+          await this.releaseFile(id)
+        }
+        return { ok: false }
+      }
+      if (!started.ok || !runtime.isRunning) {
+        const owner = this.ownerOf(runtime) ?? id
+        this.approvals.delete(owner)
+        this.clearPendingDialogs(runtime)
+        await runtime.stop().catch(() => {})
+        if (this.runtimes.get(owner) === runtime) this.runtimes.delete(owner)
+        if (this.runtimes.get(id) === runtime) this.runtimes.delete(id)
+        await this.release(owner)
+        await this.releaseFile(owner)
+        return started
+      }
+      const file = runtime.currentStatus.sessionFile
+      try {
+        if (file && file !== id && !activity.prewarmOnly) await this.bindFile(id, file, true)
+        else if (file) this.fileOwners.set(canonicalSessionFile(file), id)
+      } catch (error) {
+        const owner = this.ownerOf(runtime) ?? id
+        this.approvals.delete(owner)
+        this.clearPendingDialogs(runtime)
+        await runtime.stop().catch(() => {})
+        if (this.runtimes.get(owner) === runtime) this.runtimes.delete(owner)
+        if (this.runtimes.get(id) === runtime) this.runtimes.delete(id)
+        await this.release(owner)
+        await this.releaseFile(owner)
+        return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      }
+      const owner = this.ownerOf(runtime) ?? id
+      this.touchRuntime(activity)
+      this.scheduleWarm(owner)
+      const elapsedMs = Math.round((performance.now() - ensureStartedAt) * 100) / 100
+      markBoot('runtime-ready', { key: owner, ms: elapsedMs, prewarm: activity.prewarmOnly === true, standbyClaim: true })
+      return { ok: true }
+    })()
+
+    this.starting.set(id, init)
+    try {
+      const result = await init
+      markBoot('ensure-joined-standby', {
+        key: this.canonical(id),
+        ms: Math.round((performance.now() - ensureStartedAt) * 100) / 100,
+        prewarm: options.prewarm === true
+      })
       return result
     } finally {
       this.starting.delete(id)
@@ -910,7 +1405,11 @@ export class SessionSupervisor extends EventEmitter {
       try {
         const stopping = [...this.runtimes.keys()].map(id => this.stop(id))
         const starting = [...this.starting.values()]
-        const results = await Promise.allSettled([...stopping, ...starting])
+        const standbys = [
+          this.discardStandby(),
+          ...[...this.discardingStandbys].map((entry) => entry.done)
+        ]
+        const results = await Promise.allSettled([...stopping, ...starting, ...standbys])
         const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
         if (failed) throw failed.reason
       } finally {
@@ -1011,8 +1510,15 @@ export class SessionSupervisor extends EventEmitter {
       for (const [key, startingCwd] of this.startingCwds) {
         if (this.gate.contains(cwd, startingCwd)) keys.add(key)
       }
+      const standbyStops: Promise<void>[] = []
+      if (this.standby && this.gate.contains(cwd, this.standby.cwd)) {
+        standbyStops.push(this.discardStandby(this.standby))
+      }
+      for (const entry of this.discardingStandbys) {
+        if (this.gate.contains(cwd, entry.cwd)) standbyStops.push(entry.done)
+      }
       // Cancel every waiter before any old writer can exit and dispatch one.
-      const results = await Promise.allSettled([...keys].map(key => this.stop(key)))
+      const results = await Promise.allSettled([...[...keys].map(key => this.stop(key)), ...standbyStops])
       // A failed stop must not reopen the folder while its other runs drain.
       const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
       if (failed) throw failed.reason

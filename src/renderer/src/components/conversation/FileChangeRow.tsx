@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, Eye, X } from 'lucide-react'
+import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { relativePath, resolveAgainst } from '../../lib/path'
 import type { InspectorRequest } from '@shared/types'
 import type { FileChange } from '../../lib/changes'
@@ -83,18 +83,11 @@ function pushRow(row: DiffRow, out: PreviewLine[]) {
  */
 export function FileChangeRow({
   change,
-  previewOpen,
-  previewId,
-  onHover,
-  onTogglePreview
+  onHover
 }: {
   change: FileChange
-  previewOpen?: boolean
-  previewId?: string
   onHover: (change: FileChange, row: HTMLDivElement) => void
-  onTogglePreview?: (change: FileChange, row: HTMLDivElement, trigger: HTMLButtonElement) => void
 }) {
-  const t = useT()
   const workspace = useAppStore((state) => state.workspace?.path)
   const rowRef = useRef<HTMLDivElement>(null)
   const cancelPendingPreview = useRef<(() => void) | null>(null)
@@ -103,7 +96,6 @@ export function FileChangeRow({
     [workspace, change.path]
   )
   const stats = useMemo(() => changeStats(change), [change])
-  const hasPreview = useMemo(() => previewRows(change).length > 0, [change])
 
   useEffect(() => () => cancelPendingPreview.current?.(), [])
 
@@ -148,22 +140,6 @@ export function FileChangeRow({
             {shownPath}
           </span>
         </button>
-        {hasPreview && onTogglePreview ? (
-          <button
-            type="button"
-            className="file-change__preview-toggle"
-            aria-expanded={Boolean(previewOpen)}
-            aria-controls={previewOpen ? previewId : undefined}
-            aria-label={previewOpen ? t('Hide diff preview') : t('Preview diff')}
-            title={previewOpen ? t('Hide diff preview') : t('Preview diff')}
-            onClick={(event) => {
-              cancelPendingPreview.current?.()
-              if (rowRef.current) onTogglePreview(change, rowRef.current, event.currentTarget)
-            }}
-          >
-            <Eye size={13} aria-hidden="true" />
-          </button>
-        ) : null}
         {stats.added > 0 || stats.removed > 0 ? (
           <span className="file-change__stats">
             {stats.added > 0 ? <span className="file-changes__add">+{stats.added}</span> : null}

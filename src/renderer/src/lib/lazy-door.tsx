@@ -47,12 +47,12 @@ function recoverableFailure(cause: unknown, retry: () => void): RecoverableFailu
  * This wrapper starts the loader in an effect and re-renders through its own
  * state instead, so a warm module opens on the next commit and a cold one is
  * just the module's own load time. It still splits the entry bundle: nothing is
- * imported until the door is opened.
+ * imported until the door is opened or explicitly preloaded.
  */
 export function lazyDoor<L extends { default: ElementType }>(
   load: () => Promise<L>,
   fallback: ReactNode = null
-): ComponentType<DoorPropsOf<L['default']>> {
+): ComponentType<DoorPropsOf<L['default']>> & { preload: () => void } {
   let loaded: ElementType | null = null
   let failure: RecoverableFailure | null = null
   let started = false
@@ -81,18 +81,25 @@ export function lazyDoor<L extends { default: ElementType }>(
         for (const listener of listeners) listener()
       })
   }
-  return function LazyDoor(props: DoorPropsOf<L['default']>) {
+  function LazyDoor(props: DoorPropsOf<L['default']>) {
     const [, force] = useReducer((value: number) => value + 1, 0)
+    const waiting = !loaded && !failure
     useEffect(() => {
-      if (loaded || failure) return
+      if (!waiting) return
+      // A preload may finish between rendering the fallback and subscribing.
+      if (loaded || failure) {
+        force()
+        return
+      }
       listeners.add(force)
       start()
       return () => {
         listeners.delete(force)
       }
-    }, [])
+    }, [waiting])
     if (failure) throw failure
     if (loaded) return createElement(loaded as ComponentType<DoorPropsOf<L['default']>>, props)
     return <>{fallback}</>
   }
+  return Object.assign(LazyDoor, { preload: start })
 }

@@ -1,3 +1,5 @@
+import { TOOL_TYPES } from './tool-types'
+
 /**
  * Builds the Pi extension that adds the `generate_image` tool.
  *
@@ -13,7 +15,7 @@ export function imageToolExtension(): string {
 import { randomBytes } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
-import { Type } from 'typebox';
+${TOOL_TYPES}
 
 function magpieConfig() {
   const fallback = { baseUrl: 'http://127.0.0.1:3425/v1', apiKey: 'magpie' };

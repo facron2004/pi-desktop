@@ -67,6 +67,7 @@ import {
   applyEventBatch,
   applyEvent,
   changedThreadItemsFrom,
+  clearOpeningPrompt,
   clearPendingPrompts,
   clearStagedSideTurnRefs,
   itemsFromMessages,
@@ -652,6 +653,26 @@ interface ComposerSubmission {
 
 function composerClientKey(state: AppStore, key: string): string {
   return state.threads[key]?.clientKey || key || state.clientKey || '__fallback__'
+}
+
+// Until acceptance the submitted revision stays recoverable on disk. Show
+// the next box only while that exact revision is already in the transcript.
+export function editableComposerDraft(state: AppStore, key: string): ComposerDraft | undefined {
+  const draft = state.drafts[key]
+  if (!draft) return
+  const thread = state.threads[key]
+  if (!thread?.items.length) return draft
+  const submission = state.submittingDrafts[thread.clientKey]
+  return submission?.draft === draft && submission.nextDraft
+    ? submission.nextDraft
+    : draft
+}
+
+function opensDraft(key: string, thread: SessionThread | undefined, text: string): boolean {
+  // A mode change may have already given the empty draft a file name.
+  // A cold file awaiting history must never be mistaken for an empty draft.
+  if (!thread?.run.settled || thread.items.length || text.startsWith('/') || text.startsWith('!')) return false
+  return key.startsWith('draft:') || thread.historyLoaded === true
 }
 
 function restoreCancelledPrompts(
@@ -1321,7 +1342,7 @@ export interface AppStore {
     text: string
     mode: SideToMainHandoffMode
   }) => Promise<SideToMainHandoffResult>
-  submittingDrafts: Record<string, ComposerSubmission>
+  submittingDrafts: Record<string, ComposerSubmission & { nextDraft?: ComposerDraft }>
   submitComposerDraft: (sessionKey: string, submission: ComposerSubmission) => Promise<boolean>
   send: (
     text: string,
@@ -1746,6 +1767,20 @@ const modelRestoreAttempts = new Set<string>()
 const retryArmed = new Set<string>()
 /** Composer-focused sessions whose startup is only speculative until Send. */
 const prewarmOnlyRuntimes = new Set<string>()
+// Ready and prewarm adoption can both ask for the same catalog while the
+// first prompt is waiting. Use the client key, which survives draft rekeys.
+const firstPromptReads = new Map<string, { requested: boolean }>()
+
+function refreshRuntimeDetails(store: AppStore, key: string, allowRekey: boolean) {
+  const pending = firstPromptReads.get(composerClientKey(store, key))
+  if (pending) {
+    pending.requested = true
+    return
+  }
+  void store.refreshCommands(key)
+  void store.refreshState(key, { allowRekey }).catch(() => undefined)
+}
+
 /**
  * Arrival timestamps (`Date.now()`) keyed by `ExtensionUiRequest.id`.
  *
@@ -3127,7 +3162,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       const cleared = cancelsPrediction && state.promptPrediction
         ? { promptPrediction: undefined }
         : {}
-      const previous = state.drafts[key] ?? { text: '', images: [] }
+      const previous = editableComposerDraft(state, key) ?? { text: '', images: [] }
       const nextDraft = typeof updater === 'function'
         ? updater(previous)
         : { ...previous, ...updater }
@@ -3613,10 +3648,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
           // session file Pi announced as this conversation's identity. The send
           // binds it; a saved conversation's file exists, so it reads normally.
           const speculativeDraft = prewarmOnlyRuntimes.has(owner) && owner.startsWith('draft:')
-          if (!speculativeDraft) {
-            void get().refreshState(owner)
-            void get().refreshCommands(owner)
-          }
+          if (!speculativeDraft) refreshRuntimeDetails(get(), owner, true)
           // Pi skips the wait when retry is off, so a 429 settles the turn at
           // once. Arm it on the live process; the settings file is raised at launch.
           if (!retryArmed.has(owner)) {
@@ -5096,8 +5128,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       // draft was untouched so no empty session was probed early. Once a real
       // action adopts the warm process, read Pi's commands, models, and reasoning
       // levels without rekeying an unflushed `draft:` path prematurely.
-      void get().refreshCommands(liveKey)
-      void get().refreshState(liveKey, { allowRekey: !liveKey.startsWith('draft:') }).catch(() => undefined)
+      refreshRuntimeDetails(get(), liveKey, !liveKey.startsWith('draft:'))
     }
     return liveKey
   },
@@ -5895,7 +5926,11 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     if (!isActiveMain && !isActiveSide) return false
     const client = composerClientKey(state, key)
     if (state.submittingDrafts[client]) return false
-    set({ submittingDrafts: { ...state.submittingDrafts, [client]: submission } })
+    const opening = isActiveMain && opensDraft(key, state.threads[key], text.trim())
+    const pending = opening
+      ? { ...submission, nextDraft: composerDraftAfterSend(draft, text, imageOptions) }
+      : submission
+    set({ submittingDrafts: { ...state.submittingDrafts, [client]: pending } })
     try {
       const images = draft.images.map(({ data, mimeType }) => ({ data, mimeType }))
       const accepted = isActiveSide
@@ -6009,26 +6044,31 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
   async sendPrompt(key, trimmed, images, kind, image) {
     const update = bindSet(set, get, key)
     const ownGet = bindGet(get, key)
-    const view = get()
+    const active = get()
+    const view = ownGet()
     // A prompt sent after an edit moves the branch on: the rewind can no
     // longer be taken back without dropping this message.
-    if (ownGet().rewindUndo) update({ rewindUndo: undefined })
-    const cwd = threadKey(viewKeyOf(view)) === threadKey(key) ? view.workspace?.path : undefined
-    const payload: Record<string, unknown> = { message: trimmed, streamingBehavior: kind }
+    if (view.rewindUndo) update({ rewindUndo: undefined })
+    const cwd = threadKey(viewKeyOf(active)) === threadKey(key) ? active.workspace?.path : undefined
+    const message = image && !trimmed && images.length
+      ? 'Create a refined variation based on the attached reference image.'
+      : trimmed
+    const payload: Record<string, unknown> = { message, streamingBehavior: kind }
     if (images.length) payload.images = images
     pinScrollToBottom(key)
-    // The prompt is recorded before it leaves, so a queue event from the main
-    // process can show it as waiting. It is only put in the transcript once
-    // the folder is busy: a prompt that reaches Pi at once never needs a
-    // placeholder, and Pi's own `message_start` is what the reader sees.
+    // A fresh chat can spend seconds starting Pi. Put the first prompt on
+    // screen with the queued run, before ensureRuntime, and reuse its id if
+    // the folder lock also reports a wait.
+    const opening = opensDraft(key, view.threads[key], trimmed)
     const pendingPrompt: UserItem = {
       id: nextId('user'),
       kind: 'user',
-      text: trimmed,
+      text: message,
       images: images ?? [],
       timestamp: Date.now(),
       order: nextOrder(),
-      pending: true
+      pending: true,
+      ...(opening ? { opening: true } : {})
     }
     rememberQueuedPrompt(key, pendingPrompt)
     // An interjection stands in the conversation from the moment it leaves the
@@ -6039,6 +6079,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     // transcript. Pi's `message_start` replaces this bubble through
     // `findPendingUser`; every path that never sends it clears the pending item.
     const showInterjection = kind === 'steer' && !view.run.settled
+    const preview = showInterjection ? { ...pendingPrompt, steering: true } : opening ? pendingPrompt : undefined
     update((state) => ({
       error: undefined,
       isStreaming: true,
@@ -6046,10 +6087,9 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       run: state.run.settled
         ? { phase: 'queued', turns: 0, settled: false, awaitingPrompt: true }
         : state.run,
-      items:
-        showInterjection && !state.items.some((item) => item.id === pendingPrompt.id)
-          ? [...state.items, { ...pendingPrompt, steering: true }]
-          : state.items,
+      items: preview && !state.items.some((item) => item.id === preview.id)
+        ? [...state.items, preview]
+        : state.items,
       status: { ...state.status, cwd: state.status.cwd ?? cwd }
     }))
     const settleIfCancelledBeforeSend = (cancelled = false): boolean => {
@@ -6072,6 +6112,11 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       }))
       return true
     }
+    // Model selection, thinking level and retry setup still precede the
+    // prompt. The command and model lists can wait for Pi's acknowledgement.
+    const clientKey = composerClientKey(view, key)
+    const reads = opening ? { requested: false } : undefined
+    if (reads) firstPromptReads.set(clientKey, reads)
     try {
       await get().ensureRuntime(key, 'prompt-send')
       if (settleIfCancelledBeforeSend()) return false
@@ -6079,16 +6124,13 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       // chosen options to the task-mode extension first, so the run that the
       // user's prompt starts is the one those options apply to.
       if (image && (trimmed || images.length > 0) && !trimmed.startsWith('/')) {
-        const imagePrompt = trimmed || 'Create a refined variation based on the attached reference image.'
-        payload.message = imagePrompt
-        pendingPrompt.text = imagePrompt
         const setup = await tracedRpc<{ cancelled?: boolean }>(
           threadKey(key),
           'prompt',
           {
             message: `/desktop-image ${JSON.stringify({
               id: pendingPrompt.id,
-              prompt: imagePrompt,
+              prompt: message,
               model: image.model,
               size: image.size,
               quality: image.quality,
@@ -6252,6 +6294,14 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
         }
       })
       return false
+    } finally {
+      if (reads && firstPromptReads.get(clientKey) === reads) {
+        firstPromptReads.delete(clientKey)
+        const owner = threadKey(key)
+        if (reads.requested && get().threads[owner]?.clientKey === clientKey) {
+          refreshRuntimeDetails(get(), owner, !owner.startsWith('draft:'))
+        }
+      }
     }
   },
 
@@ -10736,11 +10786,13 @@ function handleEvent(
       // aborted or failed run keeps it for the next run to deliver, and the
       // timing below is keyed by what the reader will still see after
       // reopening — the prompt of the round, never an interjection.
+      // A run can end without ever echoing its opening prompt.
+      const items = clearOpeningPrompt(state.items)
       const settledItems = crashed
-        ? dropUndeliveredSteers(markAborted(state.items, { interrupted: true }))
+        ? dropUndeliveredSteers(markAborted(items, { interrupted: true }))
         : aborted
-          ? markAborted(state.items)
-          : state.items
+          ? markAborted(items)
+          : items
       const recentUsers = [...settledItems]
         .reverse()
         .filter((item): item is UserItem => item.kind === 'user' && !item.steering)
@@ -11070,6 +11122,7 @@ function handleEvent(
         // A fresh answer starts its own generation window; a start left open
         // by an interrupted one must not swallow the new answer's time.
         set((state) => ({
+          items: clearOpeningPrompt(state.items),
           run: {
             ...state.run,
             // An answer that starts without a prompt echo is still the run's

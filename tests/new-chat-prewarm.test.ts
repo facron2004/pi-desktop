@@ -439,6 +439,12 @@ test('adopting a prewarmed draft refreshes commands and models without rekeying 
     useAppStore.getState().prewarmRuntime(key)
     await warmed()
 
+    // Reproduce a send joining startup. Ready and adoption both want to
+    // fetch the catalog, but neither should get ahead of the first prompt.
+    ensureAnswer = async () => {
+      statusHandler?.({ ownerId: key, status: { phase: 'ready', cwd: workspace.path } })
+      return { ok: true }
+    }
     bridge.runtime.request = ((command: string) => {
       requestedCommands.push(command)
       if (command === 'get_state') {
@@ -470,13 +476,17 @@ test('adopting a prewarmed draft refreshes commands and models without rekeying 
     const after = useAppStore.getState()
     assert.equal(after.draftId, key, 'adopting prewarm must not rekey onto an unflushed sessionFile from get_state')
     assert.equal(after.activeSessionFile, undefined)
-    assert.equal(requestedCommands.includes('get_commands'), true)
-    assert.equal(requestedCommands.includes('get_available_models'), true)
-    assert.equal(requestedCommands.includes('get_available_thinking_levels'), true)
+    const prompt = requestedCommands.indexOf('prompt')
+    assert.ok(prompt >= 0)
+    for (const command of ['get_state', 'get_commands', 'get_available_models', 'get_available_thinking_levels']) {
+      assert.ok(requestedCommands.indexOf(command) > prompt, command)
+      assert.equal(requestedCommands.filter((name) => name === command).length, 1, command)
+    }
     assert.equal(after.models[0]?.id, 'warm-model')
     assert.deepEqual(after.thinkingLevels, ['low', 'medium', 'high'])
     assert.equal(after.piState?.sessionFile, undefined, 'unflushed sessionFile must not be stamped onto piState')
   } finally {
+    reset()
     bridge.runtime.request = originalRequest
     useAppStore.setState(prev)
   }

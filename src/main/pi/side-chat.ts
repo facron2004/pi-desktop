@@ -3,6 +3,7 @@ import {
   SIDE_CHAT_STATUS_KEY,
   SIDE_CHAT_TURN_META_ENTRY_TYPE
 } from '@shared/types'
+import { TOOL_TYPES } from './tool-types'
 import { WORKSPACE_TOOL_HOOKS } from './workspace-tools'
 
 /**
@@ -45,7 +46,7 @@ export interface SideChatExtensionConfig {
  * equal to the main one instead of a second, weaker agent.
  */
 export function sideChatExtension(config: SideChatExtensionConfig): string {
-  return `import { Type } from 'typebox';
+  return `${TOOL_TYPES}
 
 export default function (pi) {
   const bridgeUrl = ${JSON.stringify(config.bridgeUrl)};

@@ -29,6 +29,8 @@ export interface BootTimingFields {
   cwd?: string
   /** True while the process was started speculatively for a conversation on screen. */
   prewarm?: boolean
+  /** True when `ensure` claimed an already-ready main-process standby runtime. */
+  standbyClaim?: boolean
   /** Stage duration in milliseconds, measured by the caller. */
   ms?: number
 }

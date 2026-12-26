@@ -88,17 +88,17 @@ export function extractFilePathMentions(text: string): {
 } {
   const files: ComposerDraftFile[] = []
   const kept: string[] = []
-  for (const line of text.split('\n')) {
-    const trimmed = line.trim()
-    if (!trimmed) {
-      kept.push(line)
-      continue
-    }
+  let keepFrom = 0
+  // Visit each line with an @ once, even when it contains several. Copy
+  // intervening prose only when a file actually has to be removed.
+  let at = text.indexOf('@')
+  while (at !== -1) {
+    const start = at === 0 ? 0 : text.lastIndexOf('\n', at - 1) + 1
+    const end = text.indexOf('\n', at)
+    const trimmed = text.slice(start, end === -1 ? text.length : end).trim()
+    at = end === -1 ? -1 : text.indexOf('@', end + 1)
     const match = /^@(?:"((?:[^"\\]|\\.)*)"|(\S.*))$/.exec(trimmed)
-    if (!match) {
-      kept.push(line)
-      continue
-    }
+    if (!match) continue
     let candidate = match[2] ?? ''
     if (match[1] !== undefined) {
       try {
@@ -107,12 +107,13 @@ export function extractFilePathMentions(text: string): {
         candidate = match[1]
       }
     }
-    if (!isAbsoluteFilePath(candidate)) {
-      kept.push(line)
-      continue
-    }
+    if (!isAbsoluteFilePath(candidate)) continue
+    if (start > keepFrom) kept.push(text.slice(keepFrom, start - 1))
+    keepFrom = end === -1 ? text.length + 1 : end + 1
     files.push(makeComposerFile(candidate))
   }
+  if (!files.length) return { text, files }
+  if (keepFrom <= text.length) kept.push(text.slice(keepFrom))
   return {
     text: kept.join('\n').replace(/^\n+/, '').replace(/\n{3,}/g, '\n\n'),
     files

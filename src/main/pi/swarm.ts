@@ -16,6 +16,7 @@ import {
   SUBAGENT_EDITOR_CANCEL_STATUS_KEY,
   SUBAGENT_EDITOR_PENDING_STATUS_KEY
 } from '@shared/types'
+import { TOOL_TYPES } from './tool-types'
 import { childRpcReader, swarmRpcProjection } from './child-rpc-reader'
 import { swarmGitSource } from './swarm-git'
 
@@ -65,7 +66,7 @@ export function swarmExtension(options: SwarmExtensionOptions = {}): string {
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { Type } from 'typebox';
+${TOOL_TYPES}
 
 const MODEL_PATTERN = new RegExp(${JSON.stringify(MODEL_PATTERN.source)});
 const THINKING_PATTERN = new RegExp(${JSON.stringify(THINKING_PATTERN.source)});

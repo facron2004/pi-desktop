@@ -1,3 +1,5 @@
+import { TOOL_TYPES } from './tool-types'
+
 /**
  * Builds the Pi extension that adds the `browser` tool.
  *
@@ -12,7 +14,7 @@
  * the environment but never receives this extension in its loadout.
  */
 export function browserUseExtension(): string {
-  return `import { Type } from 'typebox';
+  return `${TOOL_TYPES}
 
 const BRIDGE_URL = process.env.PI_DESKTOP_BROWSER_BRIDGE_URL || '';
 const BRIDGE_TOKEN = process.env.PI_DESKTOP_BROWSER_BRIDGE_TOKEN || '';

@@ -61,11 +61,15 @@ test('a turn shows what it produced above what it changed', () => {
   // change card's row, and the rail's deliverables are the wider list.
   assert.match(artifacts, /isArtifactName\(file\.name\)/)
   // A picture paints itself in the frame; a document renders the top of its
-  // own text into the frame (Markdown as typeset, other text as lines).
+  // own text into the frame (Markdown as typeset, HTML as the page, other
+  // text as lines). The HTML glance is the page, and the row's click opens it.
   assert.match(artifacts, /isImageName\(file\.name\)/)
   assert.match(artifacts, /readImageDataUrl\(target\)/)
   assert.match(artifacts, /window\.pi\.fs\s*\n?\s*\.read\(target\)/)
-  assert.match(artifacts, /data-render=\{markdown \? 'markdown' : 'text'\}/)
+  assert.match(artifacts, /const render = html \? 'html' : markdown \? 'markdown' : 'text'/)
+  assert.match(artifacts, /data-render=\{render\}/)
+  assert.match(artifacts, /className="turn-artifacts__html"/)
+  assert.match(artifacts, /sandbox=""/)
   // The row carries name, `FORMAT · size`, and the arrow that is the door; the
   // size comes from the bridge without reading the bytes.
   assert.match(artifacts, /fileSize\(target\)/)
@@ -85,6 +89,8 @@ test('a turn shows what it produced above what it changed', () => {
   assert.match(css, /\.turn-artifacts__image \{[\s\S]{0,200}?object-fit: contain;/)
   assert.match(css, /\.turn-artifacts__page \{[\s\S]{0,300}?transform: scale\(0\.5\);/)
   assert.match(css, /\.turn-artifacts__page\[data-render='markdown'\] \{[\s\S]{0,300}?transform: scale\(0\.25\);/)
+  assert.match(css, /\.turn-artifacts__page\[data-render='html'\] \{[\s\S]{0,300}?transform: scale\(0\.25\);/)
+  assert.match(css, /\.turn-artifacts__html \{[\s\S]{0,240}?pointer-events: none;/)
   assert.match(css, /\.turn-artifacts__row:focus-visible \{/)
 })
 

@@ -69,7 +69,7 @@ import { rememberReloadPlace } from './lib/reload-place'
 import { lazyDoor } from './lib/lazy-door'
 import './styles/side-chat.css'
 
-// A new draft only needs Welcome. Load transcript code when a conversation opens.
+// Keep the transcript out of the initial welcome bundle.
 const Thread = lazyDoor(
   () => import('./components/Thread').then((m) => ({ default: m.Thread })),
   <FeatureLoading />
@@ -468,6 +468,13 @@ export default function App() {
   // pointer (`HoverTip`), and this guard lifts a title that appears under a
   // pointer already resting — a subtree that mounts there, or an SVG `<title>`.
   useEffect(() => installNativeTooltipDisarm(window), [])
+
+  // Once the shell has painted, load the conversation while the reader
+  // composes. A send before this idle slot starts the same loader itself.
+  useEffect(() => {
+    const idle = requestIdleCallback(Thread.preload)
+    return () => cancelIdleCallback(idle)
+  }, [])
 
   /**
    * A folder dropped anywhere on the window opens as a project.

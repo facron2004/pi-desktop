@@ -1,11 +1,13 @@
 import { resolve } from 'node:path'
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import react from '@vitejs/plugin-react'
+import { buildToolTypes } from './scripts/build-tool-types.mjs'
 
 const shared = resolve(__dirname, 'src/shared')
 
 export default defineConfig({
   main: {
+    define: { __PI_TOOL_TYPES__: JSON.stringify(buildToolTypes(__dirname)) },
     plugins: [externalizeDepsPlugin()],
     resolve: {
       alias: { '@shared': shared }

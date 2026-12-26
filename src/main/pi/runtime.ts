@@ -1,8 +1,9 @@
 import { app } from 'electron'
+import { Buffer } from 'node:buffer'
 import { EventEmitter } from 'node:events'
-import { randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
-import { mkdir, rename, rm, unlink, writeFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync, statSync } from 'node:fs'
+import { mkdir, rename, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { encodeWorkspaceDir, resolveSessionFilePath, resolveSessionRoot, resolveSessionRoots } from '../sessions'
 import {
@@ -238,7 +239,6 @@ export class PiRuntime extends EventEmitter {
     const permissionFile = path.join(userData, `pi-desktop-permissions-${scratchId}.mjs`)
     const sideChatFile = path.join(userData, `pi-desktop-side-chat-${scratchId}.mjs`)
     const subagentPermissionFile = path.join(userData, `pi-desktop-subagent-permissions-${scratchId}.mjs`)
-    const subagentToolsFile = path.join(userData, `pi-desktop-workspace-tools-${scratchId}.mjs`)
     const modeFile = path.join(userData, `pi-desktop-task-modes-${scratchId}.mjs`)
     const subagentFile = path.join(userData, `pi-desktop-subagent-${scratchId}.mjs`)
     const swarmFile = path.join(userData, `pi-desktop-swarm-${scratchId}.mjs`)
@@ -250,6 +250,12 @@ export class PiRuntime extends EventEmitter {
       await mkdir(userData, { recursive: true })
       const [resolvedStaticFiles] = await Promise.all([
         ensureStaticExtensionFiles(userData),
+        // A 429 has to outlast the provider's rate window. Pi reads the budget
+        // once, when this process starts, so prepare it in parallel with the
+        // extension files instead of serially afterwards.
+        ensurePatientRetrySettingsAsync().catch(() => {
+          /* an unreadable settings file keeps Pi's own budget */
+        }),
         (async () => {
           const writes: [string, string][] = []
           // `sessionFile` is undefined when Pi has nothing to resume; only the
@@ -284,7 +290,7 @@ export class PiRuntime extends EventEmitter {
               })
             ])
           }
-          files.push(permissionFile, subagentPermissionFile, subagentToolsFile, modeFile, subagentFile, swarmFile)
+          files.push(permissionFile, subagentPermissionFile, modeFile, subagentFile, swarmFile)
           writes.push(
             [
               permissionFile,
@@ -300,7 +306,6 @@ export class PiRuntime extends EventEmitter {
               )
             ],
             [subagentPermissionFile, permissionExtension(permissionTitle, false)],
-            [subagentToolsFile, workspaceToolsExtension()],
             [
               modeFile,
               taskModesExtension(
@@ -328,7 +333,7 @@ export class PiRuntime extends EventEmitter {
                 // the same boundary: read here once per process, verified and bounded
                 // by the loader, so the generated extension never re-opens a file.
                 this.options.getAgentPresets?.(options.cwd) ?? [],
-                subagentToolsFile
+                expectedStaticFiles.workspaceTools
               )
             ],
             [
@@ -339,7 +344,7 @@ export class PiRuntime extends EventEmitter {
                 permissionTitle,
                 trustProject,
                 fallbackInvocation: { command: launch.command, prefixArgs: launch.prefixArgs },
-                workspaceToolsExtensionPath: subagentToolsFile
+                workspaceToolsExtensionPath: expectedStaticFiles.workspaceTools
               })
             ]
           )
@@ -409,13 +414,6 @@ export class PiRuntime extends EventEmitter {
       args.push('--session-dir', resolvedSessionDir)
     }
 
-    // A 429 has to outlast the provider's rate window. Pi reads the budget
-    // once, when this process starts, so it has to be in place before launch.
-    try {
-      await ensurePatientRetrySettingsAsync()
-    } catch {
-      /* an unreadable settings file keeps Pi's own budget */
-    }
     if (generation !== this.generation) {
       revokeSideBridge?.()
       await this.deleteFiles(files)
@@ -628,6 +626,7 @@ export class PiRuntime extends EventEmitter {
     try {
       client.start()
       markBoot('runtime-spawn', { key: bootKey, ms: Date.now() - bootStartedAt })
+      this.emit('spawned')
       if (generation !== this.generation) {
         void this.dispose(client)
         return { ok: false }
@@ -979,6 +978,7 @@ let legacyRuntimeFilesCleaned = false
 
 interface StaticExtensionSources {
   swarmWorker: string
+  workspaceTools: string
   provider: string
   computer: string
   browser: string
@@ -989,8 +989,10 @@ interface StaticExtensionSources {
 }
 
 interface StaticExtensionFilePaths {
-  swarmWorker: string
   dir: string
+  readyMarker: string
+  swarmWorker: string
+  workspaceTools: string
   provider: string
   computer: string
   browser: string
@@ -1000,18 +1002,23 @@ interface StaticExtensionFilePaths {
   hooks: string
 }
 
-const STATIC_EXT_DIR_PREFIX = 'pi-desktop-ext-'
-const PROCESS_STATIC_DIR_NAME = `${STATIC_EXT_DIR_PREFIX}${process.pid}-${randomUUID().slice(0, 8)}`
-const activeScratchEntries = new Set<string>([PROCESS_STATIC_DIR_NAME])
+interface StaticExtensionCacheDescriptor {
+  dirName: string
+  sources: StaticExtensionSources
+  byteLengths: Record<keyof StaticExtensionSources, number>
+}
+
+const STATIC_EXT_CACHE_PREFIX = 'pi-desktop-ext-cache-'
+const activeScratchEntries = new Set<string>()
 const staticExtensionInFlight = new Map<string, Promise<StaticExtensionFilePaths>>()
 const staticExtensionSettled = new Map<string, StaticExtensionFilePaths>()
-const staticExtensionDirs = new Set<string>()
-let staticExtensionSources: StaticExtensionSources | undefined
+let staticExtensionCache: StaticExtensionCacheDescriptor | undefined
 
-function getStaticExtensionSources(): StaticExtensionSources {
-  if (!staticExtensionSources) {
-    staticExtensionSources = {
+function getStaticExtensionCache(): StaticExtensionCacheDescriptor {
+  if (!staticExtensionCache) {
+    const sources: StaticExtensionSources = {
       swarmWorker: swarmWorkerContextExtension(),
+      workspaceTools: workspaceToolsExtension(),
       provider: providerControlsExtension(),
       computer: computerUseExtension(),
       browser: browserUseExtension(),
@@ -1020,15 +1027,31 @@ function getStaticExtensionSources(): StaticExtensionSources {
       generationTiming: generationTimingExtension(),
       hooks: hooksExtension()
     }
+    const hash = createHash('sha256')
+    hash.update('pi-desktop-static-ext-v1\0')
+    const byteLengths = {} as Record<keyof StaticExtensionSources, number>
+    for (const [key, value] of Object.entries(sources) as [keyof StaticExtensionSources, string][]) {
+      hash.update(key)
+      hash.update('\0')
+      hash.update(value)
+      hash.update('\0')
+      byteLengths[key] = Buffer.byteLength(value, 'utf8')
+    }
+    const dirName = `${STATIC_EXT_CACHE_PREFIX}${hash.digest('hex').slice(0, 16)}`
+    activeScratchEntries.add(dirName)
+    staticExtensionCache = { dirName, sources, byteLengths }
   }
-  return staticExtensionSources
+  return staticExtensionCache
 }
 
 function staticExtensionPaths(userData: string): StaticExtensionFilePaths {
-  const dir = path.join(userData, PROCESS_STATIC_DIR_NAME)
+  const { dirName } = getStaticExtensionCache()
+  const dir = path.join(userData, dirName)
   return {
     dir,
+    readyMarker: path.join(dir, '.ready'),
     swarmWorker: path.join(dir, 'pi-desktop-swarm-worker.mjs'),
+    workspaceTools: path.join(dir, 'pi-desktop-workspace-tools.mjs'),
     provider: path.join(dir, 'pi-desktop-providers.mjs'),
     computer: path.join(dir, 'pi-desktop-computer.mjs'),
     browser: path.join(dir, 'pi-desktop-browser.mjs'),
@@ -1039,16 +1062,28 @@ function staticExtensionPaths(userData: string): StaticExtensionFilePaths {
   }
 }
 
-function allStaticExtensionFilesExist(paths: StaticExtensionFilePaths): boolean {
+function hasExpectedFileSize(filePath: string, expectedBytes: number): boolean {
+  try {
+    const stats = statSync(filePath)
+    return stats.isFile() && stats.size === expectedBytes
+  } catch {
+    return false
+  }
+}
+
+function allStaticExtensionFilesValid(paths: StaticExtensionFilePaths): boolean {
+  if (!existsSync(paths.readyMarker)) return false
+  const { byteLengths } = getStaticExtensionCache()
   return (
-    existsSync(paths.swarmWorker) &&
-    existsSync(paths.provider) &&
-    existsSync(paths.computer) &&
-    existsSync(paths.browser) &&
-    existsSync(paths.image) &&
-    existsSync(paths.contextBreakdown) &&
-    existsSync(paths.generationTiming) &&
-    existsSync(paths.hooks)
+    hasExpectedFileSize(paths.swarmWorker, byteLengths.swarmWorker) &&
+    hasExpectedFileSize(paths.workspaceTools, byteLengths.workspaceTools) &&
+    hasExpectedFileSize(paths.provider, byteLengths.provider) &&
+    hasExpectedFileSize(paths.computer, byteLengths.computer) &&
+    hasExpectedFileSize(paths.browser, byteLengths.browser) &&
+    hasExpectedFileSize(paths.image, byteLengths.image) &&
+    hasExpectedFileSize(paths.contextBreakdown, byteLengths.contextBreakdown) &&
+    hasExpectedFileSize(paths.generationTiming, byteLengths.generationTiming) &&
+    hasExpectedFileSize(paths.hooks, byteLengths.hooks)
   )
 }
 
@@ -1073,14 +1108,21 @@ export async function ensureStaticExtensionFiles(userData: string): Promise<Stat
   if (inFlight) return inFlight
 
   const settled = staticExtensionSettled.get(dir)
-  if (settled && allStaticExtensionFilesExist(settled)) return settled
+  if (settled && allStaticExtensionFilesValid(settled)) return settled
+
+  // Reuse an immutable content-hashed directory left by a previous launch so
+  // V8's compile cache stays warm and launch does zero redundant writes.
+  if (allStaticExtensionFilesValid(paths)) {
+    staticExtensionSettled.set(dir, paths)
+    return paths
+  }
 
   const task = (async () => {
-    const sources = getStaticExtensionSources()
+    const { sources } = getStaticExtensionCache()
     await mkdir(dir, { recursive: true })
-    staticExtensionDirs.add(dir)
     await Promise.all([
       writeFileAtomic(paths.swarmWorker, sources.swarmWorker),
+      writeFileAtomic(paths.workspaceTools, sources.workspaceTools),
       writeFileAtomic(paths.provider, sources.provider),
       writeFileAtomic(paths.computer, sources.computer),
       writeFileAtomic(paths.browser, sources.browser),
@@ -1089,6 +1131,7 @@ export async function ensureStaticExtensionFiles(userData: string): Promise<Stat
       writeFileAtomic(paths.generationTiming, sources.generationTiming),
       writeFileAtomic(paths.hooks, sources.hooks)
     ])
+    await writeFileAtomic(paths.readyMarker, 'v1\n')
     staticExtensionSettled.set(dir, paths)
     return paths
   })().finally(() => {
@@ -1099,15 +1142,14 @@ export async function ensureStaticExtensionFiles(userData: string): Promise<Stat
 }
 
 export function isActiveRuntimeScratchEntry(name: string): boolean {
-  return activeScratchEntries.has(name)
+  return name === getStaticExtensionCache().dirName || activeScratchEntries.has(name)
 }
 
 export async function cleanupStaticExtensionCache(): Promise<void> {
-  const dirs = [...staticExtensionDirs]
-  staticExtensionDirs.clear()
+  // Keep the content-hashed cache directory on disk so the next launch hits
+  // both existing files and V8's compile cache; stale hashes are swept on boot.
   staticExtensionInFlight.clear()
   staticExtensionSettled.clear()
-  await Promise.all(dirs.map((dir) => rm(dir, { recursive: true, force: true }).catch(() => {})))
 }
 
 /** Prefer real error lines over trailing stack frames when explaining a Pi crash. */

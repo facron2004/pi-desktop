@@ -105,6 +105,16 @@
   margin: 0 auto;
 }
 
+/* An HTML file reads as the page. The frame fills the pane under the bar;
+   the page scrolls inside itself. */
+.viewer__html {
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+  background: #fff;
+}
+
 .viewer__code:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
