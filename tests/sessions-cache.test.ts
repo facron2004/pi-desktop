@@ -21,6 +21,8 @@ import {
   flushUsageIndex,
   forgetSessionSearchIndex,
   getAggregatedUsage,
+  getAggregatedUsageCacheStats,
+  getSearchCandidatesCacheStats,
   getSessionConversationCacheStats,
   getSessionMetaCacheStats,
   getSessionListStats,
@@ -4766,4 +4768,330 @@ test('the conversation cache measures a deep child transcript', async (t) => {
     after.bytes - before.bytes >= childBytes,
     `the cache counted ${after.bytes - before.bytes} bytes for a ${childBytes}-byte child transcript`
   )
+})
+
+test('getAggregatedUsage caches settled aggregates and invalidates on append, add, delete, and clear', async (t) => {
+  const parent = mkdtempSync(path.join(tmpdir(), 'pi-usage-agg-cache-'))
+  const root = path.join(parent, 'sessions')
+  const folderA = path.join(root, '--proj-a--')
+  const folderB = path.join(root, '--proj-b--')
+  mkdirSync(folderA, { recursive: true })
+  mkdirSync(folderB, { recursive: true })
+  const previousRoot = process.env.PI_CODING_AGENT_SESSION_DIR
+  process.env.PI_CODING_AGENT_SESSION_DIR = root
+  t.after(() => {
+    clearSessionCache()
+    if (previousRoot === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+    else process.env.PI_CODING_AGENT_SESSION_DIR = previousRoot
+    rmSync(parent, { recursive: true, force: true })
+  })
+
+  const makeBilled = (id: string, tokens: number) =>
+    [
+      JSON.stringify({ type: 'session', version: 3, id, cwd: 'C:/proj' }),
+      JSON.stringify({
+        type: 'message',
+        id: `m-${id}`,
+        parentId: null,
+        timestamp: new Date().toISOString(),
+        message: {
+          role: 'assistant',
+          model: 'test/model',
+          content: 'ok',
+          usage: { input: tokens, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: tokens }
+        }
+      })
+    ].join('\n') + '\n'
+
+  const settledAt = new Date(Date.now() - 5 * 60_000)
+  const settledFiles: string[] = []
+  for (let i = 0; i < 4; i += 1) {
+    const file = path.join(i < 2 ? folderA : folderB, `settled-${i}.jsonl`)
+    writeFileSync(file, makeBilled(`settled-${i}`, 10), 'utf8')
+    utimesSync(file, settledAt, settledAt)
+    settledFiles.push(file)
+  }
+  const activeFile = path.join(folderA, 'active.jsonl')
+  writeFileSync(activeFile, makeBilled('active', 15), 'utf8')
+  // Backdate directory mtimes so folders are past the racy-mtime guard immediately.
+  utimesSync(folderA, settledAt, settledAt)
+  utimesSync(folderB, settledAt, settledAt)
+  utimesSync(root, settledAt, settledAt)
+
+  clearSessionCache()
+  const first = await getAggregatedUsage(root)
+  assert.equal(first.allTime.tokens.totalTokens, 55)
+  assert.equal(getAggregatedUsageCacheStats().misses, 1)
+  assert.equal(getAggregatedUsageCacheStats().hits, 0)
+
+  const opensBefore = getSessionVerificationStats().fileOpens
+  const second = await getAggregatedUsage(root)
+  assert.equal(second.allTime.tokens.totalTokens, 55)
+  assert.equal(getAggregatedUsageCacheStats().hits, 1)
+  assert.equal(getSessionVerificationStats().fileOpens, opensBefore)
+
+  // In-place append to a recent file does not change folder mtime, yet recent-file recheck catches it.
+  appendFileSync(
+    activeFile,
+    JSON.stringify({
+      type: 'message',
+      id: 'm-active-2',
+      parentId: 'm-active',
+      timestamp: new Date().toISOString(),
+      message: {
+        role: 'assistant',
+        model: 'test/model',
+        content: 'more',
+        usage: { input: 20, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 20 }
+      }
+    }) + '\n',
+    'utf8'
+  )
+  const afterAppend = await getAggregatedUsage(root)
+  assert.equal(afterAppend.allTime.tokens.totalTokens, 75)
+  assert.equal(getAggregatedUsageCacheStats().misses, 2)
+
+  // Adding a new file bumps folder mtime and invalidates immediately even if the file itself is backdated.
+  const addedFile = path.join(folderB, 'added.jsonl')
+  writeFileSync(addedFile, makeBilled('added', 25), 'utf8')
+  utimesSync(addedFile, settledAt, settledAt)
+  const afterAdd = await getAggregatedUsage(root)
+  assert.equal(afterAdd.allTime.tokens.totalTokens, 100)
+
+  // Deleting a settled file bumps folder mtime and drops its totals immediately.
+  rmSync(settledFiles[0]!)
+  const afterDelete = await getAggregatedUsage(root)
+  assert.equal(afterDelete.allTime.tokens.totalTokens, 90)
+
+  clearSessionCache()
+  assert.equal(getAggregatedUsageCacheStats().cached, false)
+
+  // Calling invalidateSessionCache on a file not in sessionMetaCache mid-flight
+  // must prevent an in-flight usage/search walk from caching stale results.
+  const unseenFile = path.join(folderA, 'never-in-meta-cache.jsonl')
+  const pendingUsage = getAggregatedUsage(root)
+  const pendingSearch = searchSessions('zzz-midflight-invalidation', 10, { sessionRoots: [root] })
+  invalidateSessionCache(unseenFile)
+  await Promise.all([pendingUsage, pendingSearch])
+  assert.equal(
+    getAggregatedUsageCacheStats().cached,
+    false,
+    'in-flight usage walk interrupted by invalidateSessionCache must not populate aggregate cache'
+  )
+  assert.equal(
+    getSearchCandidatesCacheStats().entries,
+    0,
+    'in-flight search walk interrupted by invalidateSessionCache must not populate candidate cache'
+  )
+})
+
+test('searchSessions caches >512 small conversations, reuses candidates, and skips large toolResult lines', async (t) => {
+  const parent = mkdtempSync(path.join(tmpdir(), 'pi-search-large-text-cache-'))
+  const root = path.join(parent, 'sessions')
+  const indexDir = path.join(parent, 'index')
+  const folders = Array.from({ length: 4 }, (_, i) => path.join(root, `--proj-${i}--`))
+  for (const folder of folders) mkdirSync(folder, { recursive: true })
+  const settledAt = new Date(Date.now() - 5 * 60_000)
+  const previousRoot = process.env.PI_CODING_AGENT_SESSION_DIR
+  process.env.PI_CODING_AGENT_SESSION_DIR = root
+  t.after(() => {
+    configureSessionSearchIndex(null)
+    clearSessionCache()
+    if (previousRoot === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+    else process.env.PI_CODING_AGENT_SESSION_DIR = previousRoot
+    rmSync(parent, { recursive: true, force: true })
+  })
+
+  for (let i = 0; i < 540; i += 1) {
+    const folder = folders[i % folders.length]!
+    const file = path.join(folder, `small-${String(i).padStart(4, '0')}.jsonl`)
+    writeFileSync(
+      file,
+      [
+        JSON.stringify({ type: 'session', version: 3, id: `small-${i}`, cwd: `C:/proj${i % 4}` }),
+        JSON.stringify({
+          type: 'message',
+          id: `u-${i}`,
+          parentId: null,
+          timestamp: 1,
+          message: { role: 'user', content: `Small conversation number ${i} about widgets.` }
+        })
+      ].join('\n') + '\n',
+      'utf8'
+    )
+    utimesSync(file, settledAt, settledAt)
+  }
+
+  // One conversation containing large toolResult lines with `"user"` and `"assistant"` inside their payloads,
+  // plus a real user message and an escaped-role record.
+  const toolSession = path.join(folders[0]!, 'tool-heavy.jsonl')
+  const toolBlob = '{"role":"user","role":"assistant","note":"tool-only-secret"} '.repeat(1200)
+  writeFileSync(
+    toolSession,
+    [
+      JSON.stringify({ type: 'session', version: 3, id: 'tool-heavy', cwd: 'C:/proj0' }),
+      JSON.stringify({
+        type: 'message',
+        id: 't1',
+        parentId: null,
+        timestamp: 1,
+        message: { role: 'toolResult', content: toolBlob }
+      }),
+      JSON.stringify({
+        type: 'message',
+        id: 'u-real',
+        parentId: 't1',
+        timestamp: 2,
+        message: { role: 'user', content: 'real-user-needle-42' }
+      }),
+      '{"type":"message","id":"u-esc","parentId":"u-real","timestamp":3,"message":{"role":"\\u0075ser","content":"escaped-user-needle-99"}}'
+    ].join('\n') + '\n',
+    'utf8'
+  )
+  utimesSync(toolSession, settledAt, settledAt)
+  for (const folder of folders) utimesSync(folder, settledAt, settledAt)
+  utimesSync(root, settledAt, settledAt)
+
+  clearSessionCache()
+  configureSessionSearchIndex(null)
+  const miss1 = await searchSessions('zzz-never-present-query', 20, { sessionRoots: [root] })
+  assert.deepEqual(miss1, [])
+  assert.ok(
+    getSessionSearchTextCacheStats().entries >= 541,
+    `expected >= 541 cached small conversations, got ${getSessionSearchTextCacheStats().entries}`
+  )
+
+  const readsBefore = getSessionSearchTextCacheStats().reads
+  const candHitsBefore = getSearchCandidatesCacheStats().hits
+  const miss2 = await searchSessions('yyy-still-not-present', 20, { sessionRoots: [root] })
+  assert.deepEqual(miss2, [])
+  assert.equal(getSessionSearchTextCacheStats().reads - readsBefore, 0, 'second miss read zero files from disk')
+  assert.equal(getSearchCandidatesCacheStats().hits - candHitsBefore, 1, 'second query reused validated candidates')
+
+  assert.deepEqual(await searchSessions('tool-only-secret', 20, { sessionRoots: [root] }), [])
+  const realHits = await searchSessions('real-user-needle-42', 20, { sessionRoots: [root] })
+  assert.equal(realHits.length, 1)
+  const escapedHits = await searchSessions('escaped-user-needle-99', 20, { sessionRoots: [root] })
+  assert.equal(escapedHits.length, 1)
+
+  // Exercise scanIndexRecord path too with a >300 KB session indexed into sidecars.
+  const indexedFile = path.join(folders[1]!, 'indexed-tool-heavy.jsonl')
+  writeFileSync(
+    indexedFile,
+    [
+      JSON.stringify({ type: 'session', version: 3, id: 'indexed-tool-heavy', cwd: 'C:/proj1' }),
+      JSON.stringify({
+        type: 'message',
+        id: 't-big',
+        parentId: null,
+        timestamp: 1,
+        message: { role: 'toolResult', content: '{"role":"user","marker":"indexed-tool-secret"} '.repeat(8000) }
+      }),
+      JSON.stringify({
+        type: 'message',
+        id: 'u-big',
+        parentId: 't-big',
+        timestamp: 2,
+        message: { role: 'user', content: 'indexed-user-needle-77' }
+      })
+    ].join('\n') + '\n',
+    'utf8'
+  )
+  configureSessionSearchIndex(indexDir)
+  assert.deepEqual(await searchSessions('indexed-tool-secret', 10, { sessionRoots: [root] }), [])
+  assert.equal((await searchSessions('indexed-user-needle-77', 10, { sessionRoots: [root] })).length, 1)
+})
+
+test('listSessions delta fast path skips folder re-reads when settled folders are unchanged and detects adds/deletes', async (t) => {
+  const parent = mkdtempSync(path.join(tmpdir(), 'pi-list-delta-fastpath-'))
+  const root = path.join(parent, 'sessions')
+  const folderA = path.join(root, encodeWorkspaceDir('C:/fast-a'))
+  const folderB = path.join(root, encodeWorkspaceDir('C:/fast-b'))
+  mkdirSync(folderA, { recursive: true })
+  mkdirSync(folderB, { recursive: true })
+  const previousRoot = process.env.PI_CODING_AGENT_SESSION_DIR
+  process.env.PI_CODING_AGENT_SESSION_DIR = root
+  t.after(() => {
+    clearSessionCache()
+    if (previousRoot === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+    else process.env.PI_CODING_AGENT_SESSION_DIR = previousRoot
+    rmSync(parent, { recursive: true, force: true })
+  })
+
+  const settledAt = new Date(Date.now() - 5 * 60_000)
+  const files: string[] = []
+  for (let i = 0; i < 10; i += 1) {
+    const file = path.join(i < 5 ? folderA : folderB, `chat-${i}.jsonl`)
+    writeCacheTestSession(file, i < 5 ? 'C:/fast-a' : 'C:/fast-b', [[`prompt ${i}`, `answer ${i}`]])
+    utimesSync(file, settledAt, settledAt)
+    files.push(file)
+  }
+  utimesSync(folderA, settledAt, settledAt)
+  utimesSync(folderB, settledAt, settledAt)
+  utimesSync(root, settledAt, settledAt)
+
+  clearSessionCache()
+  const initial = await listSessions(undefined, root)
+  assert.equal(initial.length, 10)
+
+  // Appending to an existing conversation keeps folder mtimes unchanged and takes the stat-validated fast path.
+  const active = files[0]!
+  appendFileSync(
+    active,
+    JSON.stringify({
+      type: 'message',
+      id: 'm-extra',
+      parentId: 'a0',
+      timestamp: Date.now(),
+      message: { role: 'user', content: 'follow-up turn' }
+    }) + '\n',
+    'utf8'
+  )
+  const beforeFast = getSessionListStats()
+  const fastDelta = await listSessions(undefined, root, { changed: [active], delta: true })
+  const afterFast = getSessionListStats()
+  assert.equal(afterFast.dirFastHits - beforeFast.dirFastHits, 1, 'took the directory-stat fast path')
+  assert.equal(afterFast.metaChecks - beforeFast.metaChecks, 1)
+  assert.equal(afterFast.reused - beforeFast.reused, 9)
+  assert.equal(fastDelta.total, 10)
+  assert.equal(fastDelta.changed.length, 1)
+  assert.equal(fastDelta.changed[0]?.file, active)
+  assert.deepEqual(fastDelta.removed, [])
+
+  // Adding a file bumps folderA mtime -> fast path falls back to readdir and reports the new conversation.
+  const added = path.join(folderA, 'brand-new.jsonl')
+  writeCacheTestSession(added, 'C:/fast-a', [['new prompt', 'new answer']])
+  const beforeAdd = getSessionListStats()
+  const addDelta = await listSessions(undefined, root, { changed: [], delta: true })
+  const afterAdd = getSessionListStats()
+  assert.equal(afterAdd.dirFastHits - beforeAdd.dirFastHits, 0, 'fell back to readdir on folder mtime change')
+  assert.equal(addDelta.total, 11)
+  assert.equal(addDelta.changed.length, 1)
+  assert.equal(addDelta.changed[0]?.file, added)
+
+  // Deleting a file bumps folderB mtime -> fast path falls back to readdir and reports the removal.
+  rmSync(files[9]!)
+  const removeDelta = await listSessions(undefined, root, { changed: [], delta: true })
+  assert.equal(removeDelta.total, 10)
+  assert.deepEqual(removeDelta.removed, [files[9]!])
+})
+
+test('conversation ownership survives cached and appended reads and excludes forked headers', async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'pi-session-ownership-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  for (const kind of ['original', 'fork', 'copy']) {
+    const file = path.join(root, '2026-01-01_' + kind + '.jsonl')
+    const header = { type: 'session', id: kind === 'copy' ? 'original' : kind, version: 3, cwd: root,
+      ...(kind === 'fork' ? { parentSession: 'parent.jsonl' } : {}) }
+    const first = { type: 'message', id: 'first', parentId: null, message: { role: 'user', content: 'one', timestamp: 1 } }
+    writeFileSync(file, JSON.stringify(header) + '\n' + JSON.stringify(first) + '\n')
+    const expected = kind === 'original' ? true : undefined
+    assert.equal((await readSessionConversation(file)).originalSession, expected)
+    assert.equal((await readSessionConversation(file)).originalSession, expected)
+    appendFileSync(file, JSON.stringify({ ...first, id: 'second', parentId: 'first' }) + '\n')
+    assert.equal((await readSessionConversation(file)).originalSession, expected)
+    clearSessionCache()
+    await parseSession(file)
+    assert.equal((await readSessionConversation(file)).originalSession, expected)
+  }
 })

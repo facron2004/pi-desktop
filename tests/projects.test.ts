@@ -1,6 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { collectProjects, sortProjects } from '../src/renderer/src/lib/projects'
+import {
+  collectProjectDescriptors,
+  collectProjects,
+  overlayProjectsWithLiveSessions,
+  sortProjects
+} from '../src/renderer/src/lib/projects'
 import { normalisePathKey, samePath } from '../src/renderer/src/lib/path'
 
 test('normalisePathKey handles Windows backslashes, trailing slashes, and casing', () => {
@@ -152,4 +157,75 @@ test('a project keeps its registered start date and falls back to its oldest con
     sessions
   )
   assert.equal(dated.createdAt, 100, 'The registered date outranks the conversations')
+})
+
+test('collectProjectDescriptors matches collectProjects order and multi-folder deduplication', () => {
+  const workspaces = [
+    {
+      id: 'alpha',
+      path: 'C:\\Work\\Alpha',
+      name: 'Alpha App',
+      lastOpenedAt: 20,
+      folders: ['C:\\Work\\Alpha', 'C:\\Work\\Alpha-Extra']
+    }
+  ]
+  const sessions = [
+    { id: 's1', file: 's1.jsonl', cwd: 'c:/work/alpha-extra/', updatedAt: 100, messageCount: 1 },
+    { id: 's2', file: 's2.jsonl', cwd: 'C:/Work/Hidden', updatedAt: 90, messageCount: 1 },
+    { id: 's3', file: 's3.jsonl', cwd: 'C:/Work/Beta', updatedAt: 80, messageCount: 1 },
+    { id: 's4', file: 's4.jsonl', cwd: '', updatedAt: 70, messageCount: 1 }
+  ]
+  const hidden = ['c:/work/hidden']
+  const order = ['C:/Work/Beta', 'C:/Work/Alpha']
+
+  const full = collectProjects(workspaces, sessions, hidden, order)
+  const descriptors = collectProjectDescriptors(workspaces, sessions, hidden, order)
+
+  assert.deepEqual(
+    descriptors,
+    full.map((project) => ({ path: project.path, name: project.name }))
+  )
+  assert.deepEqual(descriptors.map((p) => p.name), ['Beta', 'Alpha App'])
+})
+
+test('overlayProjectsWithLiveSessions matches full collectProjects across existing, secondary, and new folders', () => {
+  const workspaces = [
+    {
+      id: 'alpha',
+      path: 'C:/work/alpha',
+      name: 'Alpha',
+      lastOpenedAt: 10,
+      folders: ['C:/work/alpha', 'C:/work/alpha-sub']
+    }
+  ]
+  const disk = [
+    { id: 'd1', file: 'd1.jsonl', cwd: 'C:/work/alpha', createdAt: 100, updatedAt: 200, messageCount: 2 },
+    { id: 'd2', file: 'd2.jsonl', cwd: 'C:/work/beta', createdAt: 150, updatedAt: 180, messageCount: 1 }
+  ]
+  const live = [
+    { id: 'l1', file: 'draft:1', cwd: 'C:/work/alpha-sub', createdAt: 300, updatedAt: 300, messageCount: 1 },
+    { id: 'l2', file: 'draft:2', cwd: 'C:/work/gamma', createdAt: 250, updatedAt: 250, messageCount: 1 },
+    { id: 'l3', file: 'draft:3', cwd: 'C:/work/hidden', createdAt: 260, updatedAt: 260, messageCount: 1 }
+  ]
+  const hidden = ['C:/work/hidden']
+  const order = ['C:/work/gamma', 'C:/work/alpha', 'C:/work/beta']
+
+  const base = collectProjects(workspaces, disk, hidden, order)
+  // Empty overlay reuses base project list directly.
+  assert.equal(overlayProjectsWithLiveSessions(base, [], hidden, order), base)
+
+  const overlaid = overlayProjectsWithLiveSessions(base, live, hidden, order)
+  const expected = collectProjects(workspaces, [...live, ...disk], hidden, order)
+  assert.deepEqual(overlaid, expected)
+
+  // Multiple live sessions in the same brand-new unregistered folder must all
+  // join that newly created project instead of dropping the 2nd+ session.
+  const multiLive = [
+    { id: 'n1', file: 'draft:n1', cwd: 'C:/work/brand-new', createdAt: 100, updatedAt: 200, messageCount: 1 },
+    { id: 'n2', file: 'draft:n2', cwd: 'c:\\WORK\\brand-new\\', createdAt: 50, updatedAt: 300, messageCount: 2 }
+  ]
+  const multiOverlaid = overlayProjectsWithLiveSessions([], multiLive, [], [])
+  const multiExpected = collectProjects([], multiLive, [], [])
+  assert.deepEqual(multiOverlaid, multiExpected)
+  assert.equal(multiOverlaid[0].sessions.length, 2)
 })

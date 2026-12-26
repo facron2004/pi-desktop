@@ -9,7 +9,20 @@ import { sanitizeUrl } from '../src/main/mcp'
 import { readCommitDetail, readCommitFileDiff, stopGitHelpers } from '../src/main/git'
 import { MAX_FILE_BYTES, registerIpc } from '../src/main/ipc'
 import { encodeWorkspaceDir } from '../src/main/sessions'
-import { editorLaunchSpec, spawnEditor, windowsEditorLaunchSpec } from '../src/main/editor-launch'
+import {
+  clearEditorLaunchCacheForTests,
+  editorLaunchSpec,
+  getEditorLaunchStats,
+  spawnEditor,
+  windowsEditorLaunchSpec
+} from '../src/main/editor-launch'
+import {
+  configureNativeIconsCache,
+  flushNativeIconsCacheForTests,
+  getNativeIconsStats,
+  nativeAppIcons,
+  resetNativeIconsCacheForTests
+} from '../src/main/native-icons'
 import { MAX_IMAGE_DATA_BYTES, type TextSearchHit } from '../src/shared/types'
 import { app, dialog, ipcMain, shell } from 'electron'
 
@@ -376,6 +389,148 @@ test('editor launch passes shell metacharacters as one literal path argument', a
     assert.equal(existsSync(injected), false)
   } finally {
     rmSync(tempDir, { recursive: true, force: true })
+  }
+})
+
+test('editorLaunchSpec caches resolved Windows wrappers, invalidates on edit/PATH change, and refuses CWD entries', async () => {
+  if (process.platform !== 'win32') return
+  const tempDir = mkdtempSync(path.join(tmpdir(), 'editor-launch-cache-test-'))
+  try {
+    clearEditorLaunchCacheForTests()
+    const binA = path.join(tempDir, 'bin-a')
+    const binB = path.join(tempDir, 'bin-b')
+    const resA = path.join(tempDir, 'res-a')
+    const resB = path.join(tempDir, 'res-b')
+    mkdirSync(binA, { recursive: true })
+    mkdirSync(binB, { recursive: true })
+    mkdirSync(resA, { recursive: true })
+    mkdirSync(resB, { recursive: true })
+
+    const exeA = path.join(tempDir, 'CodeA.exe')
+    const cliA = path.join(resA, 'cli.js')
+    const wrapperA = path.join(binA, 'fakeedit.cmd')
+    const exeB = path.join(tempDir, 'CodeB.exe')
+    const cliB = path.join(resB, 'cli.js')
+    const wrapperB = path.join(binB, 'fakeedit.cmd')
+    writeFileSync(exeA, 'a')
+    writeFileSync(cliA, 'a')
+    writeFileSync(wrapperA, '"%~dp0..\\CodeA.exe" "%~dp0..\\res-a\\cli.js" %*\r\n')
+    writeFileSync(exeB, 'b')
+    writeFileSync(cliB, 'b')
+    writeFileSync(wrapperB, '"%~dp0..\\CodeB.exe" "%~dp0..\\res-b\\cli.js" %*\r\n')
+
+    // Relative '.' and drive-root-relative '\bin' PATH entries must be ignored
+    // so neither CWD nor CWD's drive can shadow a real editor binary.
+    const driveRel = binB.replace(/^[a-zA-Z]:/, '')
+    const envA: NodeJS.ProcessEnv = { ...process.env, PATH: `.;${driveRel};${binA}`, PATHEXT: '.EXE;.CMD;.BAT' }
+    const spec1 = await editorLaunchSpec('fakeedit', 'C:\\work\\one.ts', { env: envA })
+    assert.ok(spec1)
+    assert.equal(spec1.executable, exeA)
+    assert.deepEqual(spec1.args, [cliA, 'C:\\work\\one.ts'])
+    assert.equal(getEditorLaunchStats().pathScans, 1)
+    assert.equal(getEditorLaunchStats().cacheHits, 0)
+
+    // Repeat call with a different target hits the stat-validated cache (0 PATH scans).
+    const spec2 = await editorLaunchSpec('fakeedit', 'C:\\work\\two.ts', { env: envA })
+    assert.ok(spec2)
+    assert.equal(spec2.executable, exeA)
+    assert.deepEqual(spec2.args, [cliA, 'C:\\work\\two.ts'])
+    assert.equal(getEditorLaunchStats().pathScans, 1)
+    assert.equal(getEditorLaunchStats().cacheHits, 1)
+
+    // Editing the wrapper file changes size/mtime and invalidates the cache immediately.
+    writeFileSync(wrapperA, '"%~dp0..\\CodeB.exe" "%~dp0..\\res-b\\cli.js" %* rem updated\r\n')
+    const spec3 = await editorLaunchSpec('fakeedit', 'C:\\work\\three.ts', { env: envA })
+    assert.ok(spec3)
+    assert.equal(spec3.executable, exeB)
+    assert.equal(getEditorLaunchStats().pathScans, 2)
+
+    // Deleting the target executable while leaving the wrapper intact invalidates the cache.
+    rmSync(exeB)
+    const afterExeDelete = await editorLaunchSpec('fakeedit', 'C:\\work\\dead.ts', { env: envA })
+    assert.equal(afterExeDelete, null, 'stale wrapper pointing to a deleted executable must not hit cache')
+    assert.equal(getEditorLaunchStats().pathScans, 3)
+    writeFileSync(exeB, 'b')
+
+    // Mutating PATH switches the cache key cleanly.
+    const envB: NodeJS.ProcessEnv = { ...process.env, PATH: binB, PATHEXT: '.EXE;.CMD;.BAT' }
+    const spec4 = await editorLaunchSpec('fakeedit', 'C:\\work\\four.ts', { env: envB })
+    assert.ok(spec4)
+    assert.equal(spec4.executable, exeB)
+
+    // Custom runWhere test seam is still respected and bypasses direct PATH cache.
+    let mockCalls = 0
+    const mocked = await editorLaunchSpec('fakeedit', 'C:\\work\\five.ts', {
+      env: envA,
+      runWhere: async () => {
+        mockCalls += 1
+        return `${wrapperB}\r\n`
+      }
+    })
+    assert.equal(mockCalls, 1)
+    assert.equal(mocked?.executable, exeB)
+  } finally {
+    clearEditorLaunchCacheForTests()
+    rmSync(tempDir, { recursive: true, force: true })
+  }
+})
+
+test('nativeAppIcons persists resolved entries to disk and reuses them across restarts', async () => {
+  const cacheDir = mkdtempSync(path.join(tmpdir(), 'native-icons-cache-test-'))
+  const anyApp = app as unknown as {
+    getFileIcon?: (file: string, options?: { size?: string }) => Promise<{ isEmpty: () => boolean; toDataURL: () => string }>
+  }
+  const originalGetFileIcon = anyApp.getFileIcon
+  let iconExtractions = 0
+  anyApp.getFileIcon = async (file: string) => {
+    iconExtractions += 1
+    return { isEmpty: () => false, toDataURL: () => `data:image/png;base64,${Buffer.from(file).toString('base64')}` }
+  }
+  try {
+    configureNativeIconsCache(cacheDir)
+    resetNativeIconsCacheForTests()
+
+    const first = await nativeAppIcons()
+    await flushNativeIconsCacheForTests()
+    const afterFirst = getNativeIconsStats()
+    const coldExtractions = iconExtractions
+    assert.ok(afterFirst.iconLoads > 0, 'cold run should load icons')
+    assert.ok(Object.keys(first).length > 0, 'cold run should resolve at least one icon')
+
+    // Simulate a fresh launch: drop in-memory cache while preserving disk cache.
+    resetNativeIconsCacheForTests()
+    const second = await nativeAppIcons()
+    const afterSecond = getNativeIconsStats()
+    assert.deepEqual(second, first)
+    assert.ok(afterSecond.diskHits > 0, 'warm restart should reuse persisted icons')
+    assert.equal(afterSecond.pathScans, 0, 'warm restart under unchanged PATH should not rescan PATH')
+    assert.equal(iconExtractions, coldExtractions, 'warm restart should not call app.getFileIcon again')
+
+    // An expired persisted negative entry (older than 24h) must re-check instead of staying stuck forever.
+    const cacheFile = path.join(cacheDir, 'native-icons-cache.json')
+    const persisted = JSON.parse(readFileSync(cacheFile, 'utf8')) as {
+      version: number
+      entries: Record<string, Record<string, unknown>>
+    }
+    const pathKey = `${process.env.PATH ?? process.env.Path ?? ''}\0${process.env.PATHEXT ?? ''}`
+    persisted.entries.windsurf = {
+      file: null,
+      pathKey,
+      cachedAt: Date.now() - 25 * 60 * 60 * 1000
+    }
+    writeFileSync(cacheFile, JSON.stringify(persisted), 'utf8')
+    resetNativeIconsCacheForTests()
+    await nativeAppIcons()
+    assert.ok(
+      getNativeIconsStats().iconLoads >= 1,
+      'expired negative cache entry must re-probe instead of staying negatively cached indefinitely'
+    )
+  } finally {
+    if (originalGetFileIcon === undefined) delete anyApp.getFileIcon
+    else anyApp.getFileIcon = originalGetFileIcon
+    configureNativeIconsCache(undefined)
+    resetNativeIconsCacheForTests()
+    rmSync(cacheDir, { recursive: true, force: true })
   }
 })
 
@@ -966,7 +1121,11 @@ test('runtime:ensure keeps blank cwd in the app-owned chats folder', async () =>
           return { ok: true }
         }
       } as any,
-      settings: { get: () => ({ activeWorkspaceId: null, workspaces: [] }) } as any,
+      // The ensure hot path reads the cached snapshot; both doors answer.
+      settings: {
+        get: () => ({ activeWorkspaceId: null, workspaces: [] }),
+        getCached: () => ({ activeWorkspaceId: null, workspaces: [] })
+      } as any,
       memory: { promptFor: () => '' } as any,
       getWindow: () => null,
       terminals: { create: () => {} } as any
@@ -1112,6 +1271,15 @@ test('session IPC handlers reject files outside the Pi session root', async () =
       } as any,
       settings: {
         get: () => ({
+          activeWorkspaceId: 'project',
+          workspaces: [
+            { id: 'project', path: workspace },
+            { id: 'other', path: otherWorkspace }
+          ]
+        }),
+        // `runtime:ensure` claims a standby off the cached snapshot before it
+        // touches the disk, so the fake answers both doors.
+        getCached: () => ({
           activeWorkspaceId: 'project',
           workspaces: [
             { id: 'project', path: workspace },

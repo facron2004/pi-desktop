@@ -5,7 +5,7 @@ import { createRequire, syncBuiltinESMExports } from 'node:module'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { ChildProcess } from 'node:child_process'
-import { computerUseExtension } from '../src/main/pi/computer-use'
+import { computerUseExtension, precompileComputerUseHelper } from '../src/main/pi/computer-use'
 
 type Content = { type: string; text?: string; data?: string; mimeType?: string }
 type ToolResult = {
@@ -40,9 +40,13 @@ const require = createRequire(import.meta.url)
 const nodeChildProcess = require('node:child_process') as { spawn: SpawnLike }
 const realSpawn = nodeChildProcess.spawn
 let spawnCalls = 0
+const spawnedCommands: string[] = []
 const spawned: ChildProcess[] = []
 nodeChildProcess.spawn = (command, args, options) => {
-  if (/powershell/i.test(command)) spawnCalls += 1
+  if (/powershell|win-desktop/i.test(command)) {
+    spawnCalls += 1
+    spawnedCommands.push(command)
+  }
   const child = realSpawn(command, args, options)
   spawned.push(child)
   return child
@@ -50,13 +54,24 @@ nodeChildProcess.spawn = (command, args, options) => {
 syncBuiltinESMExports()
 
 const dir = mkdtempSync(path.join(process.cwd(), '.tmp-computer-use-test-'))
+const cacheDir = path.join(dir, 'cache')
+const previousCacheDir = process.env.PI_DESKTOP_COMPUTER_CACHE_DIR
+process.env.PI_DESKTOP_COMPUTER_CACHE_DIR = cacheDir
 const extensionFile = path.join(dir, 'computer-use-extension.mjs')
 writeFileSync(extensionFile, computerUseExtension(), 'utf8')
-after(() => {
-  for (const child of spawned) {
-    try { child.kill() } catch {}
-  }
-  rmSync(dir, { recursive: true, force: true })
+after(async () => {
+  if (previousCacheDir === undefined) delete process.env.PI_DESKTOP_COMPUTER_CACHE_DIR
+  else process.env.PI_DESKTOP_COMPUTER_CACHE_DIR = previousCacheDir
+  const exits = spawned.map((child) =>
+    child.exitCode !== null || child.signalCode !== null
+      ? Promise.resolve()
+      : new Promise<void>((resolve) => {
+          child.once('close', () => resolve())
+          try { child.kill() } catch { resolve() }
+        })
+  )
+  await Promise.race([Promise.all(exits), new Promise((resolve) => setTimeout(resolve, 2500))])
+  rmSync(dir, { recursive: true, force: true, maxRetries: 40, retryDelay: 50 })
 })
 
 async function loadExtension(): Promise<Extension> {
@@ -196,4 +211,22 @@ test('a key combo reaches the helper and an unknown key is refused', async () =>
   const unknown = await tool.execute('key-2', { action: 'key', key: 'not-a-key' })
   assert.equal(unknown.isError, true)
   assert.match(unknown.content[0].text ?? '', /Unknown key/i)
+})
+
+test('precompiling caches win-desktop.exe and launches it directly without PowerShell', async () => {
+  if (process.platform !== 'win32') return
+  const exePath = await precompileComputerUseHelper(cacheDir)
+  assert.ok(exePath, 'precompileComputerUseHelper did not produce win-desktop.exe')
+  assert.match(path.basename(exePath), /^win-desktop-[0-9a-f]{16}\.exe$/)
+
+  const extension = await loadExtension()
+  extension.handlers.get('session_shutdown')?.()
+  const beforeCalls = spawnCalls
+  const beforeCommands = spawnedCommands.length
+  const listed = await extension.tool.execute('exe-list-1', { action: 'list_windows' })
+  assert.notEqual(listed.isError, true)
+  assert.equal(spawnCalls - beforeCalls, 1)
+  assert.match(spawnedCommands[beforeCommands] ?? '', /win-desktop-[0-9a-f]{16}\.exe$/i)
+  // Shut down cleanly so the cached exe handle is released before temp cleanup.
+  extension.handlers.get('session_shutdown')?.()
 })

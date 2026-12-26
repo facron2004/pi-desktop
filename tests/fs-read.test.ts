@@ -26,6 +26,7 @@ import {
 } from '../src/main/ipc'
 import type { IpcContext } from '../src/main/ipc'
 import {
+  createDeniedExternalChecker,
   isBlockedWindowsExternalPath,
   normalizeAgentDirectory,
   normalizeViewerPath,
@@ -1310,5 +1311,67 @@ test('fs:openWithDefaultApp keeps the viewer gate and the system allow-list', as
     shell.openPath = originalOpenPath
     rmSync(project, { recursive: true, force: true })
     rmSync(outside, { recursive: true, force: true })
+  }
+})
+
+test('createDeniedExternalChecker snapshots secret identities once and runs zero per-file stats', async (t) => {
+  const temp = realpathSync(os.tmpdir())
+  const agent = mkdtempSync(path.join(temp, 'pi-desktop-checker-agent-'))
+  const userData = mkdtempSync(path.join(temp, 'pi-desktop-checker-userdata-'))
+  const project = mkdtempSync(path.join(temp, 'pi-desktop-checker-project-'))
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR
+  const previousUserData = process.env.PI_DESKTOP_USER_DATA
+  process.env.PI_CODING_AGENT_DIR = agent
+  process.env.PI_DESKTOP_USER_DATA = userData
+  t.after(() => {
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir
+    if (previousUserData === undefined) delete process.env.PI_DESKTOP_USER_DATA
+    else process.env.PI_DESKTOP_USER_DATA = previousUserData
+    rmSync(agent, { recursive: true, force: true })
+    rmSync(userData, { recursive: true, force: true })
+    rmSync(project, { recursive: true, force: true })
+  })
+
+  const authFile = path.join(agent, 'auth.json')
+  const tempCopy = path.join(agent, 'auth.json.deadbeef.tmp')
+  const appSecret = path.join(userData, 'im-channels.json')
+  const ordinaryFile = path.join(project, 'notes.txt')
+  const projectCopy = path.join(project, 'auth.json.backup')
+  writeFileSync(authFile, '{"secret":true}\n', 'utf8')
+  writeFileSync(tempCopy, '{"secret":true}\n', 'utf8')
+  writeFileSync(appSecret, '{"token":"x"}\n', 'utf8')
+  writeFileSync(ordinaryFile, 'hello\n', 'utf8')
+  writeFileSync(projectCopy, 'not a secret store\n', 'utf8')
+
+  const authStats = await fsPromises.stat(authFile, { bigint: true })
+  const appStats = await fsPromises.stat(appSecret, { bigint: true })
+  const ordinaryStats = await fsPromises.stat(ordinaryFile, { bigint: true })
+  const tempCopyStats = await fsPromises.stat(tempCopy, { bigint: true })
+
+  const originalStat = fsPromises.stat
+  let statCalls = 0
+  const tracked = t.mock.method(fsPromises, 'stat', (async (...args: Parameters<typeof fsPromises.stat>) => {
+    statCalls += 1
+    return originalStat(...args)
+  }) as typeof fsPromises.stat)
+  syncBuiltinESMExports()
+  try {
+    const checker = await createDeniedExternalChecker([appSecret])
+    const statsAtInit = statCalls
+    assert.ok(statsAtInit > 0, 'checker initialization stats secret candidates once')
+
+    // Per-file checks must do zero filesystem stat calls.
+    assert.equal(checker.isDenied(authFile, authStats), true)
+    assert.equal(checker.isDenied(path.join(project, 'hardlink-alias.txt'), authStats), true)
+    assert.equal(checker.isDenied(appSecret, appStats), true)
+    assert.equal(checker.isDenied(tempCopy, tempCopyStats), true)
+    assert.equal(checker.isDenied(authFile), true, 'path check works without stats')
+    assert.equal(checker.isDenied(ordinaryFile, ordinaryStats), false)
+    assert.equal(checker.isDenied(projectCopy, ordinaryStats), false)
+    assert.equal(statCalls, statsAtInit, 'isDenied must not perform per-file stat calls')
+  } finally {
+    tracked.mock.restore()
+    syncBuiltinESMExports()
   }
 })

@@ -538,6 +538,15 @@ test('runtime ensure reuses a live draft before Pi has flushed its session file'
             { id: 'workspace', path: root },
             { id: 'other', path: otherWorkspace }
           ]
+        }),
+        // The ensure hot path reads the in-process snapshot, so the fake has to
+        // answer both doors with the same settings.
+        getCached: () => ({
+          activeWorkspaceId: 'workspace',
+          workspaces: [
+            { id: 'workspace', path: root },
+            { id: 'other', path: otherWorkspace }
+          ]
         })
       },
       getWindow: () => null,
@@ -617,7 +626,10 @@ test('runtime start and ensure reject a workspace removed during path validation
         get: () => {
           settingsReads += 1
           return { workspaces }
-        }
+        },
+        // The standby fast path reads the cached copy, which is not a settings
+        // read: the ordering check below counts the `get` calls alone.
+        getCached: () => ({ workspaces })
       },
       getWindow: () => null,
       terminals: { create: () => ({}) },
@@ -984,6 +996,11 @@ test('runtime ensure fast path skips file validation and memory prompt when isRe
       },
       settings: {
         get: () => ({
+          activeWorkspaceId: 'workspace',
+          workspaces: [{ id: 'workspace', path: root }]
+        }),
+        // The fast path claims the standby in memory, off the cached snapshot.
+        getCached: () => ({
           activeWorkspaceId: 'workspace',
           workspaces: [{ id: 'workspace', path: root }]
         })

@@ -5,7 +5,7 @@ import { rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { readCommitDetail, stopGitHelpers } from '../src/main/git'
+import { readCommitDetail, readCommitPatch, stopGitHelpers } from '../src/main/git'
 import { getDiffTreeStats, stopDiffTreeHelpers } from '../src/main/git-diff-tree'
 
 /**
@@ -187,4 +187,38 @@ test('a folder that is not a repository answers null rather than throwing', asyn
   })
   const detail = await readCommitDetail(root, '0'.repeat(40))
   assert.equal(detail, null)
+})
+
+test('a large multi-chunk UTF-8 commit frames identically to git show, and metadata read warms readCommitPatch', async (t) => {
+  const { root, git, cleanup } = repository()
+  t.after(cleanup)
+
+  // Produce a >600 KB UTF-8 file so diff-tree output spans dozens of pipe chunks
+  // and exercises multi-byte characters across chunk boundaries.
+  const line = 'const msg = "héllo — 日本語 — 🚀"; // padding 0123456789abcdef0123456789abcdef\n'
+  writeFileSync(path.join(root, 'large-utf8.ts'), line.repeat(8500), 'utf8')
+  git('add', 'large-utf8.ts')
+  git('commit', '-qm', 'large utf8 commit')
+  const hash = git('rev-parse', 'HEAD').trim()
+
+  const before = getDiffTreeStats()
+  const metaOnly = await readCommitDetail(root, hash, { includePatch: false })
+  assert.ok(metaOnly)
+  assert.equal(metaOnly.patch, '')
+  assert.equal(metaOnly.files.length, 1)
+  assert.equal(metaOnly.files[0]?.path, 'large-utf8.ts')
+  assert.equal(metaOnly.files[0]?.added, 8500)
+
+  const afterMeta = getDiffTreeStats()
+  assert.equal(afterMeta.reads - before.reads, 1)
+  assert.equal(afterMeta.fallbacks, before.fallbacks)
+
+  // Opening the patch after the metadata read must reuse the warmed patch cache
+  // without issuing a second diff-tree read.
+  const patch = await readCommitPatch(root, hash)
+  const afterPatch = getDiffTreeStats()
+  assert.equal(afterPatch.reads, afterMeta.reads, 'readCommitPatch did not reuse the warmed patch cache')
+  assert.ok(patch)
+  assert.equal(patch.truncated, false)
+  assert.equal(patch.text, git('show', '--no-color', '--format=', '-M', hash))
 })

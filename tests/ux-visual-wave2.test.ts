@@ -568,7 +568,10 @@ test('the reader\'s message is Codex\'s compact neutral bubble', () => {
   assert.match(messageSource, /readMessageOpen\(threadKey, item\.id\)/)
   assert.match(messageSource, /writeMessageOpen\(threadKey, item\.id, next \? true : undefined\)/)
   assert.match(messageSource, /t\(promptOpen \? 'Show less' : 'Show more'\)/)
-  assert.match(messageSource, /const observer = new ResizeObserver\(measure\)/)
+  // One shared observer serves every prompt's fold measurement (a per-prompt
+  // ResizeObserver multiplied with the conversation's rows).
+  assert.match(messageSource, /sharedPromptResizeObserver = new ResizeObserver/)
+  assert.match(messageSource, /const stopResize = observePromptResize\(\[text, body\], measure\)/)
 
   // A picture the reader sent is drawn as the picture, in a bounded thumbnail.
   // A fixed mark standing in for it hid the one thing the bubble is for: what

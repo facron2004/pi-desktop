@@ -16,6 +16,8 @@ import { sortModelsByRecency } from '../src/renderer/src/lib/model-recency'
 import type { ModelInfo } from '../src/shared/types'
 import {
   enforceSessionLru,
+  hasToolItemChange,
+  hasToolProgressChange,
   touchSessionLru
 } from '../src/renderer/src/store/useAppStore'
 import type { SessionThread } from '../src/renderer/src/store/useAppStore'
@@ -28,10 +30,14 @@ import {
 } from '../src/renderer/src/lib/view-state'
 import { fileTone, languageOf } from '../src/renderer/src/lib/files'
 import {
+  mayOverflowPromptFold,
   promptFoldHeight,
   promptOverflows,
   USER_PROMPT_FOLD_LINES
 } from '../src/renderer/src/lib/user-prompt-fold'
+import { sameJsonBounded, sameRowContent } from '../src/renderer/src/lib/reuse-items'
+import { parseAnsi, stripAnsi } from '../src/renderer/src/lib/ansi'
+import { collectSegmentHighlightSlices } from '../src/renderer/src/lib/code-search'
 
 test('file tone and syntax lookup treat prototype property names as ordinary filenames', () => {
   assert.equal(fileTone('constructor'), 'plain')
@@ -480,4 +486,172 @@ test('a long prompt folds by line count, so a font-scale preset keeps the same l
   // one failure this control must not have.
   assert.equal(promptOverflows(400, Number.NaN), false)
   assert.equal(promptOverflows(400, 0), false)
+
+  // Conservative short-prompt pre-check skips layout measurement on short plain
+  // prompts while always allowing long, multi-line, or block-markdown prompts.
+  assert.equal(mayOverflowPromptFold(''), false)
+  assert.equal(mayOverflowPromptFold('fix the failing test'), false)
+  assert.equal(mayOverflowPromptFold('line 1\nline 2\nline 3'), false)
+  assert.equal(mayOverflowPromptFold('x'.repeat(80)), true)
+  assert.equal(mayOverflowPromptFold('中'.repeat(40)), true)
+  assert.equal(mayOverflowPromptFold('a\n'.repeat(8)), true)
+  assert.equal(mayOverflowPromptFold('para 1\n\npara 2'), true)
+  assert.equal(mayOverflowPromptFold('1. first item'), true)
+  assert.equal(mayOverflowPromptFold('+ bullet item'), true)
+  assert.equal(mayOverflowPromptFold('  - indented bullet'), true)
+  assert.equal(mayOverflowPromptFold('intro\n  indented line'), true)
+  assert.equal(mayOverflowPromptFold('![shot](a.png)'), true)
+  assert.equal(mayOverflowPromptFold('```ts\nconst a = 1\n```'), true)
+  assert.equal(mayOverflowPromptFold('# Heading'), true)
+  assert.equal(mayOverflowPromptFold('| a | b |'), true)
+})
+
+test('sameJsonBounded preserves JSON equivalence and bails out without full serialization on huge payloads', () => {
+  assert.equal(sameJsonBounded({ a: 1, b: undefined }, { a: 1 }), true)
+  assert.equal(sameJsonBounded({ a: 1, b: () => {} }, { a: 1 }), true)
+  assert.equal(sameJsonBounded({ a: -0 }, { a: 0 }), true)
+  assert.equal(sameJsonBounded({ a: Number.NaN, b: Number.POSITIVE_INFINITY }, { a: null, b: null }), true)
+  assert.equal(sameJsonBounded([1, undefined, () => {}], [1, null, null]), true)
+  assert.equal(
+    sameJsonBounded({ d: new Date(1_700_000_000_000) }, { d: new Date(1_700_000_000_000).toISOString() }),
+    true
+  )
+  assert.equal(sameJsonBounded({ x: { toJSON: () => undefined } }, {}), true)
+
+  // Non-enumerable properties must be ignored (matching `JSON.stringify`).
+  const nonEnum = Object.defineProperty({ b: 2 }, 'a', { value: 1, enumerable: false })
+  assert.equal(sameJsonBounded({ a: 1 }, nonEnum), false)
+
+  // Top-level `toJSON()` returning undefined has no JSON representation (`JSON.stringify` -> undefined).
+  assert.equal(
+    sameJsonBounded({ toJSON: () => undefined }, { toJSON: () => undefined }),
+    false
+  )
+
+  // Matched keys invoke `toJSON()` at most once per side (never twice on the right object).
+  let leftToJsonCalls = 0
+  let rightToJsonCalls = 0
+  const leftObj = {
+    a: { toJSON: () => { leftToJsonCalls += 1; return 42 } },
+    omitted: undefined
+  }
+  const rightObj = {
+    a: { toJSON: () => { rightToJsonCalls += 1; return 42 } },
+    extraOmitted: undefined
+  }
+  assert.equal(sameJsonBounded(leftObj, rightObj), true)
+  assert.equal(leftToJsonCalls, 1)
+  assert.equal(rightToJsonCalls, 1)
+
+  // Shared DAG sub-objects are not cycles; true cycles return false without throwing.
+  const shared = { k: 'v' }
+  assert.equal(sameJsonBounded({ a: shared, b: shared }, { a: { k: 'v' }, b: { k: 'v' } }), true)
+  const cyclicA: Record<string, unknown> = {}
+  cyclicA.self = cyclicA
+  const cyclicB: Record<string, unknown> = {}
+  cyclicB.self = cyclicB
+  assert.equal(sameJsonBounded(cyclicA, cyclicB), false)
+
+  // Oversized payloads (>32 KB cap) bail out false and early-mismatching fields bail out immediately.
+  const huge = 'x'.repeat(40_000)
+  assert.equal(sameJsonBounded({ text: huge }, { text: 'x'.repeat(40_000) }), false)
+  let touchedHuge = false
+  const lazyDiffA = {
+    version: 1,
+    get huge() {
+      touchedHuge = true
+      return huge
+    }
+  }
+  const lazyDiffB = { version: 2, huge }
+  assert.equal(sameJsonBounded(lazyDiffA, lazyDiffB), false)
+  assert.equal(touchedHuge, false, 'early mismatch should not touch later oversized properties')
+
+  const toolA: ToolItem = {
+    id: 't1',
+    kind: 'tool',
+    toolCallId: 'c1',
+    toolName: 'read',
+    args: { path: 'a.ts', extra: undefined },
+    status: 'ok',
+    timestamp: 1,
+    order: 1
+  }
+  const toolB: ToolItem = { ...toolA, args: { path: 'a.ts' } }
+  assert.equal(sameRowContent(toolA, toolB), true)
+})
+
+test('parseAnsi and stripAnsi handle SGR, non-SGR CSI, OSC, charsets, resets, and incomplete escapes', () => {
+  assert.deepEqual(parseAnsi('plain text'), [{ text: 'plain text' }])
+  assert.equal(stripAnsi('plain text'), 'plain text')
+
+  const styled = '\u001b[1;32mPASS\u001b[0m \u001b[2mdim\u001b[22m\u001b[38;5;196mext\u001b[39m'
+  assert.deepEqual(parseAnsi(styled), [
+    { text: 'PASS', tone: 'green', bold: true },
+    { text: ' ' },
+    { text: 'dim', tone: 'dim', dim: true },
+    { text: 'ext' }
+  ])
+  assert.equal(stripAnsi(styled), 'PASS dimext')
+
+  // Non-m CSI, OSC (BEL & ST), charset designation, full reset, and trailing incomplete escapes.
+  const mixed =
+    'a\u001b[2Kb\u001b]0;title\u0007c\u001b]8;;https://x\u001b\\d\u001b(Be\u001b[31mf\u001bcg\u001b[31'
+  assert.deepEqual(parseAnsi(mixed), [
+    { text: 'abcde' },
+    { text: 'f', tone: 'red' },
+    { text: 'g' }
+  ])
+  assert.equal(stripAnsi(mixed), 'abcdefg')
+  assert.equal(stripAnsi('hello\u001b'), 'hello')
+})
+
+test('collectSegmentHighlightSlices matches O(S*R) reference across multi-segment and multi-hit spans', () => {
+  const segments = [
+    { start: 0, end: 5 },
+    { start: 5, end: 12 },
+    { start: 12, end: 20 },
+    { start: 20, end: 25 }
+  ]
+  const ranges: [number, number][] = [
+    [1, 3], // inside seg 0
+    [4, 7], // spans seg 0 -> seg 1
+    [8, 10], // second match inside seg 1
+    [12, 22] // spans seg 2 -> seg 3
+  ]
+  const actual = collectSegmentHighlightSlices(segments, ranges)
+  assert.deepEqual(actual, [
+    { segmentIndex: 3, slices: [[0, 2]] },
+    { segmentIndex: 2, slices: [[0, 8]] },
+    { segmentIndex: 1, slices: [[3, 5], [0, 2]] },
+    { segmentIndex: 0, slices: [[4, 5], [1, 3]] }
+  ])
+  assert.deepEqual(collectSegmentHighlightSlices([], ranges), [])
+  assert.deepEqual(collectSegmentHighlightSlices(segments, []), [])
+})
+
+test('tool progress-only chunks bump progress change without bumping lifecycle tool change', () => {
+  const runningTool: ToolItem = {
+    id: 't1',
+    kind: 'tool',
+    toolCallId: 'c1',
+    toolName: 'bash',
+    args: { command: 'npm test' },
+    status: 'running',
+    progress: 'line 1',
+    timestamp: 100,
+    order: 1
+  }
+  const progressUpdate: ToolItem = { ...runningTool, progress: 'line 1\nline 2', sequence: 2 }
+  assert.equal(hasToolItemChange([runningTool], [progressUpdate]), false)
+  assert.equal(hasToolProgressChange([runningTool], [progressUpdate]), true)
+
+  // Subagent/swarm details update or lifecycle transition must still bump tool lifecycle revision.
+  const detailsUpdate: ToolItem = { ...runningTool, details: { tasks: [{ id: '1', status: 'running' }] } }
+  assert.equal(hasToolItemChange([runningTool], [detailsUpdate]), true)
+  assert.equal(hasToolProgressChange([runningTool], [detailsUpdate]), true)
+
+  const finishedTool: ToolItem = { ...progressUpdate, status: 'ok', result: 'done', durationMs: 420 }
+  assert.equal(hasToolItemChange([progressUpdate], [finishedTool]), true)
+  assert.equal(hasToolProgressChange([progressUpdate], [finishedTool]), true)
 })

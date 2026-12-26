@@ -12,7 +12,12 @@ import type {
   RuntimeStartOptions,
   RuntimeStatus
 } from '@shared/types'
-import { SessionSupervisor, type ManagedSessionRuntime } from '../src/main/pi/supervisor'
+import {
+  MAX_IDLE_RUNTIMES,
+  REPLENISH_MIN_FREE_MEM_BYTES,
+  SessionSupervisor,
+  type ManagedSessionRuntime
+} from '../src/main/pi/supervisor'
 import {
   cleanupStaticExtensionCache,
   ensureStaticExtensionFiles,
@@ -68,6 +73,13 @@ class StandbyFakeRuntime extends EventEmitter implements ManagedSessionRuntime {
   async request<T = unknown>(command: string): Promise<T> {
     if (command === 'get_state') {
       return { sessionFile: this.boundFile ?? this.status.sessionFile, sessionId: 'standby-pi' } as T
+    }
+    if (command === 'get_commands') {
+      return {
+        commands: [
+          { name: 'skill:from-standby', source: 'skill', description: 'Standby skill' }
+        ]
+      } as T
     }
     return { ok: true } as T
   }
@@ -500,5 +512,116 @@ test('prebootStartupConversation and runtime:ensure honor workspace registration
     assert.deepEqual(denied, { ok: false, error: 'Working folder is not an available workspace.' })
   } finally {
     await supervisor2.stop()
+  }
+})
+
+test('replenishable standby warms next chat after claim, respects memory & idle guards, and answers skill commands', async () => {
+  const firstStandby = new StandbyFakeRuntime()
+  const secondStandby = new StandbyFakeRuntime()
+  const thirdStandby = new StandbyFakeRuntime()
+  const supervisor = makeSupervisor([firstStandby, secondStandby, thirdStandby])
+
+  try {
+    let freeMem = REPLENISH_MIN_FREE_MEM_BYTES * 2
+    supervisor.configureStandbyReplenisher({
+      delayMs: 15,
+      ttlMs: 5000,
+      getFreeMemoryBytes: () => freeMem,
+      buildOptions: () => ({
+        cwd: 'C:/repo',
+        model: 'openai/gpt-5',
+        thinkingLevel: 'low',
+        defaultAgentMode: 'default',
+        configFingerprint: 'fp-rep'
+      })
+    })
+
+    supervisor.prebootStandby({
+      cwd: 'C:/repo',
+      model: 'openai/gpt-5',
+      thinkingLevel: 'low',
+      defaultAgentMode: 'default',
+      configFingerprint: 'fp-rep'
+    })
+    await supervisor.waitForStandby()
+
+    // Ready standby answers queryReadyRuntimeCommands with zero spawns.
+    const standbyCmds = await supervisor.queryReadyRuntimeCommands('C:/repo')
+    assert.equal(standbyCmds?.[0]?.name, 'skill:from-standby')
+
+    // First new chat claims firstStandby; replenisher warms secondStandby after debounce.
+    assert.deepEqual(
+      await supervisor.ensure(
+        { sessionKey: 'draft:chat-1', cwd: 'C:/repo', model: 'openai/gpt-5', thinkingLevel: 'low', prewarm: true },
+        undefined,
+        'fp-rep'
+      ),
+      { ok: true }
+    )
+    assert.equal(firstStandby.starts, 1)
+
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    await supervisor.waitForStandby()
+    assert.equal(supervisor.isStandbyReady(), true)
+    assert.equal(secondStandby.starts, 1)
+
+    // Second new chat claims the replenished standby immediately without spawning a 3rd process inline.
+    assert.deepEqual(
+      await supervisor.ensure(
+        { sessionKey: 'draft:chat-2', cwd: 'C:/repo', model: 'openai/gpt-5', thinkingLevel: 'low', prewarm: true },
+        undefined,
+        'fp-rep'
+      ),
+      { ok: true }
+    )
+    assert.equal(secondStandby.starts, 1)
+
+    // Low free memory prevents spawning a 3rd standby.
+    freeMem = Math.floor(REPLENISH_MIN_FREE_MEM_BYTES / 2)
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    assert.equal(supervisor.hasStandby(), false)
+    assert.equal(thirdStandby.starts, 0)
+  } finally {
+    await supervisor.stop()
+  }
+
+  // Idle runtime cap (MAX_IDLE_RUNTIMES) prevents replenishing above the cap.
+  const runtimes = Array.from({ length: MAX_IDLE_RUNTIMES + 2 }, () => new StandbyFakeRuntime())
+  const capped = makeSupervisor(runtimes)
+  try {
+    capped.configureStandbyReplenisher({
+      delayMs: 10,
+      getFreeMemoryBytes: () => REPLENISH_MIN_FREE_MEM_BYTES * 2,
+      buildOptions: () => ({ cwd: 'C:/repo', configFingerprint: 'fp-cap' })
+    })
+    for (let i = 0; i < MAX_IDLE_RUNTIMES; i += 1) {
+      assert.deepEqual(
+        await capped.ensure({ sessionKey: `draft:idle-${i}`, cwd: 'C:/repo', prewarm: true }, undefined, 'fp-cap'),
+        { ok: true }
+      )
+    }
+    capped.scheduleStandbyReplenish(10)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    assert.equal(capped.hasStandby(), false)
+  } finally {
+    await capped.stop()
+  }
+
+  // stopCwd cancels any scheduled replenish so a closed workspace is never respawned.
+  const stoppedStandby = new StandbyFakeRuntime()
+  const supervisorStop = makeSupervisor([stoppedStandby])
+  try {
+    supervisorStop.configureStandbyReplenisher({
+      delayMs: 30,
+      getFreeMemoryBytes: () => REPLENISH_MIN_FREE_MEM_BYTES * 2,
+      buildOptions: () => ({ cwd: 'C:/repo', configFingerprint: 'fp-stop' })
+    })
+    supervisorStop.scheduleStandbyReplenish(30)
+    await supervisorStop.stopCwd('C:/repo')
+    await new Promise((resolve) => setTimeout(resolve, 70))
+    assert.equal(supervisorStop.hasStandby(), false)
+    assert.equal(stoppedStandby.starts, 0)
+  } finally {
+    await supervisorStop.stop()
   }
 })

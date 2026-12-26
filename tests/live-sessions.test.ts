@@ -7,6 +7,7 @@ import {
   findSessionMeta,
   liveConversationRows,
   listPendingUiSessions,
+  selectLauncherSessions,
   sessionByFile,
   streamingProjectPaths,
   toDiskConversationRow,
@@ -492,4 +493,50 @@ test('toDiskConversationRow and conversationRows preserve row object identity fo
   assert.equal(rows2[0], rows1[0], 'untouched SessionMeta must keep exact ConversationRow object identity')
   assert.notEqual(rows2[1], rows1[1], 'replaced SessionMeta must produce a fresh ConversationRow')
   assert.equal(rows2[1].messageCount, 5)
+})
+
+test('selectLauncherSessions ranks attention rows and caps recent idle rows without scanning tail sessions', () => {
+  const sessions = Array.from({ length: 1_000 }, (_, i) => ({
+    ...onDisk(`E:/work/demo/s-${String(i).padStart(4, '0')}.jsonl`),
+    updatedAt: 10_000 - i
+  }))
+  const threads = {
+    [sessions[900].file]: thread({ isStreaming: true, uiRequest: { id: 'q1', method: 'select' } as never }),
+    [sessions[800].file]: thread({ isStreaming: true }),
+    [sessions[700].file]: thread({ notice: 'unread' })
+  }
+  const notices = {
+    [sessions[600].file]: 'error' as const
+  }
+  const liveDraft = {
+    ...onDisk('draft:fresh'),
+    updatedAt: 99_999,
+    onDisk: false
+  }
+
+  const { attention, recent } = selectLauncherSessions({
+    sessions,
+    liveRows: [liveDraft],
+    threads,
+    sessionNotices: notices,
+    activeKey: sessions[0].file,
+    archivedSessions: [sessions[1].file, sessions[800].file], // idle archived skipped; running archived kept
+    sideParentByKey: { [sessions[2].file]: 'parent-session' },
+    recentLimit: 5
+  })
+
+  assert.deepEqual(
+    attention.map((entry) => `${entry.session.file}:${entry.indicator}`),
+    [
+      `${sessions[900].file}:needs-input`,
+      `${sessions[800].file}:running`,
+      `${sessions[600].file}:error`,
+      `${sessions[700].file}:unread`
+    ]
+  )
+  // Live idle draft leads recent idle rows; active (0), archived idle (1), and side parent (2) are excluded.
+  assert.deepEqual(
+    recent.map((entry) => entry.session.file),
+    ['draft:fresh', sessions[3].file, sessions[4].file, sessions[5].file, sessions[6].file]
+  )
 })

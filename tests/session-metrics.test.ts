@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { sessionMetrics } from '../src/renderer/src/lib/session-metrics'
-import type { AssistantItem, ThreadItem, UserItem } from '../src/renderer/src/lib/thread'
+import { applyEventBatch, type AssistantItem, type ThreadItem, type UserItem } from '../src/renderer/src/lib/thread'
 import type { SessionStats } from '../src/shared/types'
 
 function user(id: string): UserItem {
@@ -869,5 +869,132 @@ test('TPS is the answer\'s own window, not the wait in front of it', () => {
     sessionMetrics(items, undefined, {}).tps,
     40,
     'a transcript with no window on record still falls back to Pi\'s duration'
+  )
+})
+
+test('incremental summarizeItems and cached timing aggregates match cold calculation across live updates and new turns', () => {
+  const base: ThreadItem[] = [
+    { ...user('u1'), timestamp: 1_000, order: 1 },
+    {
+      id: 't1',
+      kind: 'tool',
+      toolCallId: 'c1',
+      toolName: 'bash',
+      args: { command: 'echo 1' },
+      status: 'ok',
+      durationMs: 250,
+      timestamp: 1_100,
+      order: 2
+    },
+    { ...assistant('a1', 300), timestamp: 1_500, order: 3, durationMs: 1_000, runId: 'r1' },
+    { ...user('u2'), timestamp: 5_000, order: 4 },
+    { ...assistant('a2', 400), timestamp: 5_500, order: 5, durationMs: 2_000, runId: 'r2' }
+  ]
+  const timing = {
+    modelDurationsMs: { 'assistant:1500:0': 1_000, 'assistant:5500:0': 2_000 },
+    ttftDurationsMs: { r1: 120, r2: 180 },
+    toolDurationsMs: {},
+    runDurationsMs: {},
+    generationWindowMs: { 'user:0:1000:r1': 500, 'user:1:5000:r2': 1_000 },
+    generationOutputTokens: { 'user:0:1000:r1': 300, 'user:1:5000:r2': 400 }
+  }
+  const ctx = { sessionKey: 'inc-metrics', runId: 'r3', turnId: 'turn-3' }
+  const run3 = { runId: 'r3', settled: false, generationMs: 500, ttftMs: 210 }
+
+  // Warm cache on base
+  assert.deepEqual(
+    sessionMetrics(base, undefined, { settled: true }, timing),
+    sessionMetrics(base.slice(), undefined, { settled: true }, structuredClone(timing))
+  )
+
+  // Append a new live turn via reducer snapshot links
+  const step1 = applyEventBatch(base, [
+    { event: { type: 'message_start', message: { role: 'user', content: 'turn 3', timestamp: 9_000 } }, context: ctx },
+    { event: { type: 'tool_execution_start', toolCallId: 'c3', toolName: 'bash', args: { command: 'npm test' } }, context: ctx }
+  ])
+  assert.deepEqual(
+    sessionMetrics(step1, undefined, run3, timing),
+    sessionMetrics(step1.slice(), undefined, run3, structuredClone(timing))
+  )
+
+  // Stream partial progress + complete tool + complete assistant in turn 3
+  const step2 = applyEventBatch(step1, [
+    {
+      event: {
+        type: 'tool_execution_update',
+        toolCallId: 'c3',
+        toolName: 'bash',
+        partialResult: { content: [{ type: 'text', text: 'running...' }] }
+      },
+      context: ctx
+    }
+  ])
+  const step3 = applyEventBatch(step2, [
+    {
+      event: {
+        type: 'tool_execution_end',
+        toolCallId: 'c3',
+        toolName: 'bash',
+        result: { content: [{ type: 'text', text: 'ok' }] },
+        isError: false
+      },
+      context: ctx
+    },
+    {
+      event: {
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'All good.' }],
+          usage: { input: 500, output: 200, cacheRead: 100, cacheWrite: 0, totalTokens: 800 },
+          timestamp: 9_500
+        }
+      },
+      context: ctx
+    }
+  ])
+  assert.deepEqual(
+    sessionMetrics(step3, undefined, run3, timing),
+    sessionMetrics(step3.slice(), undefined, run3, structuredClone(timing))
+  )
+
+  // Collision check: a prompt in the tail reusing an earlier turn timestamp
+  // must invalidate the completed-turn speed cache and match cold output.
+  const collided = applyEventBatch(step3, [
+    {
+      event: { type: 'message_start', message: { role: 'user', content: 'steer', timestamp: 1_000 } },
+      context: ctx
+    }
+  ])
+  assert.deepEqual(
+    sessionMetrics(collided, undefined, run3, timing),
+    sessionMetrics(collided.slice(), undefined, run3, structuredClone(timing))
+  )
+
+  // Regression: when an optimistic pending prompt at `prefix.endIndex` is
+  // promoted to `steering: true`, the prefix before it must NOT be reused
+  // (its previous turn was not closed by a steering interjection).
+  const withPending: ThreadItem[] = [
+    { ...user('u0'), timestamp: 1_000, order: 1 },
+    { ...assistant('a0', 200), timestamp: 1_500, order: 2, durationMs: 500, runId: 'r0' },
+    { ...user('pending-steer'), text: 'wait, check X too', timestamp: 2_000, order: 3, pending: true }
+  ]
+  // Warm digest with `prefixBeforeLastUser` anchored at index 2 (`pending-steer`).
+  assert.deepEqual(
+    sessionMetrics(withPending, undefined, { runId: 'r0', settled: false }),
+    sessionMetrics(withPending.slice(), undefined, { runId: 'r0', settled: false })
+  )
+  const promotedToSteering = applyEventBatch(withPending, [
+    {
+      event: {
+        type: 'message_start',
+        message: { role: 'user', content: 'wait, check X too', timestamp: 2_000, steering: true }
+      },
+      context: { sessionKey: 'inc-metrics', runId: 'r0', turnId: 'turn-0' }
+    }
+  ])
+  assert.deepEqual(
+    sessionMetrics(promotedToSteering, undefined, { runId: 'r0', settled: false }),
+    sessionMetrics(promotedToSteering.slice(), undefined, { runId: 'r0', settled: false })
   )
 })

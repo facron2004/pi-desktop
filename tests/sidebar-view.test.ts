@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { SessionMeta } from '@shared/types'
 import {
+  buildAttentionSignature,
   filterByArchive,
   flatSessions,
   groupArchivedByProject,
@@ -9,6 +10,7 @@ import {
   sortByMode,
   windowSessions
 } from '../src/renderer/src/lib/sidebar-view'
+import { sessionIndex } from '../src/renderer/src/lib/live-sessions'
 
 const session = (file: string, updatedAt: number): SessionMeta => ({
   file,
@@ -153,4 +155,66 @@ test('a long column mounts its first page, and keeps the conversation that needs
   const short = windowSessions(page, 40)
   assert.equal(short.rows, page)
   assert.equal(short.hidden, 0)
+})
+
+test('filterByArchive fast-paths an empty archive set without mutating input', () => {
+  const rows = [session('C:/work/a.jsonl', 3), session('C:/work/b.jsonl', 2)]
+  const empty = new Set<string>()
+  const hidden = filterByArchive(rows, empty, 'hidden')
+  assert.deepEqual(hidden, rows)
+  assert.notEqual(hidden, rows)
+  assert.deepEqual(filterByArchive(rows, empty, 'archived'), [])
+  assert.deepEqual(filterByArchive(rows, empty, 'all'), rows)
+})
+
+test('buildAttentionSignature resolves attention cwds via sessionIndex without scanning all sessions', () => {
+  const rows = Array.from({ length: 200 }, (_, i) =>
+    inProject(`C:\\work\\p${i % 4}\\s-${i}.jsonl`, `C:\\work\\p${i % 4}`, 1_000 - i)
+  )
+  let fileReads = 0
+  const tracked = rows.map((row) => ({
+    ...row,
+    get file() {
+      fileReads += 1
+      return row.file
+    }
+  }))
+  sessionIndex(tracked)
+  fileReads = 0
+
+  const archived = new Set(['c:/work/p2/s-10.jsonl'])
+  const sig = buildAttentionSignature(
+    tracked,
+    {
+      [rows[5].file]: { isStreaming: true, status: {} },
+      [rows[10].file]: { isStreaming: true, status: {} }, // archived -> skipped
+      'draft:live': { isStreaming: true, status: {} },
+      'draft:side:abc': { isStreaming: true, status: { cwd: 'C:\\work\\p0' } } // side -> skipped
+    },
+    'C:\\work\\active',
+    {
+      [rows[12].file]: 'error',
+      [rows[5].file]: 'unread' // shadowed by live thread
+    },
+    archived,
+    'C:\\work\\projectless'
+  )
+
+  assert.equal(fileReads, 0, 'warm buildAttentionSignature should not re-scan session files')
+  assert.ok(sig.includes(`${rows[5].file}\u0000running\u0000c:/work/p1`))
+  assert.ok(sig.includes(`${rows[12].file}\u0000error\u0000c:/work/p0`))
+  assert.ok(sig.includes('draft:live\u0000running\u0000c:/work/active'))
+  assert.equal(sig.includes(rows[10].file), false)
+  assert.equal(sig.includes('draft:side:abc'), false)
+
+  // Projectless root is stripped from project indicators.
+  const projectlessSig = buildAttentionSignature(
+    tracked,
+    { 'draft:free': { isStreaming: true, status: { cwd: 'c:/work/projectless/' } } },
+    undefined,
+    {},
+    new Set(),
+    'C:\\work\\projectless'
+  )
+  assert.equal(projectlessSig, 'draft:free\u0000running\u0000')
 })

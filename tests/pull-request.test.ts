@@ -12,11 +12,14 @@ import {
   ghEnvironment,
   isNoPullRequestError,
   parsePullRequestJson,
+  precheckCheckoutForPr,
   readPullRequest,
   readPullRequestsByUrl,
-  readSessionPullRequests
+  readSessionPullRequests,
+  resetPullRequestProbeHolds
 } from '../src/main/pull-request'
 import {
+  createdPullRequestViews,
   pullRequestKeyOf,
   pullRequestRepoOf,
   pullRequestStateOf,
@@ -29,6 +32,7 @@ import {
   createdPullRequestNumberOf,
   createdPullRequestOf,
   createdPullRequestsInItems,
+  mergeCreatedPullRequests,
   loadCreatedPullRequests,
   saveCreatedPullRequests
 } from '../src/renderer/src/lib/created-pull-requests'
@@ -271,7 +275,7 @@ test('the chip sits beside the branch and opens the pull request it names', () =
   assert.match(panel, /useVisiblePullRequest\(\)/)
   assert.match(panel, /pullRequestStateLabel\(pullRequestState, t\)/)
   assert.match(panel, /window\.pi\.shell\.openExternal\(pullRequest\.url\)/)
-  assert.match(panel, /<GitPullRequest/)
+  assert.match(panel, /<PullRequestStateGlyph/)
 })
 
 test('the store probes on a settled run and when the branch changes, and drops a stale reading', () => {
@@ -452,27 +456,29 @@ test('the state words are translated, and the chip has its own stylesheet hooks'
   }
   const css = read('src', 'renderer', 'src', 'styles', 'global.css')
   assert.match(css, /\.composer__top-selectors \.pr-chip \{/)
-  assert.match(css, /\.pr-chip\[data-state='open'\] \.pr-chip__icon \{\s*color: var\(--status-success\);/)
-  assert.match(css, /\.pr-chip\[data-state='merged'\] \.pr-chip__icon \{\s*color: var\(--violet\);/)
-  assert.match(css, /\.pr-chip\[data-state='closed'\] \.pr-chip__icon \{\s*color: var\(--status-danger\);/)
-  assert.match(css, /\.pr-chip\[data-state='draft'\] \.pr-chip__icon \{\s*color: var\(--text-tertiary\);/)
-  // A long project/branch name wraps the row instead of squeezing the state
-  // word out of the chip (measured at 880×572 and at 125% text). The chip's
-  // own cap lives on the row's rule, where the later `.session-bar__item`
-  // max-width cannot override it, and the state ellipsizes inside it.
+  assert.match(css, /\.pr-chip\[data-state='open'\] \.pr-chip__icon \{\s*color: var\(--pr-open\);/)
+  assert.match(css, /\.pr-chip\[data-state='merged'\] \.pr-chip__icon \{\s*color: var\(--pr-merged\);/)
+  assert.match(css, /\.pr-chip\[data-state='closed'\] \.pr-chip__icon \{\s*color: var\(--pr-closed\);/)
+  assert.match(css, /\.pr-chip\[data-state='draft'\] \.pr-chip__icon \{\s*color: var\(--pr-draft\);/)
+  // The chip is one fixed 24px glyph, so a long project/branch name has
+  // nothing left to squeeze: the row wraps instead of crushing it.
   assert.match(css, /\.composer__top-selectors \{[^}]*flex-wrap: wrap;/)
-  assert.match(css, /\.composer__top-selectors \.pr-chip \{[^}]*max-width: min\(240px, 40vw\);/)
-  assert.match(css, /\.pr-chip__state \{[^}]*flex: 0 1 auto;[^}]*text-overflow: ellipsis;/)
+  assert.match(css, /\.composer__top-selectors \.pr-chip \{[^}]*flex: 0 0 24px;/)
+  // The state is the glyph's alone. The number and the state word are gone
+  // from the chip, so neither keeps a rule that would style nothing.
+  assert.doesNotMatch(css, /\.pr-chip__state\b/)
+  assert.doesNotMatch(css, /\.pr-chip__number\b/)
   // The welcome row never renders the chip; its selectors would be dead.
   assert.doesNotMatch(css, /\.welcome__top-selectors \.pr-chip/)
-  // The rail row wears the same state ink and words; the word is secondary ink
-  // so it keeps 4.5:1 on the row's hover surface too.
+  // The rail row wears the same state ink on its glyph, with the number on the
+  // right; its state word is gone, so its rule is gone too.
   const panelCss = read('src', 'renderer', 'src', 'styles', 'task-panel.css')
-  assert.match(panelCss, /\.task-panel__pr\[data-state='open'\] \.task-panel__row-icon \{\s*color: var\(--status-success\);/)
-  assert.match(panelCss, /\.task-panel__pr\[data-state='merged'\] \.task-panel__row-icon \{\s*color: var\(--violet\);/)
-  assert.match(panelCss, /\.task-panel__pr\[data-state='closed'\] \.task-panel__row-icon \{\s*color: var\(--status-danger\);/)
-  assert.match(panelCss, /\.task-panel__pr\[data-state='draft'\] \.task-panel__row-icon \{\s*color: var\(--text-tertiary\);/)
-  assert.match(panelCss, /\.task-panel__pr-state \{[^}]*color: var\(--text-secondary\);/)
+  assert.match(panelCss, /\.task-panel__pr\[data-state='open'\] \.task-panel__row-icon \{\s*color: var\(--pr-open\);/)
+  assert.match(panelCss, /\.task-panel__pr\[data-state='merged'\] \.task-panel__row-icon \{\s*color: var\(--pr-merged\);/)
+  assert.match(panelCss, /\.task-panel__pr\[data-state='closed'\] \.task-panel__row-icon \{\s*color: var\(--pr-closed\);/)
+  assert.match(panelCss, /\.task-panel__pr\[data-state='draft'\] \.task-panel__row-icon \{\s*color: var\(--pr-draft\);/)
+  assert.match(panelCss, /\.task-panel__pr-number \{[^}]*color: var\(--text-secondary\);/)
+  assert.doesNotMatch(panelCss, /\.task-panel__pr-state\b/)
 })
 
 /* ------------------------------------------------------------------ *
@@ -611,7 +617,8 @@ test('the sidebar mark and the card are wired, and the store reads per folder', 
   assert.match(sidebar, /<PullRequestStateGlyph state=\{pullRequestState\} \/>/)
   const chip = read('src', 'renderer', 'src', 'components', 'PullRequestChip.tsx')
   assert.match(chip, /export function PullRequestStateGlyph/)
-  for (const glyph of ['GitMerge', 'GitPullRequestClosed', 'GitPullRequestDraft']) {
+  assert.ok(chip.includes("from '@primer/octicons-react'"))
+  for (const glyph of ['GitPullRequestIcon', 'GitMergeIcon', 'GitPullRequestClosedIcon', 'GitPullRequestDraftIcon']) {
     assert.match(chip, new RegExp(`return <${glyph} `), `${glyph} is not the state's drawing`)
   }
   // The rich card is the tip when the row's folder has a pull request.
@@ -630,12 +637,15 @@ test('the sidebar mark and the card are wired, and the store reads per folder', 
   // in it, and it reads nothing beyond the reading the sidebar already holds.
   assert.doesNotMatch(card, /<Markdown|<DiffView|patchToDiffBlocks|readPullRequestDetail|pullRequestDetails/)
   // The card names the pull request the way its own page does: the title, then
-  // `state · owner/repo #N` with the lines changed at the right — the same
-  // state glyph the row wears, beside its word — and nothing else.
+  // the state glyph, `owner/repo`, `#N` and the lines changed at the right.
+  // The state is the glyph's alone, so the word and its dot are gone; the
+  // glyph carries the word as its accessible name.
   assert.match(card, /className="sidebar-pr__title">\{pullRequest\.title/)
-  assert.match(card, /className="sidebar-pr__meta" data-state=\{state\}/)
+  assert.match(card, /className="sidebar-pr__meta">/)
   assert.match(card, /<PullRequestStateGlyph state=\{state\} \/>/)
-  assert.match(card, /className="sidebar-pr__state-word">\{stateLabel\}/)
+  assert.match(card, /className="sidebar-pr__state" data-state=\{state\} role="img" aria-label=\{stateLabel\}/)
+  assert.doesNotMatch(card, /sidebar-pr__state-word/)
+  assert.doesNotMatch(card, /sidebar-pr__dot/)
   assert.match(card, /pullRequestRepoOf\(pullRequest\.url\)/)
   assert.match(card, /className="sidebar-pr__lines"/)
   assert.match(card, /sidebar-pr__add">\+[\s\S]*sidebar-pr__del">−/)
@@ -695,9 +705,9 @@ test('the sidebar mark and the card are wired, and the store reads per folder', 
   // The card keeps the conversation card's compact shape: a narrow raised sheet.
   assert.match(css, /\.sidebar-tip--pull-request \{[^}]*width: calc\(300px \* var\(--font-scale, 1\)\);/)
   assert.match(css, /\.sidebar-tip--pull-request \{[^}]*background: var\(--surface-raised\);/)
-  assert.match(css, /\.session-item__pr\[data-state='open'\] \{\s*color: var\(--status-success\);/)
-  assert.match(css, /\.session-item__pr\[data-state='merged'\] \{\s*color: var\(--violet\);/)
-  assert.match(css, /\.session-item__pr\[data-state='closed'\] \{\s*color: var\(--status-danger\);/)
+  assert.match(css, /\.session-item__pr\[data-state='open'\] \{\s*color: var\(--pr-open\);/)
+  assert.match(css, /\.session-item__pr\[data-state='merged'\] \{\s*color: var\(--pr-merged\);/)
+  assert.match(css, /\.session-item__pr\[data-state='closed'\] \{\s*color: var\(--pr-closed\);/)
 
   // The card's words are translated.
   const i18n = read('src', 'renderer', 'src', 'lib', 'i18n.ts')
@@ -745,6 +755,9 @@ test('only the conversation that opened a pull request carries its mark', () => 
   // because `gh` runs inside the same shell command.
   assert.equal(commandCreatesPullRequest('bash', { command: 'cd repo && gh pr create -f' }), true)
   assert.equal(commandCreatesPullRequest('read', { command: 'gh pr create' }), false)
+  assert.equal(commandCreatesPullRequest('bash', { command: 'echo "gh pr create"' }), false)
+  assert.equal(commandCreatesPullRequest('bash', { command: '# gh pr create' }), false)
+  assert.equal(commandCreatesPullRequest('bash', { command: 'GH_REPO=me/r gh pr create --fill' }), true)
 
   // A transcript written before the index kept pages still answers: the
   // create's own output names the page, and the real projection carries both
@@ -827,23 +840,20 @@ test('only the conversation that opened a pull request carries its mark', () => 
 
   const sidebar = read('src', 'renderer', 'src', 'components', 'Sidebar.tsx')
   // The row reads its own conversation's attribution, not the folder's reading.
-  assert.match(sidebar, /function useCreatedPullRequest\(/)
-  assert.match(sidebar, /state\.createdPullRequests\[file\]/)
-  // The page the create printed is the exact pull request; the folder's
-  // reading is only the fallback for a record that carries no page.
-  assert.match(sidebar, /state\.createdPullRequestReadings\[entry\.url\]/)
-  assert.match(sidebar, /pullRequest\?\.number === entry\.number/)
-  assert.match(sidebar, /entries\.some\(\(entry\) => !entry\.url && entry\.number === pullRequest\.number\)/)
-  assert.match(sidebar, /refreshCreatedPullRequests\(urls\)/)
-  assert.match(sidebar, /useCreatedPullRequest\(session\.file, session\.cwd\)/)
+  assert.match(sidebar, /useCreatedPullRequests\(session\.file, session\.cwd, !!tip\.tip\)/)
+  assert.match(sidebar, /pullRequests\.map\(\(pr\) => <SidebarPullRequestCard/)
+  const watcher = read('src', 'renderer', 'src', 'components', 'PullRequestChip.tsx')
+  assert.match(watcher, /state\.createdPullRequests\[file\]/)
+  assert.match(watcher, /createdPullRequestViews\(created, readings, branch\)/)
+  assert.match(watcher, /window\.setInterval\(refresh, SESSION_PULL_REQUESTS_FRESH_MS\)/)
 
   const appStore = read('src', 'renderer', 'src', 'store', 'useAppStore.ts')
   assert.match(appStore, /createdPullRequests: loadCreatedPullRequests\(\)/)
-  assert.match(appStore, /commandCreatesPullRequest\(existing\.toolName, existing\.args\)/)
+  assert.match(appStore, /createdPullRequestFromTool\(item\)/)
   assert.match(appStore, /rememberCreatedPullRequest\(ownerKey, created, realSet \?\? set, realGet \?\? get\)/)
   assert.match(appStore, /refreshCreatedPullRequests\(\[created\.url\], \{ maxAgeMs: 0 \}\)/)
   // A session written before pages were kept fills them in when it is opened.
-  assert.match(appStore, /backfillCreatedPullRequests\(file, next\.items, set, get\)/)
+  assert.match(appStore, /backfillCreatedPullRequests\(file, next\.items, set, get, result\.originalSession === true\)/)
   // A draft gaining its file keeps what it opened, and a deleted conversation
   // takes its attribution with it.
   assert.match(appStore, /createdPullRequests\[to\] = mergeCreatedPullRequests\(/)
@@ -929,4 +939,109 @@ test('a probe that cannot answer is asked once, and a checkout reads its branch 
   assert.equal(notGithub.reason, 'not-github')
   const stillWorks = await readPullRequest(repo, 'main', failingFor)
   assert.equal(stillWorks.status, 'found', 'a held folder silenced another one')
+})
+
+test('disk precheck skips gh for non-git, zero-remote and detached checkouts, and stays fresh on change', async (t) => {
+  const base = realpathSync(os.tmpdir())
+  const plain = mkdtempSync(path.join(base, 'pi-pr-precheck-plain-'))
+  const repo = mkdtempSync(path.join(base, 'pi-pr-precheck-repo-'))
+  t.after(() => {
+    resetPullRequestProbeHolds()
+    rmSync(plain, { recursive: true, force: true })
+    rmSync(repo, { recursive: true, force: true })
+  })
+  resetPullRequestProbeHolds()
+
+  // Non-git folder: precheck refuses immediately without invoking gh.
+  const plainPre = await precheckCheckoutForPr(plain)
+  assert.deepEqual(plainPre, { eligible: false, status: 'unavailable', reason: 'not-github' })
+  const plainRead = await readPullRequest(plain, '')
+  assert.equal(plainRead.status, 'unavailable')
+  assert.equal(plainRead.reason, 'not-github')
+
+  // Git repo with zero remotes: precheck refuses without invoking gh.
+  const run = (...args: string[]): void => {
+    execFileSync('git', ['-C', repo, ...args], { stdio: 'ignore' })
+  }
+  run('init', '-q', '-b', 'main')
+  run('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'init')
+  const noRemotePre = await precheckCheckoutForPr(repo)
+  assert.deepEqual(noRemotePre, { eligible: false, status: 'unavailable', reason: 'not-github' })
+  const noRemoteRead = await readPullRequest(repo, 'main')
+  assert.equal(noRemoteRead.status, 'unavailable')
+  assert.equal(noRemoteRead.reason, 'not-github')
+
+  // Adding a remote immediately makes the checkout eligible (zero stale negative hold).
+  run('remote', 'add', 'origin', 'https://github.com/example/repo.git')
+  const withRemotePre = await precheckCheckoutForPr(repo)
+  assert.equal(withRemotePre.eligible, true)
+  if (withRemotePre.eligible) assert.equal(withRemotePre.branch, 'main')
+
+  // Detached HEAD short-circuits to status: 'none' on both single and session reads.
+  const sha = execFileSync('git', ['-C', repo, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
+  run('checkout', '-q', '--detach', sha)
+  const detachedPre = await precheckCheckoutForPr(repo)
+  assert.deepEqual(detachedPre, { eligible: false, status: 'none' })
+  const detachedRead = await readPullRequest(repo, '')
+  assert.equal(detachedRead.status, 'none')
+  const detachedSession = await readSessionPullRequests([repo])
+  assert.equal(detachedSession.length, 1)
+  assert.equal(detachedSession[0]?.status, 'none')
+  assert.equal(detachedSession[0]?.branch, undefined)
+})
+
+test('a lean pull-request read joins an in-flight counts read for the same branch', async (t) => {
+  const base = realpathSync(os.tmpdir())
+  const repo = mkdtempSync(path.join(base, 'pi-pr-coalesce-'))
+  t.after(() => {
+    rmSync(repo, { recursive: true, force: true })
+  })
+
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  const calls: string[][] = []
+  const fakeGh = async (args: string[]) => {
+    calls.push(args)
+    await gate
+    return {
+      stdout: JSON.stringify({
+        number: 11,
+        title: 'Coalesced PR',
+        state: 'OPEN',
+        isDraft: false,
+        url: 'https://github.com/example/repo/pull/11',
+        headRefName: 'feature/coalesce',
+        additions: 14,
+        deletions: 3
+      })
+    }
+  }
+
+  const withCounts = readPullRequest(repo, 'feature/coalesce', fakeGh, { counts: true })
+  const lean = readPullRequest(repo, 'feature/coalesce', fakeGh, { counts: false })
+  release()
+  const [countsResult, leanResult] = await Promise.all([withCounts, lean])
+  assert.equal(calls.length, 1, 'lean read started a second gh call while counts read was in flight')
+  assert.equal(countsResult.status, 'found')
+  assert.equal(leanResult.status, 'found')
+  assert.equal(countsResult.pullRequest?.additions, 14)
+  assert.equal(leanResult.pullRequest?.number, 11)
+})
+
+test('a page stays linked without inventing a GitHub state and same-number PRs stay distinct across repositories', () => {
+  const a = { number: 7, url: 'https://github.com/me/a/pull/7' }
+  const b = { number: 7, url: 'https://github.com/me/b/pull/7' }
+  const entries = mergeCreatedPullRequests([{ number: 7 }], [a, b, a])
+  assert.deepEqual(entries, [a, b])
+  const branch: GitPullRequestReading = {
+    status: 'found', readAt: 1, pullRequest: { ...a, title: 'First', isDraft: false, state: 'merged' }
+  }
+  assert.deepEqual(createdPullRequestViews(entries, { [a.url]: branch }, branch).map(pr => [pr.url, pr.state]),
+    [[b.url, undefined], [a.url, 'merged']])
+  assert.equal(createdPullRequestViews([b], { [b.url]: branch })[0].state, undefined)
+  assert.equal(createdPullRequestViews([{ number: 7 }], {}, branch)[0].state, 'merged')
+  assert.deepEqual(createdPullRequestViews([{ number: 9 }], {}, branch), [])
+  assert.deepEqual(createdPullRequestsInItems([
+    { kind: 'tool', toolName: 'bash', args: { command: 'gh pr create' }, result: a.url, status: 'ok', exitCode: 1 }
+  ]), [])
 })

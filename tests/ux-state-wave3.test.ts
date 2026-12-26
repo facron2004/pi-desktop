@@ -452,12 +452,14 @@ test('#78-3: archiveSession clears in-memory thread and side notices, and Sideba
     assert.equal(after.sideNotices[sideFile], undefined, 'bound sideNotices entry must be deleted')
     assert.equal(after.sessionNotices[mainFile], undefined, 'persisted sessionNotice must be cleared')
 
-    // Sidebar attention signature skips side-chat keys and archived files.
-    const sidebar = readSource('src/renderer/src/components/Sidebar.tsx')
-    assert.match(sidebar, /if \(isSideSessionKey\(key\)\) continue/)
-    assert.match(sidebar, /if \(archivedFiles\.has\(archiveSessionKey\(key\)\)\) continue/)
-    assert.match(sidebar, /if \(isSideSessionKey\(file\)\) continue/)
-    assert.match(sidebar, /if \(archivedFiles\.has\(archiveSessionKey\(file\)\)\) continue/)
+    // The attention signature skips side-chat keys and archived files. It is
+    // `lib/sidebar-view.ts` that builds it now, not the component, so the guard
+    // is read where it lives.
+    const sidebarView = readSource('src/renderer/src/lib/sidebar-view.ts')
+    assert.match(sidebarView, /if \(isSideSessionKey\(key\)\) continue/)
+    assert.match(sidebarView, /if \(hasArchived && archivedFiles\.has\(archiveSessionKey\(key\)\)\) continue/)
+    assert.match(sidebarView, /if \(isSideSessionKey\(file\)\) continue/)
+    assert.match(sidebarView, /if \(hasArchived && archivedFiles\.has\(archiveSessionKey\(file\)\)\) continue/)
   } finally {
     useAppStore.setState(prev)
   }

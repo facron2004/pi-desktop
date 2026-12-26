@@ -3243,3 +3243,38 @@ test('session renames use incremental list deltas and concurrent incremental ref
     bridge.sessions.list = originalList
   }
 })
+
+test('structured PR creation marks its conversation before settle, even in the background', async () => {
+  useAppStore.setState({ scheduleGitRefresh: () => {} })
+  const ownerId = 'create-pr.jsonl'
+  await useAppStore.getState().selectSession(session(ownerId))
+  emit({ ownerId, event: { type: 'agent_start' } })
+  const create = (toolCallId: string, number: number, isError = false) => {
+    const toolName = 'bash'
+    emit({ ownerId, event: { type: 'tool_execution_start', toolCallId, toolName, args: { command: 'cd repo && gh pr create --fill' } } })
+    emit({ ownerId, event: { type: 'tool_execution_end', toolCallId, toolName, isError,
+      result: { content: [{ type: 'text', text: 'https://github.com/o/r/pull/' + number + '\n' }] } } })
+  }
+  create('first', 3015)
+  assert.deepEqual(useAppStore.getState().createdPullRequests[ownerId], [{ number: 3015, url: 'https://github.com/o/r/pull/3015' }])
+  await useAppStore.getState().selectSession(session('other.jsonl'))
+  create('second', 3016)
+  create('failed', 3017, true)
+  assert.deepEqual(useAppStore.getState().createdPullRequests[ownerId].map(pr => pr.number), [3015, 3016])
+  assert.equal(useAppStore.getState().createdPullRequests['other.jsonl'], undefined)
+})
+
+test('opening an original session recovers missing creations without attributing them to a fork', async () => {
+  const url = 'https://github.com/o/r/pull/3019'
+  const messages = [
+    { role: 'user', content: 'send', timestamp: 1 },
+    { role: 'assistant', content: [{ type: 'toolCall', id: 'pr', name: 'bash', arguments: { command: 'gh pr create' } }], timestamp: 2 },
+    { role: 'toolResult', toolName: 'bash', toolCallId: 'pr', content: [{ type: 'text', text: url }], isError: false, timestamp: 3 }
+  ]
+  bridge.sessions.hydrate = async () => ({ messages: messages as never[], historyTruncated: false, originalSession: true })
+  await useAppStore.getState().selectSession(session('original.jsonl'))
+  assert.deepEqual(useAppStore.getState().createdPullRequests['original.jsonl'], [{ number: 3019, url }])
+  bridge.sessions.hydrate = async () => ({ messages: messages as never[], historyTruncated: false })
+  await useAppStore.getState().selectSession(session('fork.jsonl'))
+  assert.equal(useAppStore.getState().createdPullRequests['fork.jsonl'], undefined)
+})

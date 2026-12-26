@@ -2393,3 +2393,86 @@ test('MemoryStore.merge deduplicates near-duplicate CJK memories via character b
   assert.equal(second.added, 1, 'near-duplicate CJK entries should merge while distinct CJK entry is added')
   assert.equal(second.total, 2)
 })
+
+test('MemoryService.generate prunes early on large unlearned listings without O(N) path resolutions', async (t) => {
+  const dir = tempDir(t, 'service-unlearned-prune')
+  const store = new MemoryStore(path.join(dir, 'memories'))
+  store.ensure()
+  const count = 400
+  // Provide unsorted rows (ascending timestamps + ties) to verify exact top-limit ordering.
+  const metas: SessionMeta[] = []
+  for (let index = 0; index < count; index += 1) {
+    const file = path.join(dir, `unlearned-${index}.jsonl`)
+    writeSessionFile(file, alphaCwd, `unlearned-${index}`)
+    metas.push(metaFor(file, alphaCwd, 1_000 + index, 4))
+  }
+  // Empty ledger: zero canonicalSessionFile misses for the scan itself, picks exact newest 3.
+  const extractedEmpty: string[] = []
+  const emptyService = new MemoryService(store, () => ({ memoriesEnabled: true } as AppSettings), {
+    list: async () => metas,
+    extract: async (_s, file) => {
+      extractedEmpty.push(file)
+      return { added: 0, skipped: 'test', marked: true }
+    }
+  })
+  t.after(() => emptyService.dispose())
+
+  const beforeEmpty = getSessionPathCacheStats()
+  await emptyService.generate({ limit: 3 })
+  const afterEmpty = getSessionPathCacheStats()
+  assert.deepEqual(
+    extractedEmpty,
+    [metas[count - 1]!.file, metas[count - 2]!.file, metas[count - 3]!.file],
+    'must pick the exact top 3 newest sessions even from an unsorted list'
+  )
+  // Only the 3 selected runs (sessionKeyOf inside run()) may resolve paths — never all 400.
+  assert.ok(
+    afterEmpty.misses - beforeEmpty.misses <= 6,
+    `expected O(limit) path resolutions with empty ledger, got ${afterEmpty.misses - beforeEmpty.misses}`
+  )
+
+  // Non-empty ledger with 1 already-learned row (newest) + 399 unlearned rows:
+  // must skip the learned newest row, pick the next 3 newest, and avoid resolving the other 396.
+  const newestFile = metas[count - 1]!.file
+  const newestStats = statSync(newestFile)
+  writeFileSync(
+    store.ledgerFile,
+    JSON.stringify({
+      version: 1,
+      generation: 0,
+      sessions: {
+        // Store under a differently-cased/raw spelling to also verify pre-indexed lookup.
+        [newestFile]: {
+          mtimeMs: newestStats.mtimeMs,
+          size: newestStats.size,
+          identity: `${newestStats.dev}:${newestStats.ino}`,
+          at: Date.now(),
+          skipped: 'too-short'
+        }
+      }
+    }),
+    'utf8'
+  )
+  const extractedPartial: string[] = []
+  const partialService = new MemoryService(store, () => ({ memoriesEnabled: true } as AppSettings), {
+    list: async () => metas,
+    extract: async (_s, file) => {
+      extractedPartial.push(file)
+      return { added: 0, skipped: 'test', marked: true }
+    }
+  })
+  t.after(() => partialService.dispose())
+
+  const beforePartial = getSessionPathCacheStats()
+  await partialService.generate({ limit: 3 })
+  const afterPartial = getSessionPathCacheStats()
+  assert.deepEqual(
+    extractedPartial,
+    [metas[count - 2]!.file, metas[count - 3]!.file, metas[count - 4]!.file],
+    'must skip the learned newest row and select the next 3 newest'
+  )
+  assert.ok(
+    afterPartial.misses - beforePartial.misses <= 10,
+    `expected O(limit) path resolutions with partial ledger, got ${afterPartial.misses - beforePartial.misses}`
+  )
+})

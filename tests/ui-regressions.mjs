@@ -3308,14 +3308,21 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   check(openRow?.getAttribute('data-state') === 'open', 'The pull-request row does not wear its open state')
   check(openRow?.querySelector('.task-panel__row-label')?.textContent === 'Pull request', 'The pull-request row has no label')
   check(openRow?.querySelector('.task-panel__pr-number')?.textContent === '#42', 'The pull-request row does not name its number')
-  check(openRow?.querySelector('.task-panel__pr-state')?.textContent === 'open', 'The pull-request row does not say its state')
+  // The state is the glyph's: the row paints the octicon in the state's own
+  // ink, and the word lives only in the row's accessible name — never as a
+  // second word beside the number.
+  check(openRow?.querySelector('svg.task-panel__row-icon') !== null, 'The pull-request row does not draw its state glyph')
+  check(openRow?.querySelector('.task-panel__pr-state') === null, 'The pull-request row still prints a state word')
   check(environmentRows().length === 4, 'The pull-request row did not join the environment rows')
 
+  // `paintUntil` only returns once the row wears the new `data-state`, so each
+  // reading is checked by the glyph it repaints and by the word staying gone.
   await paintUntil(prReading('merged'), 'merged', 'The pull-request row did not follow the reading to merged')
-  check(prRow()?.querySelector('.task-panel__pr-state')?.textContent === 'merged', 'The merged pull request does not say so')
+  check(prRow()?.querySelector('svg.task-panel__row-icon') !== null, 'The merged pull request lost its state glyph')
+  check(prRow()?.querySelector('.task-panel__pr-state') === null, 'The merged pull request printed a state word')
 
   await paintUntil(prReading('closed'), 'closed', 'The pull-request row did not follow the reading to closed')
-  check(prRow()?.querySelector('.task-panel__pr-state')?.textContent === 'closed', 'The closed pull request does not say so')
+  check(prRow()?.querySelector('.task-panel__pr-state') === null, 'The closed pull request printed a state word')
 
   // A draft is open on GitHub; it reads as a draft until it is closed.
   await paintUntil(
@@ -3323,7 +3330,8 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     'draft',
     'The pull-request row did not read an open draft as a draft'
   )
-  check(prRow()?.querySelector('.task-panel__pr-state')?.textContent === 'draft', 'The draft pull request does not say so')
+  check(prRow()?.getAttribute('data-state') === 'draft', 'The draft pull request does not wear its state')
+  check(prRow()?.querySelector('.task-panel__pr-state') === null, 'The draft pull request printed a state word')
 
   // Nothing honest to print: no pull request, an unavailable probe, and a
   // reading that belongs to another branch all paint no row.

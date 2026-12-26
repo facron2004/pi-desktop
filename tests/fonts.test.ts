@@ -1,6 +1,17 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { canonicalizeFontFamilies, parseWindowsFontRegistry, querySystemFonts } from '../src/main/fonts'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import {
+  canonicalizeFontFamilies,
+  configureSystemFontsCache,
+  flushSystemFontsCacheForTests,
+  getSystemFontsStats,
+  parseWindowsFontRegistry,
+  querySystemFonts,
+  resetSystemFontsCacheForTests
+} from '../src/main/fonts'
 
 test('PingFang installed under its Chinese registry name is offered as PingFang SC', () => {
   const fonts = canonicalizeFontFamilies([
@@ -74,4 +85,36 @@ test('concurrent font queries share the initial scan and the completed cache', a
   assert.ok(fonts.length > 0)
   assert.equal(querySystemFonts(), first)
   assert.equal(await querySystemFonts(), fonts)
+})
+
+test('system font queries persist across restarts and invalidate on corrupt cache', async () => {
+  const cacheDir = mkdtempSync(path.join(tmpdir(), 'pi-fonts-cache-test-'))
+  try {
+    configureSystemFontsCache(cacheDir)
+    resetSystemFontsCacheForTests()
+
+    const cold = await querySystemFonts()
+    await flushSystemFontsCacheForTests()
+    assert.ok(cold.length > 0)
+    assert.equal(getSystemFontsStats().osScans, 1)
+    assert.equal(getSystemFontsStats().diskHits, 0)
+
+    // Simulate a new launch: clear in-memory promise while keeping the persisted file.
+    resetSystemFontsCacheForTests()
+    const warm = await querySystemFonts()
+    assert.deepEqual(warm, cold)
+    assert.equal(getSystemFontsStats().diskHits, 1, 'warm restart should answer from disk cache')
+    assert.equal(getSystemFontsStats().osScans, 0, 'warm restart should not spawn OS font query')
+
+    // Corrupt cache falls back cleanly to an OS scan.
+    writeFileSync(path.join(cacheDir, 'system-fonts-cache.json'), '{corrupt', 'utf8')
+    resetSystemFontsCacheForTests()
+    const recovered = await querySystemFonts()
+    assert.ok(recovered.length > 0)
+    assert.equal(getSystemFontsStats().osScans, 1)
+  } finally {
+    configureSystemFontsCache(undefined)
+    resetSystemFontsCacheForTests()
+    rmSync(cacheDir, { recursive: true, force: true })
+  }
 })
