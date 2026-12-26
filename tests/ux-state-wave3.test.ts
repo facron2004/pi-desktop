@@ -23,8 +23,7 @@ import { formatClock, formatDayBucket } from '../src/renderer/src/lib/format'
 import { extractPlan } from '../src/renderer/src/lib/plan'
 import { applyEvent, type AssistantItem, type ThreadItem, type ToolItem } from '../src/renderer/src/lib/thread'
 import { getFileSearchStats, invalidateFileSearchWalk, searchWorkspaceFiles } from '../src/main/file-search'
-import { getGitStats, readFileDiff, readPatch, readStatus } from '../src/main/git'
-import { stopGitObjectHelpers } from '../src/main/git-objects'
+import { getGitStats, readFileDiff, readPatch, readStatus, stopGitHelpers } from '../src/main/git'
 
 /* ------------------------------------------------------------------ *
  * Browser/preload harness for store-level Wave 3 regression tests.
@@ -1304,7 +1303,7 @@ test('ux-perf: readStatus coalesces concurrent reads, and readFileDiff/readPatch
     assert.match(patch.text, /\+four/)
   } finally {
     // The warm child holds this repository until it is stopped.
-    await stopGitObjectHelpers()
+    await stopGitHelpers()
     await rm(realpathSync(root), { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
   }
 })

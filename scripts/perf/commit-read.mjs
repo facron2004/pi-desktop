@@ -49,6 +49,10 @@ await esbuild.build({
 })
 
 const { getGitStats, readCommitDetail, readCommitFileDiff, stopGitObjectHelpers } = require(bundle)
+// This instrument holds the *spawned* road — what a machine without the warm
+// children, or a repository the child cannot read, still pays. `commit-open.mjs`
+// holds the warm road.
+process.env.PI_DESKTOP_GIT_CHILDREN = 'off'
 const repo = path.join(out, 'repo')
 mkdirSync(repo, { recursive: true })
 const git = (...args) =>

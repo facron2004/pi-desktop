@@ -619,21 +619,29 @@ const CHECKS = [
   {
     name: 'commit-open',
     script: 'commit-open.mjs',
-    budget: 'a commit open is two processes with git\'s own rows and patch, a re-open is none, and the ± counts read warms the review child so the first file view starts nothing',
-    baseline: '2 processes (249 ms) against 3, 0 on a re-open; the first file view 10 ms with 0 processes after the counts read warmed the child',
+    budget: 'a commit open is no process at all on one warm child, a second commit and a re-open start nothing, a file inside it and its patch start nothing, and the ± counts read warms the review child so the first file view starts nothing',
+    baseline: '0 processes for a commit (187–215 ms first, one child; 6–8 ms after) against 3, 0 for a file inside it and for its patch; the first file view ~10 ms after the counts read warmed the object child',
     check: (data) => {
-      // Counts first. `first` is the whole detail: metadata with its name-status,
-      // and the ± rows with the patch in one invocation.
-      if (data.commit?.first?.spawns !== 2) {
+      // Counts first. One warm `diff-tree` child answers the metadata, the ± rows
+      // and the patch; the spawned road is the fallback, not the path.
+      if (data.commit?.first?.spawns !== 0) {
         return `a commit open started ${data.commit?.first?.spawns} git processes`
       }
+      if (data.commit?.first?.helpers !== 1) return 'a commit open did not start the child'
+      if (data.commit?.second?.spawns !== 0) return 'a second commit started a git process'
+      if (data.commit?.second?.helpers !== 0) return 'a second commit started another child'
       if (data.commit?.again?.spawns !== 0) {
         return `a re-opened commit started ${data.commit?.again?.spawns} git processes`
       }
       if (data.commit?.metaOnly?.spawns !== 0) {
         return `a metadata read of a kept commit started ${data.commit?.metaOnly?.spawns} git processes`
       }
+      if (data.commit?.fileDiff?.spawns !== 0) {
+        return `a file inside the commit started ${data.commit?.fileDiff?.spawns} git processes`
+      }
+      if (data.commit?.patch?.spawns !== 0) return 'the patch of a kept commit started a git process'
       if (data.commit?.files?.length !== 4) return `the commit read ${data.commit?.files?.length} of four files`
+      if (data.stats?.helpersStarted !== 1) return `${data.stats?.helpersStarted} diff children for two commits`
       // The child: the counts read starts it, and the view after it starts nothing.
       if (data.review?.warmHelpers !== 1) {
         return `the counts read started ${data.review?.warmHelpers} review children`
@@ -650,8 +658,9 @@ const CHECKS = [
       const commit = data.commit ?? {}
       const review = data.review ?? {}
       return [
-        `a commit open ${commit.first?.spawns} processes (${commit.first?.ms} ms), re-open ` +
-          `${commit.again?.spawns} (${commit.again?.ms} ms)`,
+        `a commit open ${commit.first?.spawns} processes (${commit.first?.ms} ms, one child), ` +
+          `a second ${commit.second?.ms} ms and a re-open ${commit.again?.ms} ms`,
+        `a file inside it ${commit.fileDiff?.spawns} processes`,
         `the first file view ${review.firstView?.ms} ms with ${review.firstView?.spawns} processes ` +
           `after a ${review.warmUpMs} ms warm-up`
       ].join(', ')

@@ -26,9 +26,7 @@ import {
   revertFile,
   stageFile,
   unstageAll,
-  unstageFile
-} from '../src/main/git'
-import { stopGitObjectHelpers } from '../src/main/git-objects'
+  unstageFile, stopGitHelpers } from '../src/main/git'
 
 function fixture(): { root: string; git: (...args: string[]) => string; cleanup: () => Promise<void> } {
   const temp = realpathSync(os.tmpdir())
@@ -48,7 +46,7 @@ function fixture(): { root: string; git: (...args: string[]) => string; cleanup:
       assert.ok(path.basename(target).startsWith('pi-desktop-git-test-'))
       // A warm `cat-file` child holds this repository until it is stopped, and
       // Windows refuses a delete while it does.
-      await stopGitObjectHelpers()
+      await stopGitHelpers()
       await rm(target, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
     }
   }

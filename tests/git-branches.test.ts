@@ -5,8 +5,7 @@ import { rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { addWorktree, createBranch, getGitStats, readBranches, readStatus, readFileDiff, removeWorktree, switchBranch } from '../src/main/git'
-import { stopGitObjectHelpers } from '../src/main/git-objects'
+import { addWorktree, createBranch, getGitStats, readBranches, readStatus, readFileDiff, removeWorktree, switchBranch, stopGitHelpers } from '../src/main/git'
 
 function createTempDir(prefix: string): { dir: string; cleanup: () => Promise<void> } {
   const temp = realpathSync(os.tmpdir())
@@ -16,7 +15,7 @@ function createTempDir(prefix: string): { dir: string; cleanup: () => Promise<vo
     cleanup: async (): Promise<void> => {
       try {
         // A warm `cat-file` child holds the repository until it is stopped.
-        await stopGitObjectHelpers()
+        await stopGitHelpers()
         await rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
       } catch {
         /* ignore */

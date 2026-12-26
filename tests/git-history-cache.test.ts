@@ -12,9 +12,7 @@ import {
   readCommitDetail,
   readCommitFileDiff,
   readLog,
-  stageFile
-} from '../src/main/git'
-import { stopGitObjectHelpers } from '../src/main/git-objects'
+  stageFile, stopGitHelpers } from '../src/main/git'
 
 /**
  * The commit dialog and the history dialog read history, and a git process start
@@ -47,7 +45,7 @@ function fixture(): { root: string; git: (...args: string[]) => string; cleanup:
       assert.ok(path.basename(target).startsWith('pi-desktop-history-test-'))
       // A warm `cat-file` child holds this repository until it is stopped, and
       // Windows refuses a delete while it does.
-      await stopGitObjectHelpers()
+      await stopGitHelpers()
       await rm(target, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
     }
   }
@@ -206,7 +204,8 @@ test('a commit is read once: the hash names one tree forever', async () => {
     const first = await readCost(() => readCommitDetail(root, hash))
     assert.ok(first.value, 'the commit detail was read')
     assert.equal(first.value?.subject, 'second')
-    assert.ok(first.spawns > 0, 'the first read starts git')
+    // A commit is read through the warm `diff-tree` child: no process at all.
+    assert.equal(first.spawns, 0, 'the first read started git')
     const again = await readCost(() => readCommitDetail(root, hash))
     assert.equal(again.spawns, 0, 're-opening the commit started a process')
     assert.deepEqual(again.value, first.value)
@@ -214,7 +213,9 @@ test('a commit is read once: the hash names one tree forever', async () => {
     // A file inside the commit: two revisions of one path, immutable as well.
     const fileFirst = await readCost(() => readCommitFileDiff(root, hash, 'tracked.txt'))
     assert.ok(fileFirst.value, 'the file diff was read')
-    assert.ok(fileFirst.spawns > 0, 'the first file read starts git')
+    // Both sides come from the object child, and the rename map from the commit
+    // the dialog read first: a file in a commit starts nothing.
+    assert.equal(fileFirst.spawns, 0, 'the first file read started git')
     const fileAgain = await readCost(() => readCommitFileDiff(root, hash, 'tracked.txt'))
     assert.equal(fileAgain.spawns, 0, 're-opening the file started a process')
     assert.deepEqual(fileAgain.value, fileFirst.value)

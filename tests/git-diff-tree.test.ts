@@ -1,0 +1,190 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { test } from 'node:test'
+import { readCommitDetail, stopGitHelpers } from '../src/main/git'
+import { getDiffTreeStats, stopDiffTreeHelpers } from '../src/main/git-diff-tree'
+
+/**
+ * A fixture whose history exercises the shapes a commit reading has to get right:
+ * an edit, a rename, a binary edit, a new file, a deleted file, a mode change, a
+ * file with a space in its name, an empty commit, and a root commit.
+ */
+function repository(): {
+  root: string
+  git: (...args: string[]) => string
+  cleanup: () => Promise<void>
+} {
+  const root = mkdtempSync(path.join(realpathSync(os.tmpdir()), 'pi-desktop-diff-tree-'))
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  git('init', '-q', '-b', 'main')
+  git('config', 'user.name', 'Pi Desktop test')
+  git('config', 'user.email', 'pi-desktop-test@example.invalid')
+  const lines = (count, label = 'line') =>
+    Array.from({ length: count }, (_, index) => `${label} ${index + 1}`).join('\n') + '\n'
+  writeFileSync(path.join(root, 'text.txt'), lines(20))
+  writeFileSync(path.join(root, 'moved.txt'), lines(5))
+  writeFileSync(path.join(root, 'gone.txt'), 'bye\n')
+  writeFileSync(path.join(root, 'binary.bin'), Buffer.from([0, 1, 2, 3, 0]))
+  writeFileSync(path.join(root, 'space in name.txt'), 'spaced\n')
+  git('add', '.')
+  git('commit', '-qm', 'root commit')
+  writeFileSync(path.join(root, 'text.txt'), lines(24))
+  git('mv', 'moved.txt', 'renamed.txt')
+  writeFileSync(path.join(root, 'binary.bin'), Buffer.from([0, 9, 2, 3, 0, 7]))
+  writeFileSync(path.join(root, 'added.txt'), 'brand new\n')
+  git('rm', '-q', 'gone.txt')
+  writeFileSync(path.join(root, 'space in name.txt'), 'spaced again\n')
+  git('add', '.')
+  git('update-index', '--chmod=+x', 'text.txt')
+  git('commit', '-qm', 'many shapes')
+  git('commit', '-q', '--allow-empty', '-m', 'empty commit')
+  return {
+    root,
+    git,
+    cleanup: async () => {
+      // Both warm children hold the repository until they are stopped.
+      await stopGitHelpers()
+      await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+    }
+  }
+}
+
+/** What git itself says a commit holds, as the rows the reading must match. */
+function expectedFiles(root: string, hash: string): string[][] {
+  const gitText = (...args: string[]) =>
+    execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  const statuses = new Map<string, { status: string; oldPath?: string }>()
+  const nameFields = gitText('-c', 'core.quotepath=false', 'show', '--name-status', '--format=', '-M', '-z', hash).split('\u0000')
+  for (let index = 0; index < nameFields.length; ) {
+    const code = nameFields[index++] ?? ''
+    if (!code) continue
+    if (code.startsWith('R') || code.startsWith('C')) {
+      const oldPath = nameFields[index++]
+      const target = nameFields[index++]
+      if (target) statuses.set(target, { status: code[0] ?? 'M', oldPath })
+      continue
+    }
+    const target = nameFields[index++]
+    if (target) statuses.set(target, { status: code[0] ?? 'M' })
+  }
+
+  const numFields = gitText('show', '--numstat', '--format=', '-M', '-z', hash).split('\u0000')
+  const files: string[][] = []
+  for (let index = 0; index < numFields.length; index += 1) {
+    const field = numFields[index] ?? ''
+    if (!field) continue
+    const firstTab = field.indexOf('\t')
+    const secondTab = field.indexOf('\t', firstTab + 1)
+    if (firstTab < 0 || secondTab < 0) continue
+    const added = field.slice(0, firstTab)
+    const removed = field.slice(firstTab + 1, secondTab)
+    let target = field.slice(secondTab + 1)
+    if (!target) {
+      // A rename spends two more fields: the old path and the new one.
+      target = numFields[index + 2] ?? ''
+      index += 2
+    }
+    const known = statuses.get(target)
+    files.push([
+      target,
+      known?.status ?? 'M',
+      added === '-' ? 'binary' : added,
+      removed === '-' ? 'binary' : removed
+    ])
+  }
+  return files
+}
+
+test('a commit reading is what git reports, for every shape it has to carry', async (t) => {
+  const { root, git, cleanup } = repository()
+  t.after(cleanup)
+
+  const subjects: Record<string, string> = {
+    HEAD: 'empty commit',
+    'HEAD~1': 'many shapes',
+    'HEAD~2': 'root commit'
+  }
+  for (const rev of Object.keys(subjects)) {
+    const hash = git('rev-parse', rev).trim()
+    const detail = await readCommitDetail(root, hash)
+    assert.ok(detail, `${rev} did not read`)
+    assert.equal(detail.hash, hash, `${rev}: the hash is not the one read`)
+    assert.equal(detail.patch, git('show', '--no-color', '--format=', '-M', hash), `${rev}: the patch differs`)
+    assert.equal(detail.subject, subjects[rev], `${rev}: the subject is wrong`)
+    // Rows, statuses and counts, against git's own two reads.
+    const actual = detail.files.map((file) => [
+      file.path,
+      file.status,
+      file.binary ? 'binary' : String(file.added),
+      file.binary ? 'binary' : String(file.removed)
+    ])
+    assert.deepEqual(actual, expectedFiles(root, hash), `${rev}: the files are not what git reports`)
+    if (rev === 'HEAD') {
+      assert.deepEqual(detail.files, [], 'an empty commit reported files')
+      assert.equal(detail.patch, '', 'an empty commit reported a patch')
+    }
+    if (rev === 'HEAD~1') {
+      const renamed = detail.files.find((file) => file.status === 'R')
+      assert.equal(renamed?.oldPath, 'moved.txt', 'the rename lost its old path')
+      const spaced = detail.files.find((file) => file.path === 'space in name.txt')
+      assert.equal(spaced?.status, 'M', 'a file with a space in its name lost its row')
+    }
+  }
+})
+
+test('two commits in a row share one child, and a re-open starts nothing', async (t) => {
+  const { root, git, cleanup } = repository()
+  t.after(cleanup)
+
+  const first = git('rev-parse', 'HEAD~1').trim()
+  const second = git('rev-parse', 'HEAD~2').trim()
+  const before = getDiffTreeStats()
+  const one = await readCommitDetail(root, first)
+  const two = await readCommitDetail(root, second)
+  const again = await readCommitDetail(root, first)
+  const after = getDiffTreeStats()
+  assert.ok(one && two && again)
+  assert.equal(after.helpersStarted - before.helpersStarted, 1, 'two commits started more than one child')
+  assert.equal(after.reads - before.reads, 2, 'the re-open was not answered from the kept reading')
+  assert.equal(after.fallbacks, before.fallbacks, 'a read fell back to the processes')
+})
+
+test('the spawned read answers the same thing when the warm children are off', async (t) => {
+  const { root, git, cleanup } = repository()
+  t.after(cleanup)
+  const before = getDiffTreeStats()
+  const previous = process.env.PI_DESKTOP_GIT_CHILDREN
+  process.env.PI_DESKTOP_GIT_CHILDREN = 'off'
+  try {
+    const hash = git('rev-parse', 'HEAD~1').trim()
+    const cold = await readCommitDetail(root, hash)
+    assert.ok(cold, 'the spawned read did not answer')
+    assert.equal(cold.patch, git('show', '--no-color', '--format=', '-M', hash), 'the spawned patch differs')
+    assert.equal(cold.subject, 'many shapes')
+    assert.deepEqual(
+      cold.files.map((file) => [file.path, file.status]),
+      expectedFiles(root, hash).map(([file, status]) => [file, status]),
+      'the spawned read reports different files'
+    )
+    assert.equal(getDiffTreeStats().helpersStarted, before.helpersStarted, 'a child started while it was off')
+  } finally {
+    if (previous === undefined) delete process.env.PI_DESKTOP_GIT_CHILDREN
+    else process.env.PI_DESKTOP_GIT_CHILDREN = previous
+    stopDiffTreeHelpers()
+  }
+})
+
+test('a folder that is not a repository answers null rather than throwing', async (t) => {
+  const root = mkdtempSync(path.join(realpathSync(os.tmpdir()), 'pi-desktop-not-a-repo-'))
+  t.after(() => {
+    stopDiffTreeHelpers()
+    return rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }).catch(() => {})
+  })
+  const detail = await readCommitDetail(root, '0'.repeat(40))
+  assert.equal(detail, null)
+})

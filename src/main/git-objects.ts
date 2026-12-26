@@ -275,6 +275,11 @@ function startHelper(key: string, root: string): Helper | undefined {
  */
 export async function readGitObjects(root: string, specs: readonly string[]): Promise<GitObjectRead[]> {
   if (!root || specs.length === 0) return []
+  // An escape hatch for a machine where the child misbehaves: every read then
+  // keeps its process, exactly as it did before this file existed.
+  if (process.env.PI_DESKTOP_GIT_CHILDREN === 'off') {
+    return specs.map(() => ({ buffer: null, unavailable: 'the warm children are turned off' }))
+  }
   const key = process.platform === 'win32' ? root.toLowerCase() : root
   let helper = helpers.get(key)
   if (!helper || helper.closed) helper = startHelper(key, root)

@@ -8,6 +8,8 @@ import { promisify } from 'node:util'
 import { applyPatch as applyTextPatch, createTwoFilesPatch, diffLines, OMIT_HEADERS } from 'diff'
 import { TURN_UNDO_FILE_BYTES, TURN_UNDO_TOTAL_BYTES, type TurnUndoEdit, type TurnUndoFile, type TurnUndoPreview } from '@shared/turn-undo'
 import { readGitObject, warmGitObjects } from './git-objects'
+import { readCommitDiff, stopDiffTreeHelpers, type CommitDiffReply } from './git-diff-tree'
+import { stopGitObjectHelpers } from './git-objects'
 import type {
   GitBranch,
   GitBranches,
@@ -43,6 +45,17 @@ let gitRuledOutReads = 0
  */
 export function getGitStats(): { spawns: number; cachedReads: number; ruledOut: number } {
   return { spawns: gitSpawns, cachedReads: gitCachedReads, ruledOut: gitRuledOutReads }
+}
+
+/**
+ * Stop every warm git child — the object child and the commit-diff child.
+ *
+ * Resolves once they have exited, so a caller about to remove a repository (a
+ * test's fixture) knows the handles are closed. Both protocols are stopped
+ * together because a caller never wants one of them to outlive the repository.
+ */
+export async function stopGitHelpers(): Promise<void> {
+  await Promise.all([stopGitObjectHelpers(), stopDiffTreeHelpers()])
 }
 
 const STATUS_TIMEOUT_MS = 10_000
@@ -2073,77 +2086,24 @@ export async function readCommitDetail(
 
   const flightKey = includePatch ? fullKey : metaKey
   const task = (async (): Promise<GitCommitDetail | null> => {
-    const metaRead = git(
-      root,
-      [
-        '-c',
-        'core.quotepath=false',
-        'show',
-        '--format=%H%x1f%s%x1f%an%x1f%at%x1f%P%x1f%b%x00',
-        '--name-status',
-        '-M',
-        '-z',
-        hash
-      ],
-      COMMIT_TIMEOUT_MS
+    // The warm child first: one reply carries the metadata, the ± rows and the
+    // patch (`./git-diff-tree.ts`) at ~15 ms, where the processes below cost
+    // 207–249 ms. Everything it answers is checked, and it answers null — never a
+    // guess — when it cannot.
+    const warm = await readCommitDiff(root, hash)
+    const detail = warm
+      ? detailFromDiffReply(warm, hash, includePatch)
+      : await detailFromProcesses(root, hash, includePatch)
+    if (!detail) return null
+    // The dialog that asked for this commit draws its files next, and their sides
+    // come from the object child: start it while the reader is still reading the
+    // subject line (`warmGitObjects`).
+    if (detail.files.length > 0) warmGitObjects(root)
+    writeCommitCache(
+      flightKey,
+      detail,
+      detail.patch.length + detail.body.length + detail.subject.length + detail.files.length * 96
     )
-    // The ± counts and the patch are one read: `--numstat` prints the numbered
-    // rows, `-p` adds the unified diff after them, and `splitNumstatAndPatch`
-    // tells the two apart. Three processes became two (`--format=` keeps the
-    // commit header off the rows, so the patch starts at the separator).
-    const numstatRead = git(
-      root,
-      ['show', '--format=', '--numstat', '-M', '-z', ...(includePatch ? ['-p', '--no-color'] : []), hash],
-      COMMIT_TIMEOUT_MS
-    )
-    const [metaAndStatus, diffRead] = await Promise.all([metaRead, numstatRead])
-    if (metaAndStatus.code !== 0 || !metaAndStatus.stdout.trim()) return null
-
-    const firstNull = metaAndStatus.stdout.indexOf('\0')
-    const metaText = firstNull === -1 ? metaAndStatus.stdout : metaAndStatus.stdout.slice(0, firstNull)
-    const nameStatusRaw = firstNull === -1
-      ? ''
-      : metaAndStatus.stdout.slice(firstNull + 1).replace(/^\0*[\r\n]*/, '')
-
-    const parts = metaText.split('\u001f')
-    const fullHash = parts[0]?.trim() ?? hash
-    const subject = parts[1] ?? ''
-    const author = parts[2] ?? ''
-    const seconds = Number(parts[3]) || 0
-    const parentHash = parts[4]?.trim().split(' ')[0] || undefined
-    const body = parts.slice(5).join('\u001f').trim()
-
-    const { rows, patch: rawPatch } = includePatch
-      ? splitNumstatAndPatch(diffRead.stdout)
-      : { rows: diffRead.stdout, patch: '' }
-    const statuses = parseNameStatus(nameStatusRaw)
-    const files = parseNumstatZ(rows).map((file) => {
-      const known = statuses.get(file.path)
-      return {
-        ...file,
-        oldPath: known?.oldPath ?? file.oldPath,
-        status: known?.status ?? file.status
-      }
-    })
-
-    const cappedPatch = diffRead.code === 0
-      ? capUtf8Text(rawPatch, MAX_PATCH_BYTES)
-      : { text: '', truncated: false }
-    const patch = cappedPatch.text
-    const truncated = cappedPatch.truncated
-
-    const detail: GitCommitDetail = {
-      hash: fullHash,
-      parentHash,
-      subject,
-      author,
-      date: seconds * 1000,
-      body,
-      files,
-      patch,
-      truncated
-    }
-    writeCommitCache(flightKey, detail, patch.length + body.length + subject.length + files.length * 96)
     return detail
   })().finally(() => {
     if (inFlightCommitDetail.get(flightKey) === task) inFlightCommitDetail.delete(flightKey)
@@ -2151,6 +2111,106 @@ export async function readCommitDetail(
 
   inFlightCommitDetail.set(flightKey, task)
   return task
+}
+
+/**
+ * One commit read through the warm `diff-tree` reply.
+ *
+ * The reply carries what three separate reads used to: the metadata fields, the
+ * NUL-framed ± rows and the patch. The status letters come from the patch's own
+ * `diff --git` headers, one block per row in the same order — `parseNumstatZ`
+ * already knows a rename's two paths, so only the letter has to be added.
+ */
+function detailFromDiffReply(
+  reply: CommitDiffReply,
+  hash: string,
+  includePatch: boolean
+): GitCommitDetail | null {
+  const parts = reply.meta.split('\u001f')
+  const files = parseNumstatZ(reply.rows).map((file, index) => {
+    const status = reply.statuses[index]
+    return status ? { ...file, status } : file
+  })
+  const capped = includePatch ? capUtf8Text(reply.patch, MAX_PATCH_BYTES) : { text: '', truncated: false }
+  return {
+    hash: parts[0]?.trim() || hash,
+    parentHash: parts[4]?.trim().split(' ')[0] || undefined,
+    subject: parts[1] ?? '',
+    author: parts[2] ?? '',
+    date: (Number(parts[3]) || 0) * 1000,
+    body: parts.slice(5).join('\u001f').trim(),
+    files,
+    patch: capped.text,
+    truncated: capped.truncated
+  }
+}
+
+/**
+ * The same read with `git show`, for a child that cannot answer.
+ *
+ * Two processes: the metadata with its name-status, and the ± rows with the
+ * patch (`--numstat -p` prints both; `splitNumstatAndPatch` tells them apart).
+ */
+async function detailFromProcesses(
+  root: string,
+  hash: string,
+  includePatch: boolean
+): Promise<GitCommitDetail | null> {
+  const metaRead = git(
+    root,
+    [
+      '-c',
+      'core.quotepath=false',
+      'show',
+      '--format=%H%x1f%s%x1f%an%x1f%at%x1f%P%x1f%b%x00',
+      '--name-status',
+      '-M',
+      '-z',
+      hash
+    ],
+    COMMIT_TIMEOUT_MS
+  )
+  const numstatRead = git(
+    root,
+    ['show', '--format=', '--numstat', '-M', '-z', ...(includePatch ? ['-p', '--no-color'] : []), hash],
+    COMMIT_TIMEOUT_MS
+  )
+  const [metaAndStatus, diffRead] = await Promise.all([metaRead, numstatRead])
+  if (metaAndStatus.code !== 0 || !metaAndStatus.stdout.trim()) return null
+
+  const firstNull = metaAndStatus.stdout.indexOf('\0')
+  const metaText = firstNull === -1 ? metaAndStatus.stdout : metaAndStatus.stdout.slice(0, firstNull)
+  const nameStatusRaw = firstNull === -1
+    ? ''
+    : metaAndStatus.stdout.slice(firstNull + 1).replace(/^\0*[\r\n]*/, '')
+
+  const parts = metaText.split('\u001f')
+  const { rows, patch: rawPatch } = includePatch
+    ? splitNumstatAndPatch(diffRead.stdout)
+    : { rows: diffRead.stdout, patch: '' }
+  const statuses = parseNameStatus(nameStatusRaw)
+  const files = parseNumstatZ(rows).map((file) => {
+    const known = statuses.get(file.path)
+    return {
+      ...file,
+      oldPath: known?.oldPath ?? file.oldPath,
+      status: known?.status ?? file.status
+    }
+  })
+  const cappedPatch = diffRead.code === 0
+    ? capUtf8Text(rawPatch, MAX_PATCH_BYTES)
+    : { text: '', truncated: false }
+  return {
+    hash: parts[0]?.trim() ?? hash,
+    parentHash: parts[4]?.trim().split(' ')[0] || undefined,
+    subject: parts[1] ?? '',
+    author: parts[2] ?? '',
+    date: (Number(parts[3]) || 0) * 1000,
+    body: parts.slice(5).join('\u001f').trim(),
+    files,
+    patch: cappedPatch.text,
+    truncated: cappedPatch.truncated
+  }
 }
 
 /** Full unified patch of one commit, loaded lazily when copied. */
@@ -2167,9 +2227,12 @@ export function readCommitPatch(root: string, hash: string): Promise<GitPatch | 
   if (existing) return existing
 
   const task = (async (): Promise<GitPatch | null> => {
-    const shown = await git(root, ['show', '--no-color', '--format=', '-M', hash], COMMIT_TIMEOUT_MS)
-    if (shown.code !== 0) return null
-    const capped = capUtf8Text(shown.stdout, MAX_PATCH_BYTES)
+    // The warm child carries the patch with the commit's metadata, so a dialog
+    // that asked for the detail first is answered without a process.
+    const warm = await readCommitDiff(root, hash)
+    const shown = warm ? null : await git(root, ['show', '--no-color', '--format=', '-M', hash], COMMIT_TIMEOUT_MS)
+    if (!warm && shown?.code !== 0) return null
+    const capped = capUtf8Text(warm ? warm.patch : (shown?.stdout ?? ''), MAX_PATCH_BYTES)
     const value: GitPatch = { text: capped.text, truncated: capped.truncated }
     writeCommitCache(key, value, capped.text.length)
     return value
@@ -2200,15 +2263,25 @@ async function commitSides(
   let newRaw = ''
   if (against === 'parent') {
     // A pathspec would make git call the rename an addition (the old path is not
-    // in the pathspec), so the whole commit's name-status is read instead.
+    // in the pathspec), so the commit's own file list is consulted instead. The
+    // dialog reads the detail before it reads a file, so that list is usually
+    // kept; only a caller that arrived first pays for the name-status read.
+    // The dialog reads the detail before it reads a file — either the full one or
+    // the metadata-only one, and both carry the file list with its old paths.
+    const keptDetail =
+      readCommitCache<GitCommitDetail | null>(commitCacheKey(root, hash)) ??
+      readCommitCache<GitCommitDetail | null>(commitCacheKey(root, hash, COMMIT_META_SUFFIX))
+    const keptEntry = keptDetail?.files?.find((file) => file.path === filePath)
     const [nameStatus, committedSide, parent] = await Promise.all([
-      git(root, ['-c', 'core.quotepath=false', 'show', '--name-status', '--format=', '-M', '-z', hash]),
+      keptDetail
+        ? Promise.resolve<GitOutput | null>(null)
+        : git(root, ['-c', 'core.quotepath=false', 'show', '--name-status', '--format=', '-M', '-z', hash]),
       // The new side is named by the pathspec alone, so it does not wait for the
       // rename lookup; and the parent comes from the commit object, not a process.
       showSide(`${hash}:${posix}`),
       firstParentOf(root, hash)
     ])
-    const entry = parseNameStatus(nameStatus.stdout).get(filePath)
+    const entry = keptEntry ?? (nameStatus ? parseNameStatus(nameStatus.stdout).get(filePath) : undefined)
     const oldPath = (entry?.oldPath ?? filePath).replace(/\\/g, '/')
     if (parent) oldRaw = await showSide(`${parent}:${oldPath}`)
     newRaw = committedSide

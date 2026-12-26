@@ -5,8 +5,8 @@ import { rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { getGitStats, readCommitDetail, readCommitFileDiff, readCommitPatch, readFileDiff } from '../src/main/git'
-import { stopGitObjectHelpers } from '../src/main/git-objects'
+import { getGitStats, readCommitDetail, readCommitFileDiff, readCommitPatch, readFileDiff, stopGitHelpers } from '../src/main/git'
+import { getDiffTreeStats } from '../src/main/git-diff-tree'
 
 /**
  * A file's worktree diff is kept while HEAD, the index and the file are unchanged.
@@ -37,7 +37,7 @@ function fixture(): { root: string; git: (...args: string[]) => string; cleanup:
       assert.ok(path.basename(target).startsWith('pi-desktop-diff-cache-test-'))
       // A warm `cat-file` child holds this repository until it is stopped, and
       // Windows refuses a delete while it does.
-      await stopGitObjectHelpers()
+      await stopGitHelpers()
       await rm(target, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
     }
   }
@@ -108,13 +108,21 @@ test('commit metadata skips eager patch generation, loads commit patches lazily,
     git('commit', '-qm', 'second')
     const hash = git('rev-parse', 'HEAD').trim()
 
+    const readsBefore = getDiffTreeStats().reads
     const beforeDetail = await readCost(() =>
       Promise.all([
         readCommitDetail(root, hash, { includePatch: false }),
         readCommitDetail(root, hash, { includePatch: false })
       ])
     )
-    assert.equal(beforeDetail.spawns, 2, 'includePatch: false runs 2 git show spawns shared by concurrent callers')
+    // The warm `diff-tree` child answers a commit without a process, and the two
+    // concurrent callers share the one in-flight read: one reply, not two.
+    assert.equal(beforeDetail.spawns, 0, 'a commit read started a git process')
+    assert.equal(
+      getDiffTreeStats().reads - readsBefore,
+      1,
+      'two concurrent callers did not share one warm reply'
+    )
     assert.equal(beforeDetail.value[0]?.patch, '')
     assert.deepEqual(beforeDetail.value[0], beforeDetail.value[1])
     assert.equal(beforeDetail.value[0]?.files[0]?.path, 'tracked.txt')
@@ -122,7 +130,7 @@ test('commit metadata skips eager patch generation, loads commit patches lazily,
     const firstPatch = await readCost(() =>
       Promise.all([readCommitPatch(root, hash), readCommitPatch(root, hash)])
     )
-    assert.equal(firstPatch.spawns, 1, 'lazy commit patch coalesces concurrent callers into 1 spawn')
+    // The warm child carries the patch with the commit, so the lazy read is warm too.\n    assert.equal(firstPatch.spawns, 0, 'a lazy commit patch started a git process')
     assert.match(firstPatch.value[0]?.text ?? '', /\+four/)
 
     const cachedPatch = await readCost(() => readCommitPatch(root, hash))
@@ -137,7 +145,7 @@ test('commit metadata skips eager patch generation, loads commit patches lazily,
     )
     // One name-status read for the commit; the parent commit and both sides come
     // from the warm `cat-file` child (`scripts/perf/git-objects.mjs` holds it).
-    assert.equal(concurrentFileDiff.spawns, 1, 'concurrent readCommitFileDiff calls coalesce into one read')
+    assert.equal(concurrentFileDiff.spawns, 0, 'concurrent readCommitFileDiff calls started git')
     assert.equal(concurrentFileDiff.value[0]?.newText, 'one\ntwo\nthree\nfour\n')
   } finally {
     await cleanup()

@@ -72,6 +72,7 @@ const suites = [
   'context-card.test.ts',
   'git-status.test.ts',
   'git-objects.test.ts',
+  'git-diff-tree.test.ts',
   'turn-undo.test.ts',
   'git-history-cache.test.ts',
   'git-diff-cache.test.ts',

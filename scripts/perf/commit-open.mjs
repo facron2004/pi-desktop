@@ -1,15 +1,18 @@
 /**
  * What opening a commit costs, and what the review child's warm start is worth.
  *
- * Two reads make a commit: the metadata with its name-status, and the 卤 counts
- * with the patch (`--numstat -p` prints both). It used to be three 鈥?the patch
- * had its own process 鈥?and this holds that: **two** processes, the same files,
- * the same counts, the same patch bytes as git's own separate reads.
+ * A commit open used to be three `git show` processes, then two (the patch rode
+ * with the ± counts), and now **none**: one warm `git diff-tree --stdin` child
+ * (`src/main/git-diff-tree.ts`) carries the metadata, the NUL-framed rows and the
+ * patch in a single reply of about 15 ms. This holds that — the counts, the
+ * bytes against git's own separate reads, a second commit on the same child, and
+ * the dialog's next two reads (a file's two sides, and the patch on its own)
+ * starting nothing because the detail is kept.
  *
  * The second half is the review child (`src/main/git-objects.ts`): a first file
- * view pays its start-up (169鈥?02 ms). The panel that draws diffs asks for 卤 line
+ * view pays its start-up (169–202 ms). The panel that draws diffs asks for ± line
  * counts first, and that read now starts the child (`warmGitObjects`), so the
- * first click is a 4鈥?2 ms read. The instrument starts with the child stopped,
+ * first click is a 4–12 ms read. The instrument starts with the child stopped,
  * reads the counts, waits for the warm-up, and measures the first file view.
  *
  *   node scripts/perf/commit-open.mjs
@@ -29,12 +32,14 @@ const out = mkdtempSync(path.join(tmpdir(), 'commit-open-'))
 const bundle = path.join(out, 'git.cjs')
 const entry = path.join(out, 'entry.ts')
 
-// One bundle that re-exports both modules, so the script can stop the child.
+// One bundle that re-exports every module the read uses, so the script and the
+// code under test share one instance of both child registries.
 writeFileSync(
   entry,
   [
     `export * from ${JSON.stringify(path.join(root, 'src', 'main', 'git.ts'))}`,
     `export * from ${JSON.stringify(path.join(root, 'src', 'main', 'git-objects.ts'))}`,
+    `export * from ${JSON.stringify(path.join(root, 'src', 'main', 'git-diff-tree.ts'))}`,
     ''
   ].join('\n')
 )
@@ -51,12 +56,16 @@ await esbuild.build({
 const {
   getGitStats,
   getGitObjectStats,
+  getDiffTreeStats,
   readStatus,
   readLineCounts,
   readFileDiff,
   readCommitDetail,
+  readCommitFileDiff,
+  readCommitPatch,
   readGitObject,
-  stopGitObjectHelpers
+  stopGitObjectHelpers,
+  stopDiffTreeHelpers
 } = require(bundle)
 
 const time = async (task) => {
@@ -67,13 +76,15 @@ const time = async (task) => {
 const calls = async (task) => {
   const before = {
     spawns: getGitStats().spawns,
-    helpers: getGitObjectStats().helpersStarted
+    objectChildren: getGitObjectStats().helpersStarted,
+    diffChildren: getDiffTreeStats().helpersStarted
   }
   const reading = await time(task)
   return {
     ...reading,
     spawns: getGitStats().spawns - before.spawns,
-    helpers: getGitObjectStats().helpersStarted - before.helpers
+    helpers: getDiffTreeStats().helpersStarted - before.diffChildren,
+    objectHelpers: getGitObjectStats().helpersStarted - before.objectChildren
   }
 }
 
@@ -99,6 +110,7 @@ writeFileSync(path.join(repo, 'added.txt'), 'brand new\n')
 gitIn('add', '.')
 gitIn('commit', '-qm', 'second commit')
 const hash = gitIn('rev-parse', 'HEAD').toString('utf8').trim()
+const rootHash = gitIn('rev-parse', 'HEAD~1').toString('utf8').trim()
 // A working tree that differs from HEAD, so the review has a diff to read.
 writeFileSync(path.join(repo, 'text.txt'), text(420))
 
@@ -107,14 +119,17 @@ const gitText = (...args) =>
   execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] })
 const expectedPatch = gitText('show', '--no-color', '--format=', '-M', hash)
 const expectedNumstat = gitText('show', '--numstat', '--format=', '-M', '-z', hash)
-const expectedNames = gitText('-c', 'core.quotepath=false', 'show', '--name-status', '--format=', '-M', '-z', hash)
+const expectedRootPatch = gitText('show', '--no-color', '--format=', '-M', '--root', rootHash)
 
-const reopened = { spawns: 0 }
 const first = await calls(() => readCommitDetail(repo, hash))
+// A second commit is the same child, one more warm reply.
+const rootCommit = await calls(() => readCommitDetail(repo, rootHash))
 // Re-opening a commit is immutable: it is kept, and starts nothing.
 const again = await calls(() => readCommitDetail(repo, hash))
 const metaOnly = await calls(() => readCommitDetail(repo, hash, { includePatch: false }))
-reopened.spawns = again.spawns + metaOnly.spawns
+// The dialog's next two reads: a file's two sides, and the patch on its own.
+const fileDiff = await calls(() => readCommitFileDiff(repo, hash, 'new name.txt'))
+const patch = await calls(() => readCommitPatch(repo, hash))
 
 // The review child: stopped, then started by the counts read the panel makes.
 await stopGitObjectHelpers()
@@ -135,9 +150,12 @@ const secondView = await calls(() => readFileDiff(repo, 'new name.txt'))
 
 const readings = {
   commit: {
-    first: { ms: Math.round(first.ms), spawns: first.spawns },
+    first: { ms: Math.round(first.ms), spawns: first.spawns, helpers: first.helpers },
+    second: { ms: Math.round(rootCommit.ms), spawns: rootCommit.spawns, helpers: rootCommit.helpers },
     again: { ms: Math.round(again.ms), spawns: again.spawns },
     metaOnly: { ms: Math.round(metaOnly.ms), spawns: metaOnly.spawns },
+    fileDiff: { ms: Math.round(fileDiff.ms), spawns: fileDiff.spawns, objectHelpers: fileDiff.objectHelpers },
+    patch: { ms: Math.round(patch.ms), spawns: patch.spawns },
     files: first.value.files.map((file) => ({
       path: file.path,
       oldPath: file.oldPath ?? null,
@@ -147,7 +165,8 @@ const readings = {
       binary: file.binary
     })),
     patchLines: first.value.patch.split('\n').length,
-    subject: first.value.subject
+    subject: first.value.subject,
+    fileSides: { old: fileDiff.value?.oldText?.slice(0, 12) ?? null, new: fileDiff.value?.newText?.slice(0, 12) ?? null }
   },
   review: {
     countsSpawns: counts.spawns,
@@ -156,30 +175,39 @@ const readings = {
     warmObject: { ms: Math.round(warmObject.ms), spawns: warmObject.spawns, bytes: warmObject.value.buffer?.length ?? 0 },
     firstView: { ms: Math.round(firstView.ms), spawns: firstView.spawns, helpers: firstView.helpers },
     secondView: { ms: Math.round(secondView.ms), spawns: secondView.spawns, helpers: secondView.helpers }
-  }
+  },
+  stats: { ...getDiffTreeStats() }
 }
 console.log(JSON.stringify(readings, null, 2))
 
-await stopGitObjectHelpers()
+await Promise.all([stopGitObjectHelpers(), stopDiffTreeHelpers()])
 try {
   rmSync(out, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
 } catch {
   /* a child may still hold the folder on Windows; the reading is what matters */
 }
 
-// Counts first: a commit open is two processes, and a re-open none.
-assert.equal(readings.commit.first.spawns, 2, `a commit open started ${readings.commit.first.spawns} git processes`)
-assert.equal(readings.commit.again.spawns, 0, `re-opening the commit started ${readings.commit.again.spawns} git processes`)
+// Counts first: a commit open starts no `git` process at all, on one child that
+// then answers the next commit too.
+assert.equal(readings.commit.first.spawns, 0, `a commit open started ${readings.commit.first.spawns} git process(es)`)
+assert.equal(readings.commit.first.helpers, 1, 'the commit open did not start the child')
+assert.equal(readings.commit.second.spawns, 0, 'a second commit started a git process')
+assert.equal(readings.commit.second.helpers, 0, 'a second commit started another child')
+assert.equal(readings.commit.again.spawns, 0, 'a re-opened commit started a git process')
 assert.equal(readings.commit.metaOnly.spawns, 0, 'a metadata read of a kept commit started a git process')
-// The reading is git's own: the same patch, the same rows, the same statuses.
+assert.equal(readings.commit.fileDiff.spawns, 0, `a file inside the commit started ${readings.commit.fileDiff.spawns} git process(es)`)
+assert.equal(readings.commit.patch.spawns, 0, 'the patch of a kept commit started a git process')
+assert.equal(readings.stats.helpersStarted, 1, `${readings.stats.helpersStarted} diff children for two commits`)
+// The reading is git's own: the same patch, the same rows, the same statuses,
+// and the root commit's diff comes with it (`--root`).
 assert.equal(first.value.patch, expectedPatch, 'the patch is not what `git show -p` returns')
+assert.equal(rootCommit.value.patch, expectedRootPatch, 'the root commit\'s patch is not what `git show -p` returns')
 assert.equal(first.value.subject, 'second commit')
+assert.equal(rootCommit.value.subject, 'first commit')
 assert.equal(
-  JSON.stringify(
-    first.value.files.map((file) => [file.path, file.status, file.added, file.removed, file.binary])
-  ),
+  JSON.stringify(first.value.files.map((file) => [file.path, file.status, file.added, file.removed, file.binary])),
+  // git prints the rows sorted by path, not in patch order.
   JSON.stringify([
-    // git prints the rows sorted by path, not in patch order.
     ['added.txt', 'A', 1, 0, false],
     ['binary.bin', 'M', 0, 0, true],
     ['new name.txt', 'R', 0, 0, false],
@@ -188,11 +216,11 @@ assert.equal(
   'the file list is not what git reports'
 )
 assert.equal(first.value.files.find((file) => file.status === 'R')?.oldPath, 'old name.txt')
-// The rows git printed are exactly the ones the split kept: four files, and the
-// one the status read named as a rename is the one whose old path survived.
-assert.equal(first.value.files.length, 4, `the split kept ${first.value.files.length} of four rows`)
+assert.equal(first.value.files.length, 4, `the reading kept ${first.value.files.length} of four rows`)
 assert.ok(expectedNumstat.includes('text.txt'), 'the comparison read nothing')
-assert.ok(expectedNames.includes('R100'), 'the comparison name-status carries no rename')
+// The file's two sides came back through the commit's own rename map.
+assert.equal(fileDiff.value?.oldText, text(20), 'the renamed file\'s old side is wrong')
+assert.equal(patch.value?.text, expectedPatch, 'the patch read on its own is not the detail\'s')
 // The child the counts read started is the one the first view uses.
 assert.equal(readings.review.warmHelpers, 1, 'the counts read did not start the review child')
 assert.equal(readings.review.firstView.helpers, 0, 'the first file view started another child')
@@ -201,10 +229,10 @@ assert.equal(readings.review.firstView.spawns, 0, 'the first file view started a
 const speedup = (before, after) => (after > 0 ? Math.round(before / after) : Infinity)
 console.log(
   `[commit-open] PASS a commit open is ${readings.commit.first.spawns} processes ` +
-    `(${readings.commit.first.ms} ms) instead of 3, a re-open ${readings.commit.again.spawns} ` +
-    `(${readings.commit.again.ms} ms), the patch and the rows are git's own, and the counts read ` +
-    `warms the review child (${readings.review.warmUpMs} ms) so the first file view is ` +
+    `(${readings.commit.first.ms} ms, one child) instead of 3, a second commit ` +
+    `${readings.commit.second.ms} ms and a re-open ${readings.commit.again.ms} ms, ` +
+    `a file inside it ${readings.commit.fileDiff.spawns} processes, the patch and rows are git's own, ` +
+    `and the counts read warms the review child so the first file view is ` +
     `${readings.review.firstView.ms} ms with no process ` +
-    `${speedup(180, readings.review.firstView.ms)}x the cold start`
+    `(${speedup(180, readings.review.firstView.ms)}x the cold start)`
 )
-

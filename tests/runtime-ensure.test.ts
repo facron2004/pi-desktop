@@ -11,7 +11,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { registerIpc } from '../src/main/ipc'
-import { stopGitObjectHelpers } from '../src/main/git-objects'
+import { stopGitHelpers } from '../src/main/git'
 import type { IpcContext } from '../src/main/ipc'
 import { SessionSupervisor } from '../src/main/pi/supervisor'
 import { properLockfile } from '../src/main/proper-lockfile'
@@ -443,7 +443,7 @@ test('Git review targets the selected repository-relative file from a nested wor
   const root = mkdtempSync(path.join(realpathSync(tmpdir()), 'pi-nested-git-review-'))
   t.after(async () => {
     // The warm `cat-file` child holds this repository until it is stopped.
-    await stopGitObjectHelpers()
+    await stopGitHelpers()
     await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
   })
   const workspace = path.join(root, 'sub')
