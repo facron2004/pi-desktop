@@ -54,6 +54,12 @@ const DIRS = 4
  */
 const BULK = 'The loader keeps the parsed result in a cache that the parser reads. '.repeat(12_000)
 
+/**
+ * A conversation under the sidecar threshold: a ~96 KB tool result, which is what
+ * the 108 small conversations of the real 156-conversation library look like.
+ */
+const SMALL_BULK = 'The parser keeps the parsed result in a cache. '.repeat(4_000)
+
 function buildLibrary(dir, count = COUNT, dirs = DIRS) {
   const sessions = path.join(dir, 'sessions')
   mkdirSync(sessions, { recursive: true })
@@ -87,6 +93,51 @@ function buildLibrary(dir, count = COUNT, dirs = DIRS) {
         })
       ]
       writeFileSync(path.join(folder, `conversation-${id}.jsonl`), records.join('\n') + '\n', 'utf8')
+    }
+  }
+  return sessions
+}
+
+/**
+ * A library of conversations under the sidecar threshold.
+ *
+ * Each is a few records and a ~96 KB tool result, so the file parses in a few
+ * milliseconds and no sidecar is written for it — the shape the real library's
+ * 108 small conversations have.
+ */
+function buildSmallLibrary(dir, count = 60, dirs = 4) {
+  const sessions = path.join(dir, 'sessions')
+  mkdirSync(sessions, { recursive: true })
+  for (let index = 0; index < dirs; index += 1) {
+    const folder = path.join(sessions, `--small-${index}--`)
+    mkdirSync(folder, { recursive: true })
+    for (let conversation = 0; conversation < count / dirs; conversation += 1) {
+      const id = `${index}-${conversation}`
+      const records = [
+        JSON.stringify({ type: 'session', version: 3, id: `small-${id}`, cwd: `C:/small${index}` }),
+        JSON.stringify({
+          type: 'message',
+          id: `u-${id}`,
+          parentId: null,
+          timestamp: 1,
+          message: { role: 'user', content: `needle-${id} small question about the module` }
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: `a-${id}`,
+          parentId: `u-${id}`,
+          timestamp: 2,
+          message: { role: 'assistant', content: `small answer ${id}: the module exports a loader` }
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: `t-${id}`,
+          parentId: `a-${id}`,
+          timestamp: 3,
+          message: { role: 'toolResult', content: `${id}: ${SMALL_BULK}` }
+        })
+      ]
+      writeFileSync(path.join(folder, `small-${id}.jsonl`), records.join('\n') + '\n', 'utf8')
     }
   }
   return sessions
@@ -165,6 +216,41 @@ const warmedDirect = await (async () => {
 const warmedSame = JSON.stringify(allHits(warmedFirst.value)) === JSON.stringify(allHits(warmedDirect))
 configureSessionSearchIndex(null)
 
+// The conversations under the sidecar threshold: a launch's first search still
+// parses every one of them (on the real library, 108 files / 21 MB of the 700 ms
+// first query). The warm keeps their text in memory instead of writing a sidecar
+// for them (five or six file operations each, measured to make the query slower),
+// so the first search after the warm reads no conversation.
+const smallLibrary = buildSmallLibrary(path.join(out, 'small'), 108, 4)
+const smallMetas = []
+for (const folder of readdirSync(smallLibrary)) {
+  const folderPath = path.join(smallLibrary, folder)
+  if (!statSync(folderPath).isDirectory()) continue
+  for (const name of readdirSync(folderPath)) {
+    const file = path.join(folderPath, name)
+    smallMetas.push({ file, updatedAt: statSync(file).mtimeMs })
+  }
+}
+const smallWarmBefore = getSessionSearchTextCacheStats()
+configureSessionSearchIndex(path.join(out, 'search-index-small'))
+const smallWarm = await time(() => warmSessionSearchIndexes(smallMetas, [smallLibrary]))
+const smallKeepAlive = setInterval(() => {}, 1_000)
+const smallPages = await time(() => warmRemainingSessionSearchIndexes(smallMetas, [smallLibrary]))
+clearInterval(smallKeepAlive)
+const smallWarmStats = getSessionSearchTextCacheStats()
+const smallWarmed = smallWarmStats.warmed - smallWarmBefore.warmed
+const smallScansBefore = smallWarmStats.reads
+const smallFirst = await time(() => searchSessions(needle, 30, { sessionRoots: [smallLibrary] }))
+const smallFirstScans = getSessionSearchTextCacheStats().reads - smallScansBefore
+// What the same search costs when nothing is kept: clear the cache and time it.
+const smallDirect = await (async () => {
+  configureSessionSearchIndex(null)
+  clearSessionCache()
+  return await time(() => searchSessions(needle, 30, { sessionRoots: [smallLibrary] }))
+})()
+const smallSame = JSON.stringify(allHits(smallFirst.value)) === JSON.stringify(allHits(smallDirect.value))
+configureSessionSearchIndex(null)
+
 // The rest of the library, in the background: the launch's first page covers the
 // newest twelve conversations, and the background pages cover the ones after them.
 // A larger library otherwise builds every older sidecar inside the reader's first
@@ -215,7 +301,16 @@ console.log(
       deepSidecars,
       deepFirstMs: Math.round(deepFirst.ms),
       deepFirstScans,
-      deepSame
+      deepSame,
+      smallConversations: smallMetas.length,
+      smallWarmMs: Math.round(smallWarm.ms),
+      smallPagesMs: Math.round(smallPages.ms),
+      smallWarmed,
+      smallKept: smallWarmStats.entries,
+      smallFirstMs: Math.round(smallFirst.ms),
+      smallColdMs: Math.round(smallDirect.ms),
+      smallFirstScans,
+      smallSame
     },
     null,
     2
@@ -251,6 +346,16 @@ assert.equal(
 assert.equal(warmSidecars, warmMetas.length, `the warm built ${warmSidecars} of ${warmMetas.length} sidecars`)
 assert.equal(warmedFirstScans, 0, `the warmed library's first query read ${warmedFirstScans} conversations`)
 assert.equal(warmedSame, true, 'the warmed query and the direct scan returned different hits')
+// The conversations under the sidecar threshold: the warm keeps their text (no
+// sidecar, five or six file operations each, measured to be slower), so the first
+// query after it reads none of them and returns the direct scan's hits.
+assert.equal(
+  smallWarmed,
+  smallMetas.length,
+  `the warm kept ${smallWarmed} of ${smallMetas.length} small conversations`
+)
+assert.equal(smallFirstScans, 0, `the small library's first query read ${smallFirstScans} conversations`)
+assert.equal(smallSame, true, 'the small library\'s query and its direct scan returned different hits')
 console.log(
   `[search-index-launch] PASS a launch's search scans no conversation the ${sidecars.files} sidecars already hold ` +
     `(${Math.round(launch.ms)} ms against ${Math.round(cold.ms)} ms while building), ` +
@@ -259,5 +364,8 @@ console.log(
     `conversation (${Math.round(warmedFirst.ms)} ms), ` +
     `the pages after it build the other ${deepSidecars - warmSidecars} sidecars in ${Math.round(deep.ms)} ms ` +
     `so the first query reads no conversation either (${Math.round(deepFirst.ms)} ms), ` +
+    `the warm keeps ${smallWarmed} conversations under the sidecar threshold as text ` +
+    `(${smallWarmStats.entries} kept, ${Math.round(smallWarm.ms + smallPages.ms)} ms in the background) so their ` +
+    `first query reads none either (${Math.round(smallFirst.ms)} ms against ${Math.round(smallDirect.ms)} ms cold), ` +
     `and every search returns exactly the direct scan's ${direct.length} hit(s)`
 )

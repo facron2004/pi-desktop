@@ -1707,9 +1707,35 @@ pages reads **no conversation at all**:
 The gate holds the counts: every conversation has its sidecar after the pages, and
 the first query that follows reads none.
 
+**A conversation under the sidecar threshold is warmed as text.** The threshold
+exists because a sidecar costs five or six file operations and a 100 KB
+conversation is cheaper to read than to keep that way — but the *first* query
+after a launch still reads those conversations, and on the real library they are
+the larger half of the 700 ms: 108 conversations under 256 KB, 21 MB. They do not
+need a sidecar to be remembered: their extracted text fits in the search's own
+kept-text cache, which already answers a repeated query. The launch's warm now
+keeps that text (in memory, byte-capped, no file written) for the conversations it
+walks, and the background pages cover the rest — the same page and the same pace
+that build the sidecars.
+
+| 108 conversations under the threshold, ~192 KB each (21 MB) | before | now |
+| --- | --- | --- |
+| the warm | — | **108 texts kept** in 1.2 s (paced with the pages) |
+| the first search after it | **494 ms** | **147 ms** |
+| conversations it parsed | **108** | **0** |
+| sidecars written for them | — | **0** |
+| the hits | the direct scan's | the direct scan's |
+
+The parse is not avoided, it is moved: the same bytes are read by a warm that runs
+after the listing, yields between conversations and never makes the reader wait,
+instead of inside the query. The number that is *not* improved is the walk itself —
+a query still lists and `lstat`s every candidate — so what is left of a warmed
+first search is the walk and the match, and the instrument reports both.
+
 Instrument: `scripts/perf/search-index-launch.mjs` measures all of it — the cold
 build, the launch query, the query after it, the warm with the first query that
-follows, and the background pages with theirs.
+follows, the background pages with theirs, and the conversations under the
+threshold warmed as text (their first query reads none, and writes no sidecar).
 
 ### Walking the whole library
 

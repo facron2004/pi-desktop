@@ -2566,6 +2566,69 @@ test('the pages after a launch warm build the rest of the library, so its first 
   )
 })
 
+test('a launch warm keeps a small conversation as text, and its first query reads nothing', async (t) => {
+  const parent = mkdtempSync(path.join(tmpdir(), 'pi-search-warm-text-'))
+  const root = path.join(parent, 'sessions')
+  const workspace = path.join(root, encodeWorkspaceDir('C:/warm-text'))
+  const indexDir = path.join(parent, 'index')
+  mkdirSync(workspace, { recursive: true })
+  // ~96 KB: under the sidecar threshold, so nothing is written for it, and it is
+  // exactly the shape the real library's small conversations have.
+  const bulk = 'The parser keeps the parsed result in a cache. '.repeat(2_000)
+  const write = (name: string): string => {
+    const file = path.join(workspace, name)
+    const records = [
+      JSON.stringify({ type: 'session', version: 3, id: name, cwd: 'C:/warm-text' }),
+      JSON.stringify({ type: 'message', id: 'u-' + name, parentId: null, timestamp: 1,
+        message: { role: 'user', content: `question about ${name} and the text warm` } }),
+      JSON.stringify({ type: 'message', id: 't-' + name, parentId: 'u-' + name, timestamp: 2,
+        message: { role: 'toolResult', toolCallId: 'call-' + name, toolName: 'read',
+          content: [{ type: 'text', text: bulk }] } })
+    ]
+    writeFileSync(file, records.join(String.fromCharCode(10)) + String.fromCharCode(10))
+    return file
+  }
+  const files = ['alpha', 'beta', 'gamma'].map((name) => write(`${name}.jsonl`))
+  t.after(() => {
+    configureSessionSearchIndex(null)
+    clearSessionCache()
+    rmSync(parent, { recursive: true, force: true })
+  })
+
+  // What the direct scan answers, before any sidecar or kept text exists.
+  clearSessionCache()
+  configureSessionSearchIndex(null)
+  const direct = await searchSessions('question about alpha', 10, { sessionRoots: [root] })
+  assert.equal(direct.length, 1)
+
+  clearSessionCache()
+  configureSessionSearchIndex(indexDir)
+  const warmedBefore = getSessionSearchTextCacheStats().warmed
+  await warmSessionSearchIndexes(
+    files.map((file, index) => ({ file, updatedAt: 4000 - index })),
+    [root]
+  )
+  // A small conversation costs no sidecar...
+  assert.equal(
+    (existsSync(indexDir) ? readdirSync(indexDir) : []).filter((name) => name.endsWith('.json')).length,
+    0,
+    'the warm wrote a sidecar for a conversation under the threshold'
+  )
+  // ...but its text is kept, so the first query parses none of them.
+  assert.equal(getSessionSearchTextCacheStats().warmed - warmedBefore, files.length)
+  const readsBefore = getSessionSearchTextCacheStats().reads
+  const hits = await searchSessions('question about alpha', 10, { sessionRoots: [root] })
+  assert.equal(
+    getSessionSearchTextCacheStats().reads - readsBefore,
+    0,
+    'the first query after the warm parsed a conversation it had already kept'
+  )
+  assert.deepEqual(
+    hits.map((hit) => path.basename(hit.file)),
+    direct.map((hit) => path.basename(hit.file))
+  )
+})
+
 test('an append that cannot be trusted is read again instead of believed', async () => {
   const root = mkdtempSync(path.join(tmpdir(), 'pi-append-untrusted-'))
   const file = path.join(root, 'untrusted.jsonl')

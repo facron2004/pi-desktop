@@ -930,7 +930,14 @@ async function warmOneSearchIndex(
 ): Promise<boolean> {
   try {
     const stats = await stat(file)
-    if (!stats.isFile() || stats.size <= SEARCH_INDEX_MIN_SOURCE_BYTES) return false
+    if (!stats.isFile() || stats.size === 0) return false
+    // A conversation under the sidecar threshold is warmed into memory instead:
+    // a sidecar for it is five or six file operations on every library walk
+    // (measured to make the first query *slower*), while the text itself costs
+    // one parse here and answers every query of this launch.
+    if (stats.size <= SEARCH_INDEX_MIN_SOURCE_BYTES) {
+      return await warmOneSearchText(file, sessionRoots, isCancelled, stats)
+    }
     const indexPath = searchIndexPath(file)
     if (!indexPath) return false
     const identity = fileIdentity(stats)
@@ -983,6 +990,82 @@ async function warmOneSearchIndex(
   }
 }
 
+/**
+ * Keep a small conversation's searchable text, so the first query does not parse it.
+ *
+ * A library's conversations under the sidecar threshold are the ones a launch's
+ * first search still reads: on the developer's 156-conversation library 108 of
+ * them are under 256 KB (21 MB), and parsing them is most of the 700 ms the
+ * first search takes. The parse itself is unavoidable — the text has to come
+ * from the file — but it does not have to happen *while the reader waits for
+ * results*: this does it in the launch's background warm, where it yields
+ * between conversations, and a sidecar for such a file was measured to make the
+ * query slower rather than faster (five or six file operations each).
+ *
+ * The text is kept under the same bound a query's own read is (`searchTextCache`,
+ * byte-capped), and the entry it files belongs to the file's identity, mtime and
+ * size — a conversation that grew is read again by the query that needs it.
+ */
+async function warmOneSearchText(
+  file: string,
+  sessionRoots: readonly string[],
+  isCancelled: () => boolean,
+  known?: Stats
+): Promise<boolean> {
+  try {
+    const stats = known ?? (await stat(file))
+    if (!stats.isFile() || stats.size === 0) return false
+    if (stats.size > SEARCH_INDEX_MIN_SOURCE_BYTES) return false
+    const key = searchTextKey(file)
+    if (cachedSearchText(key, fileIdentity(stats), stats.mtimeMs, stats.size)) return false
+    const opened = await openSessionFile(file, sessionRoots)
+    if (!opened) return false
+    try {
+      if (isCancelled()) return false
+      const openedStats = await opened.handle.stat()
+      const identity = fileIdentity(openedStats)
+      // The handle must still be the file the listing named: a file swapped in
+      // between is read by the query that needs it, not kept as if it were this.
+      if (identity !== fileIdentity(stats)) return false
+      if (openedStats.size === 0 || openedStats.size > SEARCH_INDEX_MIN_SOURCE_BYTES) return false
+      searchTextWarmReads += 1
+      const scanned = await searchSessionFile(
+        file,
+        openedStats.mtimeMs,
+        '',
+        '',
+        0,
+        0,
+        MAX_SEARCH_FILE_BYTES,
+        opened.handle,
+        isCancelled,
+        0,
+        true
+      )
+      if (isCancelled() || !scanned.text) return false
+      cacheSearchText(
+        key,
+        {
+          ...scanned.text,
+          file,
+          target: opened.target,
+          identity,
+          mtime: openedStats.mtimeMs,
+          size: openedStats.size,
+          bytes: searchTextBytes(scanned.text)
+        },
+        NO_SEARCH_WALK_ORDER
+      )
+      return true
+    } finally {
+      await opened.handle.close().catch(() => {})
+    }
+  } catch {
+    /* a conversation that cannot be warmed is a query's problem, not the launch's */
+    return false
+  }
+}
+
 export async function warmSessionSearchIndexes(
   metas: readonly { file?: unknown; updatedAt?: unknown }[],
   sessionRoots: readonly string[] = resolveSessionRoots()
@@ -1008,7 +1091,7 @@ export async function warmSessionSearchIndexes(
       const stats = await stat(entry.file)
       // A conversation larger than what is left of the budget is left to the
       // query: warming one 40 MB session would spend the whole allowance.
-      if (!stats.isFile() || stats.size <= SEARCH_INDEX_MIN_SOURCE_BYTES) continue
+      if (!stats.isFile() || stats.size === 0) continue
       if (stats.size > budget) continue
       if (await warmOneSearchIndex(entry.file, sessionRoots, cancelled)) {
         built += 1
@@ -5126,10 +5209,14 @@ const searchTextCache = new Map<string, CachedSearchText>()
 let searchTextCacheBytes = 0
 /** How many conversations the search has read from disk since the cache was cleared. */
 let searchTextReads = 0
+/** How many conversations the launch's warm has read into that cache. */
+let searchTextWarmReads = 0
 /** How many conversations the search keeps the text of. */
-const MAX_CACHED_SEARCH_TEXT_FILES = 64
+const MAX_CACHED_SEARCH_TEXT_FILES = 512
 /** How much searchable text the search keeps, counting the text and its lower-case copy. */
 const MAX_CACHED_SEARCH_TEXT_BYTES = 64 * 1024 * 1024
+/** A warm has no walk order to evict by: the oldest entry goes first. */
+const NO_SEARCH_WALK_ORDER = new Map<string, number>()
 
 /**
  * The key a conversation's kept text is filed under.
@@ -5220,8 +5307,18 @@ function searchTextVictim(order: Map<string, number>): string | undefined {
  * Cache footprint of the search's kept text, and how many conversations the
  * search has read from disk, for diagnostics and tests.
  */
-export function getSessionSearchTextCacheStats(): { entries: number; estimatedBytes: number; reads: number } {
-  return { entries: searchTextCache.size, estimatedBytes: searchTextCacheBytes, reads: searchTextReads }
+export function getSessionSearchTextCacheStats(): {
+  entries: number
+  estimatedBytes: number
+  reads: number
+  warmed: number
+} {
+  return {
+    entries: searchTextCache.size,
+    estimatedBytes: searchTextCacheBytes,
+    reads: searchTextReads,
+    warmed: searchTextWarmReads
+  }
 }
 
 /**
@@ -5302,7 +5399,17 @@ async function searchSessionFile(
   maxBytes: number = MAX_SEARCH_FILE_BYTES,
   handle?: FileHandle,
   shouldStop: () => boolean = () => false,
-  startOffset = 0
+  startOffset = 0,
+  /**
+   * Read the whole text and match nothing.
+   *
+   * A warm wants a conversation's searchable text and no rows, so the hit cap —
+   * which stops collecting after two rows to keep a query cheap — must not apply,
+   * and the match itself is skipped. Everything else (the JSONL reading, the
+   * `searchableText` extraction, the metadata) is the same code a query runs, so
+   * a warmed conversation is searched exactly like a freshly read one.
+   */
+  collectOnly = false
 ): Promise<{ hits: SessionSearchHit[]; text: SearchText | null }> {
   let sessionId = path.basename(file, '.jsonl')
   let cwd = ''
@@ -5322,7 +5429,7 @@ async function searchSessionFile(
   let readWholeFile = startOffset === 0
 
   // Two rows from one conversation say enough about why it matched.
-  const maxHits = Math.min(remaining, 2)
+  const maxHits = collectOnly ? Number.POSITIVE_INFINITY : Math.min(remaining, 2)
 
   for await (const raw of readJsonlLines(file, maxBytes, startOffset, startOffset > 0, handle)) {
     if (shouldStop()) {
@@ -5391,6 +5498,7 @@ async function searchSessionFile(
       lower: text.toLowerCase()
     }
     messages.push(searchable)
+    if (collectOnly) continue
     const match = matchSearchMessage(searchable, needle, needleLower, needleLength)
     if (!match) continue
     if (seenSnippets.has(match.snippet)) continue
