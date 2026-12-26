@@ -1059,6 +1059,11 @@ for (const check of CHECKS) {
       budget: check.budget,
       baseline: check.baseline,
       note: detail,
+      // The instrument prints its measurements before it asserts, so a check
+      // that fails has already said what it measured. Keeping that line is the
+      // difference between "it broke" and "it broke because the cache held 108
+      // entries and the query read them anyway".
+      raw: (error.stdout ? String(error.stdout) : '').trim(),
       ms: Date.now() - started
     })
     failed = true
@@ -1083,6 +1088,10 @@ for (const result of results) {
   const note = result.note ? ` — ${result.note}` : ''
   const baseline = result.baseline ? ` (baseline ${result.baseline})` : ''
   console.log(`[${mark}] ${result.check}: ${result.budget}${baseline}${note} [${result.ms} ms]`)
+  if (!result.ok && result.raw) {
+    // The child's own reading, so the CI log carries the numbers the check saw.
+    console.log(result.raw.split('\n').map((line) => `  ${line}`).join('\n'))
+  }
 }
 
 if (failed) {
