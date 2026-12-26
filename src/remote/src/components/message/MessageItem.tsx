@@ -203,12 +203,29 @@ function toolObject(tool: ToolItem): string {
   return `${clipped} (第 ${formatReadLineRange(range)} 行)`
 }
 
+/**
+ * Slice the first `limit` newline-separated lines and count total lines without
+ * allocating a full `text.split('\n')` array on 100k-line outputs.
+ */
+function sliceHeadLines(text: string, limit: number): { visible: string; remaining: number } {
+  let count = 1
+  let cut = -1
+  let offset = 0
+  while (true) {
+    const newline = text.indexOf('\n', offset)
+    if (newline < 0) break
+    if (count === limit) cut = newline
+    count += 1
+    offset = newline + 1
+  }
+  if (cut < 0) return { visible: text, remaining: 0 }
+  return { visible: text.slice(0, cut), remaining: count - limit }
+}
+
 function PagedText({ text, empty }: { text: string; empty: string }) {
   const [pages, setPages] = useState(1)
   if (!text.trim()) return <p className="m-tool__empty">{empty}</p>
-  const lines = text.split('\n')
-  const visible = lines.slice(0, pages * TOOL_PAGE_LINES).join('\n')
-  const remaining = lines.length - pages * TOOL_PAGE_LINES
+  const { visible, remaining } = sliceHeadLines(text, pages * TOOL_PAGE_LINES)
   return (
     <>
       <pre className="m-tool__output">{visible}</pre>

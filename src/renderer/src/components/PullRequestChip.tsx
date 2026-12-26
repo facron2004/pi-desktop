@@ -1,20 +1,22 @@
-import { memo, useEffect, useRef } from 'react'
+import { memo, useEffect, useMemo, useRef } from 'react'
 import {
-  GitMerge,
-  GitPullRequest,
-  GitPullRequestClosed,
-  GitPullRequestDraft
-} from 'lucide-react'
+  GitMergeIcon,
+  GitPullRequestIcon,
+  GitPullRequestClosedIcon,
+  GitPullRequestDraftIcon
+} from '@primer/octicons-react'
 import type { GitPullRequest as PullRequestInfo } from '@shared/types'
-import { PULL_REQUEST_FRESH_MS, useAppStore } from '../store/useAppStore'
+import { draftKeyOf, PULL_REQUEST_FRESH_MS, SESSION_PULL_REQUESTS_FRESH_MS, useAppStore } from '../store/useAppStore'
 import {
+  createdPullRequestViews,
+  sessionPullRequestKey,
   pullRequestKeyOf,
   pullRequestStateOf,
   type PullRequestChipState
 } from '../lib/pull-request'
 import { useT } from '../lib/i18n'
 
-/** The word a state is printed as, translated. */
+/** Localized state for tooltips and accessible names. */
 export function pullRequestStateLabel(
   state: PullRequestChipState,
   t: (text: string) => string
@@ -28,6 +30,24 @@ export function pullRequestStateLabel(
         : t('open')
 }
 
+/** Shared by the sidebar and the active conversation's task panel. */
+export function useCreatedPullRequests(file: string, cwd?: string, showAll = true) {
+  const created = useAppStore((state) => state.createdPullRequests[file])
+  const readings = useAppStore((state) => created?.length ? state.createdPullRequestReadings : undefined)
+  const folderKey = cwd && created?.some((entry) => !entry.url) ? sessionPullRequestKey(cwd) : undefined
+  const branch = useAppStore((state) => folderKey ? state.sessionPullRequests[folderKey] : undefined)
+  const refresh = useAppStore((state) => state.refreshCreatedPullRequests)
+  useEffect(() => {
+    // An inactive row only paints the newest PR. Ask for the rest on hover.
+    const pages = showAll ? created : created?.slice(-1)
+    const urls = pages?.flatMap((entry) => entry.url ? [entry.url] : []) ?? []
+    if (urls.length) void refresh(urls)
+  }, [created, refresh, showAll])
+  return useMemo(() => created && readings
+    ? createdPullRequestViews(created, readings, branch)
+    : [], [created, readings, branch])
+}
+
 /**
  * The one drawing of a pull request's state.
  *
@@ -38,16 +58,18 @@ export function pullRequestStateLabel(
  */
 export function PullRequestStateGlyph({
   state,
-  size = 13
+  size = 16,
+  className
 }: {
   state: PullRequestChipState
   size?: number
+  className?: string
 }) {
-  const props = { size, strokeWidth: 1.8, 'aria-hidden': true } as const
-  if (state === 'merged') return <GitMerge {...props} />
-  if (state === 'closed') return <GitPullRequestClosed {...props} />
-  if (state === 'draft') return <GitPullRequestDraft {...props} />
-  return <GitPullRequest {...props} />
+  const props = { size, className, 'aria-hidden': true } as const
+  if (state === 'merged') return <GitMergeIcon {...props} />
+  if (state === 'closed') return <GitPullRequestClosedIcon {...props} />
+  if (state === 'draft') return <GitPullRequestDraftIcon {...props} />
+  return <GitPullRequestIcon {...props} />
 }
 
 /**
@@ -95,6 +117,25 @@ export const PullRequestWatcher = memo(function PullRequestWatcher() {
   const branch = useAppStore((state) => state.git?.branch)
   const isRepo = useAppStore((state) => state.git?.isRepo)
   const refreshPullRequest = useAppStore((state) => state.refreshPullRequest)
+  const created = useAppStore((state) => state.createdPullRequests[draftKeyOf(state)])
+  const refreshCreated = useAppStore((state) => state.refreshCreatedPullRequests)
+
+  // Only the active conversation polls. Inactive rows refresh on mount.
+  useEffect(() => {
+    const urls = created?.flatMap((pr) => pr.url ? [pr.url] : []) ?? []
+    if (!urls.length) return
+    const refresh = () => {
+      if (!document.hidden) void refreshCreated(urls)
+    }
+    refresh()
+    window.addEventListener('focus', refresh)
+    const timer = window.setInterval(refresh, SESSION_PULL_REQUESTS_FRESH_MS)
+    return () => {
+      window.removeEventListener('focus', refresh)
+      window.clearInterval(timer)
+    }
+  }, [created, refreshCreated])
+
   // What the last effect run saw. The effect used to return while a run was
   // live, which skipped the mount and branch probes for the rest of the run.
   const previous = useRef<{
@@ -166,9 +207,7 @@ export const PullRequestChip = memo(function PullRequestChip() {
         void window.pi.shell.openExternal(pullRequest.url)
       }}
     >
-      <GitPullRequest size={13} strokeWidth={1.8} className="pr-chip__icon" aria-hidden="true" />
-      <span className="pr-chip__number">#{pullRequest.number}</span>
-      <span className="pr-chip__state">{stateLabel}</span>
+      <PullRequestStateGlyph state={state} size={13} className="pr-chip__icon" />
     </button>
   )
 })

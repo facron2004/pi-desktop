@@ -15,15 +15,14 @@
 
 /** Characters per second at the current distance from the full text. */
 export function revealSpeed(charsBehind: number): number {
-  if (charsBehind > 1200) return 2400
-  // At 120 Hz even three characters per frame outrun 220 chars/s. Start
-  // catching up as the queue grows, aiming to drain about 1/4 per 60 Hz
-  // frame (1/8 at 120 Hz), within the existing small and medium speeds.
-  return Math.min(800, Math.max(220, charsBehind * 15))
+  // Spread small batches out. For sustained fast output let the rate rise
+  // continuously with the queue instead of jumping 3x at 1,200 characters.
+  const pace = Math.min(charsBehind * 14, 480 + charsBehind * 6)
+  return Math.min(4800, Math.max(150, pace))
 }
 
-// This much queued text takes at least a second at the fastest live pace.
 const MAX_SETTLED_REVEAL_CHARS = 2400
+const SETTLED_TAIL_MS = 280
 
 /**
  * Advance the visible character count by one frame.
@@ -32,10 +31,20 @@ const MAX_SETTLED_REVEAL_CHARS = 2400
  * after a stalled frame. Once the text is final, show a large backlog in full
  * so the reader can use the answer as soon as it is available.
  */
-export function advanceReveal(shown: number, target: number, elapsedMs: number, streaming: boolean): number {
+export function advanceReveal(
+  shown: number,
+  target: number,
+  elapsedMs: number,
+  streaming: boolean,
+  settledMs = 0
+): number {
   if (shown >= target) return target
-  if (!streaming && target - shown > MAX_SETTLED_REVEAL_CHARS) return target
-  const elapsed = Math.min(64, Math.max(0, elapsedMs))
-  const step = Math.max(1, Math.round((revealSpeed(target - shown) * elapsed) / 1000))
+  const behind = target - shown
+  if (!streaming && (behind > MAX_SETTLED_REVEAL_CHARS || settledMs >= SETTLED_TAIL_MS)) return target
+  const elapsed = Math.min(32, Math.max(0, elapsedMs))
+  // Keep the first post-stream frame at the live pace, then distribute the
+  // remainder over the time left. A slow paint still counts toward the deadline.
+  const minimum = streaming || settledMs <= 0 ? 0 : behind * elapsed / (SETTLED_TAIL_MS - settledMs + elapsed)
+  const step = Math.max(1, Math.ceil(minimum), Math.round((revealSpeed(behind) * elapsed) / 1000))
   return Math.min(target, shown + step)
 }

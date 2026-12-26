@@ -1,6 +1,8 @@
-import type { SidebarArchiveFilter, SidebarSortBy, SessionMeta } from '@shared/types'
+import { isSideSessionKey, type SidebarArchiveFilter, type SidebarSortBy, type SessionMeta } from '@shared/types'
 import { archiveSessionKey } from '@shared/session-archive'
-import { basename, normalisePathKey } from './path'
+import { basename, normalisePathKey, samePath } from './path'
+import { sessionByPath } from './live-sessions'
+import { sessionIndicator } from './session-indicator'
 
 /** The newest activity a project has, from its own metadata or its conversations. */
 function latestActivity(project: { lastOpenedAt: number; sessions: SessionMeta[] }): number {
@@ -10,6 +12,16 @@ function latestActivity(project: { lastOpenedAt: number; sessions: SessionMeta[]
     if (at > latest) latest = at
   }
   return latest
+}
+
+const archiveKeyCache = new WeakMap<SessionMeta, { file: string; key: string }>()
+
+function archiveKeyOf(session: SessionMeta): string {
+  const cached = archiveKeyCache.get(session)
+  if (cached && cached.file === session.file) return cached.key
+  const key = archiveSessionKey(session.file)
+  archiveKeyCache.set(session, { file: session.file, key })
+  return key
 }
 
 /**
@@ -22,11 +34,14 @@ export function filterByArchive<Session extends SessionMeta>(
   archived: ReadonlySet<string>,
   mode: SidebarArchiveFilter
 ): Session[] {
-  if (mode === 'all') return [...sessions]
+  if (mode === 'all') return sessions.slice()
+  if (archived.size === 0) return mode === 'archived' ? [] : sessions.slice()
   // Settings keeps the original spelling; compare canonicalised keys on both
   // sides so a backslash or drive-letter difference cannot hide an archive.
-  const archivedKeys = new Set(Array.from(archived, archiveSessionKey))
-  return sessions.filter((session) => archivedKeys.has(archiveSessionKey(session.file)) === (mode === 'archived'))
+  const archivedKeys = new Set<string>()
+  for (const entry of archived) archivedKeys.add(archiveSessionKey(entry))
+  const wantArchived = mode === 'archived'
+  return sessions.filter((session) => archivedKeys.has(archiveKeyOf(session)) === wantArchived)
 }
 
 /**
@@ -39,14 +54,17 @@ export function sortByMode<
   Project extends { lastOpenedAt: number; sessions: Session[] }
 >(projects: readonly Project[], mode: SidebarSortBy): Project[] {
   if (mode === 'manual') return [...projects]
-  return projects
-    .map((project) => ({
-      ...project,
-      sessions: [...project.sessions].sort((a, b) =>
-        (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0)
-      )
-    }))
-    .sort((a, b) => latestActivity(b) - latestActivity(a) || a.sessions.length - b.sessions.length) as Project[]
+  const decorated = projects.map((project) => {
+    const sessions = [...project.sessions].sort((a, b) =>
+      (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0)
+    )
+    const cloned = { ...project, sessions } as Project
+    return { project: cloned, latest: latestActivity(cloned) }
+  })
+  decorated.sort(
+    (a, b) => b.latest - a.latest || a.project.sessions.length - b.project.sessions.length
+  )
+  return decorated.map((entry) => entry.project)
 }
 
 /**
@@ -135,7 +153,11 @@ export function groupArchivedByProject<Session extends SessionMeta>(
     order?: readonly string[]
   }
 ): ArchivedProjectGroup<Session>[] {
-  const order = (options.order ?? []).map((path) => normalisePathKey(path))
+  const orderRank = new Map<string, number>()
+  for (const [index, path] of (options.order ?? []).entries()) {
+    const key = normalisePathKey(path)
+    if (!orderRank.has(key)) orderRank.set(key, index)
+  }
   const groups = new Map<string, ArchivedProjectGroup<Session>>()
   for (const session of sessions) {
     const finished = session.cwd
@@ -152,22 +174,86 @@ export function groupArchivedByProject<Session extends SessionMeta>(
     }
     group.sessions.push(session)
   }
-  const newest = (group: ArchivedProjectGroup<Session>): number =>
-    group.sessions.reduce(
-      (at, session) => Math.max(at, session.updatedAt || session.createdAt || 0),
-      0
-    )
-  return [...groups.values()]
-    .map((group) => ({ ...group, sessions: flatSessions(group.sessions) }))
-    .sort((left, right) => {
-      // Chats with no folder are their own block and always close the list.
-      if (left.key === '') return right.key === '' ? 0 : 1
-      if (right.key === '') return -1
-      const leftRank = order.indexOf(left.key)
-      const rightRank = order.indexOf(right.key)
-      const leftPlace = leftRank === -1 ? Number.POSITIVE_INFINITY : leftRank
-      const rightPlace = rightRank === -1 ? Number.POSITIVE_INFINITY : rightRank
-      if (leftPlace !== rightPlace) return leftPlace - rightPlace
-      return newest(right) - newest(left) || left.name.localeCompare(right.name)
+  const decorated = [...groups.values()].map((group) => {
+    const sorted = flatSessions(group.sessions)
+    const newest = sorted[0] ? (sorted[0].updatedAt || sorted[0].createdAt || 0) : 0
+    const rank = orderRank.get(group.key) ?? Number.POSITIVE_INFINITY
+    return {
+      group: { ...group, sessions: sorted },
+      newest,
+      rank
+    }
+  })
+  decorated.sort((left, right) => {
+    // Chats with no folder are their own block and always close the list.
+    if (left.group.key === '') return right.group.key === '' ? 0 : 1
+    if (right.group.key === '') return -1
+    if (left.rank !== right.rank) return left.rank - right.rank
+    return right.newest - left.newest || left.group.name.localeCompare(right.group.name)
+  })
+  return decorated.map((entry) => entry.group)
+}
+
+export interface AttentionThreadLike {
+  isStreaming: boolean
+  notice?: 'error' | 'unread'
+  uiRequest?: unknown
+  uiRequests?: readonly unknown[]
+  status: { cwd?: string }
+}
+
+/**
+ * Compact signature of every non-idle conversation and its owning project.
+ *
+ * Uses `sessionByPath` (WeakMap-indexed on `sessions`) instead of rebuilding a
+ * full `cwdByFile` map over all 6,000 sessions on every `threadsMetaVersion`
+ * or `sessionNotices` change.
+ */
+export function buildAttentionSignature(
+  sessions: readonly SessionMeta[],
+  threads: Readonly<Record<string, AttentionThreadLike>>,
+  workspacePath: string | undefined,
+  sessionNotices: Readonly<Record<string, 'error' | 'unread'>>,
+  archivedFiles: ReadonlySet<string>,
+  projectlessRoot?: string
+): string {
+  // A projectless chat's folder is not a project, so it can carry no project
+  // mark. Without this a live chat with no project painted one on a "chats"
+  // folder the reader never made.
+  const withoutProjectless = (value: string | undefined): string | undefined =>
+    value && projectlessRoot && samePath(value, projectlessRoot) ? undefined : value
+  const hasArchived = archivedFiles.size > 0
+  const rows: string[] = []
+  const seen = new Set<string>()
+  for (const [key, thread] of Object.entries(threads)) {
+    if (isSideSessionKey(key)) continue
+    if (hasArchived && archivedFiles.has(archiveSessionKey(key))) continue
+    const needsInput = Boolean(thread.uiRequest || thread.uiRequests?.length)
+    const indicator = sessionIndicator({
+      isStreaming: thread.isStreaming,
+      notice: thread.notice,
+      needsInput
     })
+    if (indicator === 'idle') continue
+    seen.add(key)
+    const cwd = withoutProjectless(
+      thread.status.cwd ||
+        sessionByPath(sessions, key)?.cwd ||
+        (key.startsWith('draft:') ? workspacePath : undefined)
+    )
+    const cwdKey = cwd ? normalisePathKey(cwd) : ''
+    rows.push(`${key}\u0000${indicator}\u0000${cwdKey}`)
+  }
+  // A mark that outlived its thread (the app restarted before the reader
+  // opened the conversation) still has to reach the row and its project.
+  for (const [file, notice] of Object.entries(sessionNotices)) {
+    if (seen.has(file)) continue
+    if (isSideSessionKey(file)) continue
+    if (hasArchived && archivedFiles.has(archiveSessionKey(file))) continue
+    const cwd = withoutProjectless(sessionByPath(sessions, file)?.cwd)
+    rows.push(`${file}\u0000${notice}\u0000${cwd ? normalisePathKey(cwd) : ''}`)
+  }
+  if (rows.length === 0) return ''
+  rows.sort()
+  return rows.join('\u0001')
 }

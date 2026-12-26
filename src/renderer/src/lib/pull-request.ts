@@ -1,8 +1,30 @@
-import type { GitPullRequest } from '@shared/types'
+import type { GitPullRequest, GitPullRequestReading } from '@shared/types'
+import type { CreatedPullRequest } from './created-pull-requests'
 import { normalisePathKey } from './path'
 
 /** The state the chip prints: a draft is open on GitHub, but it is not ready. */
+export type PullRequestView = Omit<GitPullRequest, 'state'> & { state?: GitPullRequest['state'] }
 export type PullRequestChipState = GitPullRequest['state'] | 'draft'
+
+/** A successful create proves submission, even before GitHub answers.
+ * Only a reading of that exact page can supply its current state. */
+export function createdPullRequestViews(
+  entries: readonly CreatedPullRequest[],
+  readings: Record<string, GitPullRequestReading>,
+  branch?: Pick<GitPullRequestReading, 'pullRequest' | 'status'>
+): PullRequestView[] {
+  const views: PullRequestView[] = []
+  for (const entry of entries) {
+    const reading = entry.url ? readings[entry.url] : branch
+    const pr = reading?.status === 'found' ? reading.pullRequest : undefined
+    if (pr?.number === entry.number && (!entry.url || pr.url.toLowerCase() === entry.url.toLowerCase())) {
+      views.push(pr)
+    } else if (entry.url && pullRequestRepoOf(entry.url)) {
+      views.push({ number: entry.number, url: entry.url, title: '', isDraft: false })
+    }
+  }
+  return views.reverse()
+}
 
 /**
  * The key one conversation folder's pull-request reading is kept under.
@@ -30,6 +52,7 @@ export function pullRequestRepoOf(url: string): string | undefined {
     return undefined
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return undefined
+  if (parsed.username || parsed.password) return undefined
   const match = /^\/([^/]+)\/([^/]+)\/pull\/\d+\/?$/.exec(parsed.pathname)
   return match ? `${match[1]}/${match[2]}` : undefined
 }
@@ -52,8 +75,10 @@ export function pullRequestKeyOf(workspacePath: string | undefined, branch: stri
  * for one still being written: it is a draft until it is closed, and a closed
  * draft reads as closed.
  */
+export function pullRequestStateOf(pr: Pick<GitPullRequest, 'state' | 'isDraft'>): PullRequestChipState
+export function pullRequestStateOf(pr: Pick<PullRequestView, 'state' | 'isDraft'>): PullRequestChipState | undefined
 export function pullRequestStateOf(
-  pullRequest: Pick<GitPullRequest, 'state' | 'isDraft'>
-): PullRequestChipState {
+  pullRequest: Pick<PullRequestView, 'state' | 'isDraft'>
+): PullRequestChipState | undefined {
   return pullRequest.state === 'open' && pullRequest.isDraft ? 'draft' : pullRequest.state
 }

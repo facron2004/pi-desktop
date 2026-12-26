@@ -52,8 +52,8 @@ import type { SessionNotice } from '../lib/session-indicator'
 import { withTimeout } from '../lib/with-timeout'
 import { loadSessionNotices, saveSessionNotices } from '../lib/session-notices'
 import {
-  commandCreatesPullRequest,
-  createdPullRequestOf,
+  createdPullRequestFromTool,
+  mergeCreatedPullRequests,
   createdPullRequestsInItems,
   loadCreatedPullRequests,
   saveCreatedPullRequests
@@ -70,6 +70,7 @@ import {
   clearOpeningPrompt,
   clearPendingPrompts,
   clearStagedSideTurnRefs,
+  indexedToolPosition,
   itemsFromMessages,
   lastAssistantText,
   markAborted,
@@ -1036,14 +1037,27 @@ export interface AppStore {
   threadsMetaVersion: number
   /**
    * Monotonic counter bumped only when the active thread changes/hydrates/clears
-   * or a tool item in the active thread changes — never on pure text/thinking deltas.
+   * or a tool item's lifecycle/details in the active thread changes — never on
+   * pure text/thinking deltas or streaming bash stdout progress chunks.
    */
   activeToolsRevision: number
   /**
-   * Monotonic counter bumped when any thread's tool items change (or thread keys
-   * change) — lets cross-session views such as SubagentPanel ignore 60fps text deltas.
+   * Monotonic counter bumped when any thread's tool lifecycle/details change
+   * (or thread keys change) — lets cross-session views such as SubagentPanel
+   * ignore 60fps text deltas and streaming bash stdout progress chunks.
    */
   threadsToolsRevision: number
+  /**
+   * Monotonic counter bumped when active-thread tool/command streaming output
+   * (`progress` / inline `output`) or lifecycle changes — subscribed by
+   * CommandsPanel detail views without waking UsageBar/TaskPanel/InspectorPanel.
+   */
+  activeToolProgressRevision: number
+  /**
+   * Monotonic counter bumped when any thread's tool/command streaming output
+   * or lifecycle changes.
+   */
+  threadsToolProgressRevision: number
   /**
    * Monotonic counter bumped only when `sideSessionKey` changes, hydrates, or a
    * tool item inside the active Side Chat thread changes — never on Main deltas
@@ -1717,6 +1731,7 @@ let gitLineCountsInFlight: { epoch: number; mutation: number; promise: Promise<v
 export const PULL_REQUEST_FRESH_MS = 30_000
 /** How long the sidebar's per-folder readings are trusted before re-probing. */
 export const SESSION_PULL_REQUESTS_FRESH_MS = 60_000
+const createdPullRequestReads = new Set<string>()
 // The composer's ghost-text guess. `pending` names the one conversation whose
 // model call is in flight, so an edit or a switch there invalidates its answer
 // instead of letting it land on a box the reader has already moved on from.
@@ -2855,12 +2870,13 @@ function hasThreadsMetaChange(
 }
 
 /**
- * Whether an item's arrival, departure or lifecycle moved.
+ * Whether an item's arrival, departure, lifecycle, or structured details moved.
  *
- * A tool row bumps on any change, which is what a command card needs. An inline
- * `!` command streams its output through the same array, so comparing identity
- * would bump the rail's revision on every chunk; only the fields that say how
- * the command is doing count here, and the output does not.
+ * Pure streaming output updates (`tool.progress` and inline `bash.output`) are
+ * tracked separately via `activeToolProgressRevision` so high-frequency stdout
+ * chunks do not wake UsageBar, TaskPanel, InspectorPanel, SwarmPanel, or
+ * ResourceManager. Subagent/swarm progress mutates `details`, so those still
+ * bump `activeToolsRevision`.
  */
 function workItemChanged(prev: ThreadItem | undefined, next: ThreadItem | undefined): boolean {
   // A row appearing or going away is only work if it is a tool call or an
@@ -2868,7 +2884,32 @@ function workItemChanged(prev: ThreadItem | undefined, next: ThreadItem | undefi
   if (!prev || !next) {
     return [prev?.kind, next?.kind].some((kind) => kind === 'tool' || kind === 'bash')
   }
-  if (prev.kind === 'tool' || next.kind === 'tool') return true
+  if (prev === next) return false
+  if (prev.kind === 'tool' || next.kind === 'tool') {
+    if (prev.kind !== 'tool' || next.kind !== 'tool') return true
+    return (
+      prev.id !== next.id ||
+      prev.toolCallId !== next.toolCallId ||
+      prev.toolName !== next.toolName ||
+      prev.status !== next.status ||
+      prev.args !== next.args ||
+      prev.result !== next.result ||
+      prev.details !== next.details ||
+      prev.isError !== next.isError ||
+      prev.durationMs !== next.durationMs ||
+      prev.exitCode !== next.exitCode ||
+      prev.interrupted !== next.interrupted ||
+      prev.resultTruncated !== next.resultTruncated ||
+      prev.resultChars !== next.resultChars ||
+      prev.resultLoading !== next.resultLoading ||
+      prev.resultLoadFailed !== next.resultLoadFailed ||
+      prev.detailsTruncated !== next.detailsTruncated ||
+      prev.startedAt !== next.startedAt ||
+      prev.finishedAt !== next.finishedAt ||
+      prev.timestamp !== next.timestamp ||
+      prev.runId !== next.runId
+    )
+  }
   if (prev.kind !== 'bash' || next.kind !== 'bash') return false
   return (
     prev.exitCode !== next.exitCode ||
@@ -2880,7 +2921,16 @@ function workItemChanged(prev: ThreadItem | undefined, next: ThreadItem | undefi
   )
 }
 
-function hasToolItemChange(
+function workItemProgressChanged(prev: ThreadItem | undefined, next: ThreadItem | undefined): boolean {
+  if (prev === next) return false
+  if (workItemChanged(prev, next)) return true
+  if (!prev || !next) return false
+  if (prev.kind === 'tool' && next.kind === 'tool') return prev.progress !== next.progress
+  if (prev.kind === 'bash' && next.kind === 'bash') return prev.output !== next.output
+  return false
+}
+
+export function hasToolItemChange(
   prevItems: readonly ThreadItem[],
   nextItems: readonly ThreadItem[]
 ): boolean {
@@ -2896,6 +2946,26 @@ function hasToolItemChange(
   const end = Math.min(prevItems.length, nextItems.length)
   for (let index = 0; index < end; index += 1) {
     if (workItemChanged(prevItems[index], nextItems[index])) return true
+  }
+  return prevItems.length !== nextItems.length
+}
+
+export function hasToolProgressChange(
+  prevItems: readonly ThreadItem[],
+  nextItems: readonly ThreadItem[]
+): boolean {
+  if (prevItems === nextItems) return false
+  const firstDiff = changedThreadItemsFrom(nextItems as ThreadItem[], prevItems as ThreadItem[])
+  if (firstDiff !== undefined) {
+    const end = Math.max(prevItems.length, nextItems.length)
+    for (let index = firstDiff; index < end; index += 1) {
+      if (workItemProgressChanged(prevItems[index], nextItems[index])) return true
+    }
+    return false
+  }
+  const end = Math.min(prevItems.length, nextItems.length)
+  for (let index = 0; index < end; index += 1) {
+    if (workItemProgressChanged(prevItems[index], nextItems[index])) return true
   }
   return prevItems.length !== nextItems.length
 }
@@ -2922,9 +2992,32 @@ function hasThreadsToolsChange(
   return prevMainCount !== nextMainCount
 }
 
+function hasThreadsToolProgressChange(
+  prevThreads: Readonly<Record<string, SessionThread>>,
+  nextThreads: Readonly<Record<string, SessionThread>>
+): boolean {
+  if (prevThreads === nextThreads) return false
+  let prevMainCount = 0
+  for (const key in prevThreads) {
+    if (!isSideSessionKey(key)) prevMainCount += 1
+  }
+  let nextMainCount = 0
+  for (const key in nextThreads) {
+    if (isSideSessionKey(key)) continue
+    nextMainCount += 1
+    if (!(key in prevThreads)) return true
+    const prevThread = prevThreads[key]
+    const nextThread = nextThreads[key]
+    if (prevThread === nextThread || prevThread.items === nextThread.items) continue
+    if (hasToolProgressChange(prevThread.items, nextThread.items)) return true
+  }
+  return prevMainCount !== nextMainCount
+}
+
 interface RevisionOptions {
   activeThreadHydrated?: boolean
   toolChangedHint?: boolean
+  toolProgressChangedHint?: boolean
   sideThreadHydrated?: boolean
   sideToolChangedHint?: boolean
 }
@@ -2958,11 +3051,26 @@ function withRevisions(
         : hasToolItemChange(prev.items, patch.items)
   }
 
+  let bumpToolProgress = bumpTools
+  if (!bumpToolProgress && 'items' in patch && patch.items !== undefined && patch.items !== prev.items) {
+    bumpToolProgress =
+      options?.toolProgressChangedHint !== undefined
+        ? options.toolProgressChangedHint
+        : hasToolProgressChange(prev.items, patch.items)
+  }
+
   const bumpThreadsTools =
     bumpTools ||
     ('threads' in patch &&
       patch.threads !== undefined &&
       hasThreadsToolsChange(prev.threads, patch.threads))
+
+  const bumpThreadsToolProgress =
+    bumpThreadsTools ||
+    bumpToolProgress ||
+    ('threads' in patch &&
+      patch.threads !== undefined &&
+      hasThreadsToolProgressChange(prev.threads, patch.threads))
 
   const prevSideRaw = prev.sideSessionKey
   const nextSideRaw = 'sideSessionKey' in patch ? patch.sideSessionKey : prev.sideSessionKey
@@ -2980,12 +3088,25 @@ function withRevisions(
     }
   }
 
-  if (!bumpMeta && !bumpTools && !bumpThreadsTools && !bumpSideTools) return patch
+  if (
+    !bumpMeta &&
+    !bumpTools &&
+    !bumpThreadsTools &&
+    !bumpToolProgress &&
+    !bumpThreadsToolProgress &&
+    !bumpSideTools
+  ) {
+    return patch
+  }
   return {
     ...patch,
     ...(bumpMeta ? { threadsMetaVersion: prev.threadsMetaVersion + 1 } : {}),
     ...(bumpTools ? { activeToolsRevision: prev.activeToolsRevision + 1 } : {}),
     ...(bumpThreadsTools ? { threadsToolsRevision: prev.threadsToolsRevision + 1 } : {}),
+    ...(bumpToolProgress ? { activeToolProgressRevision: prev.activeToolProgressRevision + 1 } : {}),
+    ...(bumpThreadsToolProgress
+      ? { threadsToolProgressRevision: prev.threadsToolProgressRevision + 1 }
+      : {}),
     ...(bumpSideTools ? { sideToolsRevision: prev.sideToolsRevision + 1 } : {})
   }
 }
@@ -3063,6 +3184,8 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
   threadsMetaVersion: 0,
   activeToolsRevision: 0,
   threadsToolsRevision: 0,
+  activeToolProgressRevision: 0,
+  threadsToolProgressRevision: 0,
   sideToolsRevision: 0,
   sideChatOpen: false,
   sideNotices: {},
@@ -4479,10 +4602,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
         } else {
           commit({ threads, ...clearHydrating })
         }
-        // A session whose attribution was written before the index kept pages
-        // still holds the create's output; opening it once fills the page in,
-        // so the row can read a pull request opened in another repository.
-        backfillCreatedPullRequests(file, next.items, set, get)
+        backfillCreatedPullRequests(file, next.items, set, get, result.originalSession === true)
       } catch (error) {
         // `openWorkspace` fires this read without awaiting it; a rejected read
         // must surface on the conversation instead of becoming an unhandled
@@ -8455,7 +8575,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     for (const raw of urls) {
       if (typeof raw !== 'string') continue
       const url = raw.trim()
-      if (!url || seen.has(url)) continue
+      if (!url || seen.has(url) || createdPullRequestReads.has(url)) continue
       seen.add(url)
       // Each page answers for itself: the freshness of one reading must not
       // make another page's older reading look new.
@@ -8464,6 +8584,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       asked.push(url)
     }
     if (asked.length === 0) return
+    for (const url of asked) createdPullRequestReads.add(url)
     try {
       const readings = await bridge.pullRequestsByUrl(asked)
       set((state) => {
@@ -8485,6 +8606,8 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       })
     } catch {
       // A bridge that failed is not news: the row keeps its mark.
+    } finally {
+      for (const url of asked) createdPullRequestReads.delete(url)
     }
   },
 
@@ -9679,31 +9802,6 @@ function bindSet(
   }
 }
 
-/**
- * Merge created pull requests into one conversation's index.
- *
- * An entry is identified by its number: a page found later (the transcript's
- * backfill, or a live event that carried the URL) replaces the bare number
- * written by an older build. Entries are otherwise appended in the order the
- * conversation opened them.
- */
-function mergeCreatedPullRequests(
-  current: readonly CreatedPullRequest[] | undefined,
-  incoming: readonly CreatedPullRequest[]
-): CreatedPullRequest[] {
-  const merged = [...(current ?? [])]
-  for (const created of incoming) {
-    const at = merged.findIndex((entry) => entry.number === created.number)
-    if (at < 0) {
-      merged.push(created)
-      continue
-    }
-    // A number with no page can gain one; it never loses the one it has.
-    if (created.url && merged[at].url !== created.url) merged[at] = created
-  }
-  return merged
-}
-
 function sameCreatedPullRequests(
   a: readonly CreatedPullRequest[],
   b: readonly CreatedPullRequest[]
@@ -9725,8 +9823,6 @@ function rememberCreatedPullRequest(
 ): void {
   const index = get().createdPullRequests
   const current = index[key] ?? []
-  const existing = current.find((entry) => entry.number === created.number)
-  if (existing && (!created.url || existing.url === created.url)) return
   const next = mergeCreatedPullRequests(current, [created])
   if (sameCreatedPullRequests(current, next)) return
   const createdPullRequests = { ...index, [key]: next }
@@ -9735,33 +9831,24 @@ function rememberCreatedPullRequest(
 }
 
 /**
- * Fill the pages of a conversation's created pull requests from its transcript.
- *
- * A session written before the index kept pages recorded only numbers; the
- * create's own output is still in the transcript, so opening the conversation
- * once gives the row the page it needs to read a pull request from another
- * repository. It only enriches numbers the index already names: a fork or a
- * duplicate copies the transcript's create output without ever running the
- * command, and must not claim the original conversation's pull request.
+ * Old builds missed structured tool results entirely. Rebuild the missing
+ * index on original sessions only. Forks can enrich an existing attribution
+ * but must not inherit the parent's creations from copied messages.
  */
 function backfillCreatedPullRequests(
   key: string,
   items: readonly ThreadItem[],
   set: SetState,
-  get: GetState
+  get: GetState,
+  originalSession: boolean
 ): void {
-  const found = createdPullRequestsInItems(items)
-  if (found.length === 0) return
   const current = get().createdPullRequests[key] ?? []
-  if (current.length === 0) return
-  const pages = new Map(
-    found.filter((entry) => entry.url).map((entry) => [entry.number, entry.url as string])
-  )
-  const next = current.map((entry) =>
-    entry.url === undefined && pages.has(entry.number)
-      ? { number: entry.number, url: pages.get(entry.number) }
-      : entry
-  )
+  if (!originalSession && !current.some((entry) => !entry.url)) return
+  const found = createdPullRequestsInItems(items)
+  if (!found.length) return
+  const next = originalSession
+    ? mergeCreatedPullRequests(found, current)
+    : current.map((entry) => entry.url ? entry : found.find((pr) => pr.number === entry.number) ?? entry)
   if (sameCreatedPullRequests(current, next)) return
   const createdPullRequests = { ...get().createdPullRequests, [key]: next }
   saveCreatedPullRequests(createdPullRequests)
@@ -10322,6 +10409,7 @@ function drainPending(onlyKey?: string): void {
     let nextThreads: Record<string, SessionThread> | undefined
     let activeItemsPatch: { items: ThreadItem[] } | undefined
     let toolChangedHint: boolean | undefined
+    let toolProgressChangedHint: boolean | undefined
     let sideToolChangedHint: boolean | undefined
 
     for (const [rawKey, batch] of entries) {
@@ -10346,6 +10434,7 @@ function drainPending(onlyKey?: string): void {
       if (!key || key === currentViewKey || (currentViewCanonical && key === currentViewCanonical)) {
         activeItemsPatch = { items: nextItems }
         toolChangedHint = hasToolItemChange(state.items, nextItems)
+        toolProgressChangedHint = toolChangedHint || hasToolProgressChange(state.items, nextItems)
       }
       if (currentSideCanonical && key === currentSideCanonical) {
         sideToolChangedHint = hasToolItemChange(
@@ -10363,7 +10452,7 @@ function drainPending(onlyKey?: string): void {
         ...(activeItemsPatch ?? {}),
         ...(nextThreads ? { threads: nextThreads } : {})
       },
-      { toolChangedHint, sideToolChangedHint }
+      { toolChangedHint, toolProgressChangedHint, sideToolChangedHint }
     )
   })
 }
@@ -11267,34 +11356,6 @@ function handleEvent(
           : undefined
         const terminal = existing?.kind === 'tool' &&
           (existing.status === 'ok' || existing.status === 'error' || existing.status === 'aborted')
-        // A successful `gh pr create` attributes the pull request to this
-        // conversation. The branch's pull request is not evidence on its own:
-        // every conversation in the folder shares the branch, and only the run
-        // that opened it knows which one it was.
-        if (
-          !terminal &&
-          existing?.kind === 'tool' &&
-          !event.isError &&
-          commandCreatesPullRequest(existing.toolName, existing.args)
-        ) {
-          const created = createdPullRequestOf(
-            typeof event.result === 'string' ? event.result : ''
-          )
-          const ownerKey = threadKey(owner ?? viewKeyOf(get()) ?? '')
-          if (created && ownerKey) {
-            // The attribution lives in the store beside the threads, so a
-            // background conversation's create must write through the real
-            // setter; the bound one only carries its own thread.
-            rememberCreatedPullRequest(ownerKey, created, realSet ?? set, realGet ?? get)
-            // The row reads the page the create printed, which also answers
-            // for a pull request opened in another repository than the
-            // conversation's own folder. Read it now so the mark is there
-            // when the turn settles, not when the row is next remounted.
-            if (created.url) {
-              void get().refreshCreatedPullRequests([created.url], { maxAgeMs: 0 })
-            }
-          }
-        }
         const startedMonotonicAt = toolCallId ? takeToolStart(timingKey, toolCallId) : undefined
         if (!terminal && toolCallId) {
           const supplied = typeof event.durationMs === 'number' &&
@@ -11346,7 +11407,23 @@ function handleEvent(
         }))
       }
       if (event.type === 'tool_execution_end') {
-        const still = get().items.some((item) => item.kind === 'tool' && item.status === 'running')
+        // The reducer has already normalized Pi's {content: [...]} result,
+        // including the command recorded on the matching tool start. Use
+        // exactly the same evidence here and on transcript replay.
+        const items = get().items
+        const id = typeof event.toolCallId === 'string' ? event.toolCallId : ''
+        if (id && !event.isError) {
+          const index = indexedToolPosition(items, id) ??
+            items.findLastIndex((item) => item.kind === 'tool' && item.toolCallId === id)
+          const item = items[index]
+          const created = item?.kind === 'tool' ? createdPullRequestFromTool(item) : undefined
+          const ownerKey = threadKey(owner ?? viewKeyOf(get()) ?? '')
+          if (created && ownerKey) {
+            rememberCreatedPullRequest(ownerKey, created, realSet ?? set, realGet ?? get)
+            if (created.url) void get().refreshCreatedPullRequests([created.url], { maxAgeMs: 0 })
+          }
+        }
+        const still = items.some((item) => item.kind === 'tool' && item.status === 'running')
         set((state) => ({
           run: {
             ...state.run,

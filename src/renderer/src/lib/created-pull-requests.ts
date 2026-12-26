@@ -15,7 +15,7 @@
  * The value is the smallest thing that answers the row's question, so the
  * storage stays a few bytes per conversation and never grows with history:
  * the entry is dropped when the conversation itself is deleted, and a
- * conversation's own later creation simply replaces its earlier one.
+ * conversation can keep several pages, including the same number in two repos.
  */
 export const CREATED_PULL_REQUESTS_STORAGE_KEY = 'pi-desktop.created-pull-requests.v1'
 
@@ -30,6 +30,21 @@ export interface CreatedPullRequest {
   number: number
   /** The pull request's page, when the create's output carried one. */
   url?: string
+}
+
+/** Upgrade legacy numbers in place. Two known pages must match by URL. */
+export function mergeCreatedPullRequests(
+  current: readonly CreatedPullRequest[] | undefined,
+  incoming: readonly CreatedPullRequest[]
+): CreatedPullRequest[] {
+  const merged = [...(current ?? [])]
+  for (const entry of incoming) {
+    const index = merged.findIndex((prior) => prior.number === entry.number &&
+      (!prior.url || !entry.url || prior.url.toLowerCase() === entry.url.toLowerCase()))
+    if (index < 0) merged.push(entry)
+    else if (entry.url && !merged[index].url) merged[index] = entry
+  }
+  return merged
 }
 
 function browserStorage(): CreatedStorage | undefined {
@@ -65,14 +80,9 @@ export function loadCreatedPullRequests(
     for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
       if (!key || key.length > MAX_KEY_CHARS) continue
       if (!Array.isArray(value)) continue
-      const found: CreatedPullRequest[] = []
-      const seen = new Set<number>()
-      for (const item of value) {
-        const created = createdEntryOf(item)
-        if (!created || seen.has(created.number)) continue
-        seen.add(created.number)
-        found.push(created)
-      }
+      const found = mergeCreatedPullRequests([], value.map(createdEntryOf).filter(
+        (entry): entry is CreatedPullRequest => entry !== undefined
+      ))
       if (found.length > 0) entries.push([key, found])
     }
     return Object.fromEntries(entries.slice(-MAX_ENTRIES))
@@ -108,7 +118,8 @@ export function createdPullRequestOf(output: string): CreatedPullRequest | undef
   const match = matches[matches.length - 1]
   const number = Number(match[1])
   if (!Number.isInteger(number) || number <= 0) return undefined
-  return { number, url: match[0].slice(0, MAX_URL_CHARS) }
+  if (match[0].length > MAX_URL_CHARS) return undefined
+  return { number, url: match[0] }
 }
 
 /** The number alone, for a caller that already knows the pull request's repo. */
@@ -126,7 +137,9 @@ export function createdPullRequestNumberOf(output: string): number | undefined {
 export function commandCreatesPullRequest(toolName: string, args: Record<string, unknown>): boolean {
   if (toolName !== 'bash' && toolName !== 'powershell') return false
   const command = typeof args.command === 'string' ? args.command : ''
-  return /\bgh\s+pr\s+create\b/.test(command)
+  // Match an invocation at a command boundary, including chains, shell
+  // assignments and PowerShell's call operator. Ignore prose and comments.
+  return /(?:^|[;&|(\n])\s*(?:\w+=[^\s;&|]+\s+)*(?:command\s+)?gh(?:\.exe)?\s+pr\s+create\b/i.test(command)
 }
 
 /** The smallest shape of a tool item this index reads (a stored transcript). */
@@ -137,6 +150,14 @@ interface ShellToolItem {
   status?: string
   result?: string
   isError?: boolean
+  exitCode?: number
+}
+
+export function createdPullRequestFromTool(item: ShellToolItem): CreatedPullRequest | undefined {
+  if (item.kind !== 'tool' || item.status !== 'ok' || item.isError || !item.toolName) return
+  if (typeof item.exitCode === 'number' && item.exitCode !== 0) return
+  if (!commandCreatesPullRequest(item.toolName, item.args ?? {})) return
+  return createdPullRequestOf(item.result ?? '')
 }
 
 /**
@@ -150,13 +171,12 @@ export function createdPullRequestsInItems(
   items: readonly ShellToolItem[]
 ): CreatedPullRequest[] {
   const found: CreatedPullRequest[] = []
-  const seen = new Set<number>()
+  const seen = new Set<string>()
   for (const item of items) {
-    if (item.kind !== 'tool' || item.status !== 'ok' || item.isError || !item.toolName) continue
-    if (!commandCreatesPullRequest(item.toolName, item.args ?? {})) continue
-    const created = createdPullRequestOf(item.result ?? '')
-    if (!created || seen.has(created.number)) continue
-    seen.add(created.number)
+    const created = createdPullRequestFromTool(item)
+    const page = created?.url?.toLowerCase()
+    if (!created || !page || seen.has(page)) continue
+    seen.add(page)
     found.push(created)
   }
   return found

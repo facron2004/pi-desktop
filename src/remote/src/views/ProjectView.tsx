@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type * as React from 'react'
 import { MessageSquarePlus, RefreshCw } from 'lucide-react'
 import { AppBar } from '../components/AppBar'
@@ -21,37 +21,17 @@ interface ProjectViewProps {
   workspaceId: string
 }
 
+/** Match the drawer page size so large projects never mount thousands of rows at once. */
+const PROJECT_PAGE_ROWS = 40
+
 /**
- * One project's conversations, with the box that starts a new one.
- *
- * The new-conversation box is always open above the list: starting a
- * conversation is the reason a phone opens this screen, and a two-step "New
- * chat" button made the one action cost a tap before the keyboard could even
- * appear. Its text is the store's draft under `new/<workspaceId>`, so backing
- * out of the project and returning does not throw away a half-written first
- * message.
+ * Isolated new-chat composer so typing a draft never re-renders the project's
+ * conversation list below it.
  */
-export function ProjectView({ workspaceId }: ProjectViewProps): React.JSX.Element {
-  const workspaces = useAppStore((state) => state.workspaces)
-  const workspace = workspaces.find((entry) => entry.id === workspaceId)
-  const navigate = useAppStore((state) => state.navigate)
-  // A stored last route can name a project the desktop removed. Painting a
-  // compose box and a fake title would turn that stale link into a page that
-  // can only fail; say what happened and offer the way home.
-  const missing = workspaces.length > 0 && !workspace
-  const sessions = useAppStore((state) => state.sessions[workspaceId])
-  const loading = useAppStore((state) => state.sessionsLoading[workspaceId] === true)
-  const error = useAppStore((state) => state.sessionsError[workspaceId] ?? '')
+const ProjectComposer = memo(function ProjectComposer({ workspaceId }: { workspaceId: string }) {
   const startError = useAppStore((state) => state.startConversationErrors[workspaceId] ?? '')
-  const activity = useAppStore((state) => state.activity)
-  const activityLoading = useAppStore((state) => state.activityLoading)
-  const seenAt = useAppStore((state) => state.seenAt)
-  const goBack = useAppStore((state) => state.goBack)
-  const loadSessions = useAppStore((state) => state.loadSessions)
-  const refreshProject = useAppStore((state) => state.refreshProject)
   const setDraft = useAppStore((state) => state.setDraft)
   const startConversation = useAppStore((state) => state.startConversation)
-  const openConversation = useAppStore((state) => state.openConversation)
 
   const draftKey = `new/${workspaceId}`
   const draft = useAppStore((state) => state.drafts[draftKey] ?? '')
@@ -59,30 +39,6 @@ export function ProjectView({ workspaceId }: ProjectViewProps): React.JSX.Elemen
   const [images, setImages] = useState<DraftImage[]>(() => loadAttachments(draftKey))
   const [picking, setPicking] = useState(false)
   const [attachError, setAttachError] = useState('')
-  const scrollRef = useRef<HTMLDivElement>(null)
-  const refresh = usePullToRefresh(scrollRef, () => refreshProject(workspaceId), loading || activityLoading)
-  const memoryKey = `project:${workspaceId}`
-
-  useLayoutEffect(() => {
-    const element = scrollRef.current
-    if (!element) return
-    element.scrollTop = readListMemory(memoryKey).scrollTop
-  }, [memoryKey])
-
-  useEffect(() => {
-    const element = scrollRef.current
-    return () => {
-      rememberList(memoryKey, {
-        query: '',
-        scrollTop: element?.scrollTop ?? 0
-      })
-    }
-  }, [memoryKey])
-
-  useEffect(() => {
-    const state = useAppStore.getState()
-    if (!state.sessions[workspaceId] && !state.sessionsLoading[workspaceId]) void loadSessions(workspaceId)
-  }, [workspaceId, loadSessions])
 
   useEffect(() => {
     setImages(loadAttachments(draftKey))
@@ -139,9 +95,99 @@ export function ProjectView({ workspaceId }: ProjectViewProps): React.JSX.Elemen
     }
   }
 
+  return (
+    <div className="m-newchat" data-newchat>
+      <Composer
+        value={draft}
+        onChange={(value) => setDraft(draftKey, value)}
+        onSend={() => void submit()}
+        busy={busy}
+        images={images}
+        onAddImages={(files) => void addImages(files)}
+        onRemoveImage={removeImage}
+        picking={picking}
+        attachError={attachError}
+        placeholder="在这个项目里做什么？"
+        inputId="remote-newchat"
+      />
+      {startError ? (
+        <p className="m-conv__error" role="alert">
+          {startError}
+        </p>
+      ) : null}
+    </div>
+  )
+})
+
+/**
+ * One project's conversations, with the box that starts a new one.
+ *
+ * The new-conversation box is always open above the list: starting a
+ * conversation is the reason a phone opens this screen, and a two-step "New
+ * chat" button made the one action cost a tap before the keyboard could even
+ * appear. Its text is the store's draft under `new/<workspaceId>`, so backing
+ * out of the project and returning does not throw away a half-written first
+ * message.
+ */
+export function ProjectView({ workspaceId }: ProjectViewProps): React.JSX.Element {
+  const workspaces = useAppStore((state) => state.workspaces)
+  const workspace = workspaces.find((entry) => entry.id === workspaceId)
+  const navigate = useAppStore((state) => state.navigate)
+  // A stored last route can name a project the desktop removed. Painting a
+  // compose box and a fake title would turn that stale link into a page that
+  // can only fail; say what happened and offer the way home.
+  const missing = workspaces.length > 0 && !workspace
+  const sessions = useAppStore((state) => state.sessions[workspaceId])
+  const loading = useAppStore((state) => state.sessionsLoading[workspaceId] === true)
+  const error = useAppStore((state) => state.sessionsError[workspaceId] ?? '')
+  const activity = useAppStore((state) => state.activity)
+  const activityLoading = useAppStore((state) => state.activityLoading)
+  const seenAt = useAppStore((state) => state.seenAt)
+  const goBack = useAppStore((state) => state.goBack)
+  const loadSessions = useAppStore((state) => state.loadSessions)
+  const refreshProject = useAppStore((state) => state.refreshProject)
+  const openConversation = useAppStore((state) => state.openConversation)
+
+  const [visibleCount, setVisibleCount] = useState(PROJECT_PAGE_ROWS)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const refresh = usePullToRefresh(scrollRef, () => refreshProject(workspaceId), loading || activityLoading)
+  const memoryKey = `project:${workspaceId}`
+
+  useEffect(() => {
+    setVisibleCount(PROJECT_PAGE_ROWS)
+  }, [workspaceId])
+
+  useLayoutEffect(() => {
+    const element = scrollRef.current
+    if (!element) return
+    element.scrollTop = readListMemory(memoryKey).scrollTop
+  }, [memoryKey])
+
+  useEffect(() => {
+    const element = scrollRef.current
+    return () => {
+      rememberList(memoryKey, {
+        query: '',
+        scrollTop: element?.scrollTop ?? 0
+      })
+    }
+  }, [memoryKey])
+
+  useEffect(() => {
+    const state = useAppStore.getState()
+    if (!state.sessions[workspaceId] && !state.sessionsLoading[workspaceId]) void loadSessions(workspaceId)
+  }, [workspaceId, loadSessions])
+
   const rows = sessions ?? []
-  const runFor = (sessionId: string) =>
-    activity?.runs.find((run) => run.workspaceId === workspaceId && run.sessionId === sessionId)
+  const runsBySession = useMemo(() => {
+    const map = new Map<string, NonNullable<typeof activity>['runs'][number]>()
+    if (!activity) return map
+    for (const run of activity.runs) {
+      if (run.workspaceId === workspaceId) map.set(run.sessionId, run)
+    }
+    return map
+  }, [activity, workspaceId])
+  const shown = rows.length > visibleCount ? rows.slice(0, visibleCount) : rows
   const title = workspace?.name ?? '项目'
 
   if (missing) {
@@ -204,26 +250,7 @@ export function ProjectView({ workspaceId }: ProjectViewProps): React.JSX.Elemen
           </div>
         ) : null}
 
-        <div className="m-newchat" data-newchat>
-          <Composer
-            value={draft}
-            onChange={(value) => setDraft(draftKey, value)}
-            onSend={() => void submit()}
-            busy={busy}
-            images={images}
-            onAddImages={(files) => void addImages(files)}
-            onRemoveImage={removeImage}
-            picking={picking}
-            attachError={attachError}
-            placeholder="在这个项目里做什么？"
-            inputId="remote-newchat"
-          />
-          {startError ? (
-            <p className="m-conv__error" role="alert">
-              {startError}
-            </p>
-          ) : null}
-        </div>
+        <ProjectComposer workspaceId={workspaceId} />
 
         {error && rows.length === 0 ? (
           <div className="m-list__state" role="alert">
@@ -249,8 +276,8 @@ export function ProjectView({ workspaceId }: ProjectViewProps): React.JSX.Elemen
           <section className="m-section">
             <h2 className="m-section__head">对话</h2>
             <div className="m-list">
-              {rows.map((session) => {
-                const run = runFor(session.id)
+              {shown.map((session) => {
+                const run = runsBySession.get(session.id)
                 return (
                   <SessionRow
                     key={session.id}
@@ -264,6 +291,15 @@ export function ProjectView({ workspaceId }: ProjectViewProps): React.JSX.Elemen
                   />
                 )
               })}
+              {shown.length < rows.length ? (
+                <button
+                  type="button"
+                  className="m-drawer__more"
+                  onClick={() => setVisibleCount((current) => current + PROJECT_PAGE_ROWS * 5)}
+                >
+                  再显示 {rows.length - shown.length} 个对话
+                </button>
+              ) : null}
             </div>
           </section>
         )}

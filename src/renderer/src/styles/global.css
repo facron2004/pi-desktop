@@ -5739,46 +5739,42 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   opacity: 1;
 }
 
-/* The pull request's state is its one colour: the glyph carries it, and the
-   word beside the number says the same thing for a reader who cannot see ink.
-   A draft is quiet on purpose — it is open, but not ready for review. */
-.pr-chip__number {
-  flex: 0 0 auto;
-  color: var(--text-strong);
-  font-variant-numeric: tabular-nums;
-}
-
-.pr-chip__state {
-  flex: 0 1 auto;
-  min-width: 0;
-  color: var(--text-muted);
-  text-transform: capitalize;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .composer__top-selectors .pr-chip {
-  flex: 0 0 auto;
-  /* The row can wrap, and within it the chip is the one reading bounded by its
-     own box rather than by the branch's name. */
-  max-width: min(240px, 40vw);
+  flex: 0 0 24px;
+  justify-content: center;
+  padding: 0;
+}
+
+/* GitHub Primer foreground tokens for Octicons: success, done, danger, muted.
+   https://primer.style/octicons/usage-guidelines/ (@primer/primitives 11.10.1) */
+:root {
+  --pr-open: #3fb950;
+  --pr-merged: #ab7df8;
+  --pr-closed: #f85149;
+  --pr-draft: #9198a1;
+}
+
+:root[data-theme='light'] {
+  --pr-open: #1a7f37;
+  --pr-merged: #8250df;
+  --pr-closed: #d1242f;
+  --pr-draft: #59636e;
 }
 
 .pr-chip[data-state='open'] .pr-chip__icon {
-  color: var(--status-success);
+  color: var(--pr-open);
 }
 
 .pr-chip[data-state='merged'] .pr-chip__icon {
-  color: var(--violet);
+  color: var(--pr-merged);
 }
 
 .pr-chip[data-state='closed'] .pr-chip__icon {
-  color: var(--status-danger);
+  color: var(--pr-closed);
 }
 
 .pr-chip[data-state='draft'] .pr-chip__icon {
-  color: var(--text-tertiary);
+  color: var(--pr-draft);
 }
 
 .project-chip__name {

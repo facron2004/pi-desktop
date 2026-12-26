@@ -1,8 +1,11 @@
 import { useLayoutEffect, useRef } from 'react'
 import { ArrowUp, ImagePlus, Square, X } from 'lucide-react'
+import { countComposerBreaks } from '@renderer/lib/composer-input'
 import type { DraftImage } from '../lib/attachments'
 
 const MAX_HEIGHT_PX = 150
+/** At 16px iOS font size, 8+ hard line breaks always reach the 150px height cap. */
+const CAPPED_BREAKS = 8
 
 interface ComposerProps {
   value: string
@@ -66,6 +69,7 @@ export function Composer({
 }: ComposerProps) {
   const ref = useRef<HTMLTextAreaElement>(null)
   const fileRef = useRef<HTMLInputElement>(null)
+  const resizeStateRef = useRef<{ capped: boolean; height: number }>({ capped: false, height: 0 })
   const attached = images ?? []
   const stopMode = running === true && value.trim().length === 0
   const canSend = value.trim().length > 0 && !busy && !disabled
@@ -74,12 +78,23 @@ export function Composer({
   useLayoutEffect(() => {
     const element = ref.current
     if (!element) return
+    const breaks = countComposerBreaks(value, CAPPED_BREAKS)
+    if (breaks >= CAPPED_BREAKS) {
+      if (!resizeStateRef.current.capped || resizeStateRef.current.height !== MAX_HEIGHT_PX) {
+        element.style.height = `${MAX_HEIGHT_PX}px`
+        element.style.overflowY = 'auto'
+        resizeStateRef.current = { capped: true, height: MAX_HEIGHT_PX }
+      }
+      return
+    }
     // Shrink first, so deleting a line gives the height back. `scrollHeight`
     // includes the padding, and the field is borderless, so it is the height.
     element.style.height = 'auto'
     const next = Math.min(element.scrollHeight, MAX_HEIGHT_PX)
+    const capped = element.scrollHeight > MAX_HEIGHT_PX
     element.style.height = `${next}px`
-    element.style.overflowY = element.scrollHeight > MAX_HEIGHT_PX ? 'auto' : 'hidden'
+    element.style.overflowY = capped ? 'auto' : 'hidden'
+    resizeStateRef.current = { capped, height: next }
   }, [value])
 
   useLayoutEffect(() => {

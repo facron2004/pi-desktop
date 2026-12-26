@@ -1,6 +1,6 @@
 import { memo, Suspense, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { lazyDoor } from '../lib/lazy-door'
-import { ChevronRight, FileDiff, Folder, GitBranch, GitCommitHorizontal, GitPullRequest } from 'lucide-react'
+import { ChevronRight, FileDiff, Folder, GitBranch, GitCommitHorizontal } from 'lucide-react'
 import type { AppLanguage, InspectorRequest } from '@shared/types'
 import { FileIcon } from './FileIcon'
 import { SubagentAvatar } from './SubagentAvatar'
@@ -22,8 +22,8 @@ import {
 } from '../lib/task-registry'
 import { formatElapsed } from '../lib/elapsed'
 import { StatusSignal } from './StatusSignal'
-import { pullRequestStateLabel, useVisiblePullRequest } from './PullRequestChip'
-import { pullRequestStateOf } from '../lib/pull-request'
+import { PullRequestStateGlyph, pullRequestStateLabel, useCreatedPullRequests, useVisiblePullRequest } from './PullRequestChip'
+import { pullRequestRepoOf, pullRequestStateOf } from '../lib/pull-request'
 import { toolIconOf } from '../lib/tool-icons'
 import { useNow } from '../hooks/useNow'
 import { useT } from '../lib/i18n'
@@ -385,7 +385,9 @@ export const TaskPanel = memo(function TaskPanel({ onOpenTask, onOpenCommand }: 
     [toolItems, workspacePath]
   )
   const diff = useMemo(() => summariseDiff(git), [git])
-  const pullRequest = useVisiblePullRequest()
+  const created = useCreatedPullRequests(threadKey, workspacePath)
+  const branchPr = useVisiblePullRequest()
+  const pullRequest = created.some((pr) => pr.url === branchPr?.url) ? undefined : branchPr
   const pullRequestState = pullRequest ? pullRequestStateOf(pullRequest) : undefined
   // The branch is the subtitle of this section; its pull request is the one
   // reading about that branch GitHub knows and git cannot. It is drawn only
@@ -509,24 +511,40 @@ export const TaskPanel = memo(function TaskPanel({ onOpenTask, onOpenCommand }: 
                     void window.pi.shell.openExternal(pullRequest.url)
                   }}
                 >
-                  <GitPullRequest
-                    size={16}
-                    strokeWidth={1.5}
-                    className="task-panel__row-icon"
-                    aria-hidden="true"
-                  />
+                  <PullRequestStateGlyph state={pullRequestState} className="task-panel__row-icon" />
                   <span className="task-panel__row-label">{t('Pull request')}</span>
-                  <span className="task-panel__pr-meta">
-                    <span className="task-panel__pr-number">#{pullRequest.number}</span>
-                    <span className="task-panel__pr-state">
-                      {pullRequestStateLabel(pullRequestState, t)}
-                    </span>
-                  </span>
+                  <span className="task-panel__pr-number">#{pullRequest.number}</span>
                 </button>
               ) : null}
             </div>
           ) : null}
         </TaskSection>
+
+        {created.length > 0 ? (
+          <TaskSection title={t('Pull requests')} meta={<span className="task-panel__count">{created.length}</span>}>
+            {created.map((pr) => {
+              const state = pullRequestStateOf(pr)
+              const repo = pullRequestRepoOf(pr.url)
+              const stateLabel = state && pullRequestStateLabel(state, t)
+              const label = [repo, '#' + pr.number, stateLabel, pr.title].filter(Boolean).join(' · ')
+              return (
+                <button
+                  key={pr.url}
+                  type="button"
+                  className="task-panel__row task-panel__pr"
+                  data-state={state}
+                  title={label}
+                  aria-label={label}
+                  onClick={() => void window.pi.shell.openExternal(pr.url)}
+                >
+                  {state ? <PullRequestStateGlyph state={state} className="task-panel__row-icon" /> : null}
+                  <span className="task-panel__row-label">{pr.title || repo}</span>
+                  <span className="task-panel__pr-number">#{pr.number}</span>
+                </button>
+              )
+            })}
+          </TaskSection>
+        ) : null}
 
         <BackgroundTasksSection
           records={commands}

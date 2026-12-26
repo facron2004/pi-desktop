@@ -718,6 +718,9 @@ export const Composer = memo(function Composer() {
   }, [])
 
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  // The browser has already applied an input event. Keep its caret through
+  // the matching commit without walking the textarea's lines a second time.
+  const nativeEdit = useRef<{ value: string; cursor: number } | null>(null)
   const composerA11yId = useId().replace(/[^a-zA-Z0-9_-]/g, '')
   const commandListId = `${composerA11yId}-command-list`
   const mentionListId = `${composerA11yId}-mention-list`
@@ -1019,6 +1022,13 @@ export const Composer = memo(function Composer() {
   useLayoutEffect(() => {
     const node = textareaRef.current
     if (!node) return
+    const edit = nativeEdit.current
+    nativeEdit.current = null
+    // The store owns the draft. Write only external replacements (switches,
+    // history, command arguments, send/restore). A controlled textarea also
+    // rewrites defaultValue with the entire draft on every keystroke.
+    const fromInput = edit?.value === text
+    if (!fromInput && node.value !== text) node.value = text
     const prev = textareaSizeRef.current
     const layout = textareaLayoutVersion
     const sameBox = prev.layout === layout && prev.fontScale === fontScale
@@ -1028,10 +1038,9 @@ export const Composer = memo(function Composer() {
     const cap = sameBox && prev.cap > 0 ? prev.cap : composerMaxHeight(node)
     const lines = sameBox ? prev.lines :
       Number.parseInt(getComputedStyle(node).getPropertyValue('--composer-lines'), 10)
-    const caretAtEnd =
-      document.activeElement === node &&
-      node.selectionStart === text.length &&
-      node.selectionEnd === text.length
+    // The selection end cannot be before its start.
+    const caretAtEnd = document.activeElement === node &&
+      (fromInput ? edit.cursor : node.selectionStart) === text.length
     const newlines = countComposerBreaks(text, lines > 0 ? lines : Infinity)
     const minHeight = sameBox ? prev.minHeight : 0
     const size = { minHeight, len: text.length, newlines, layout, lines, fontScale, cap }
@@ -1097,7 +1106,7 @@ export const Composer = memo(function Composer() {
       height: nextHeight,
       minHeight: text.length === 0 ? nextHeight : minHeight
     }
-  }, [text, fontScale, inputPrompt, textareaLayoutVersion])
+  }, [draftKey, draft, text, fontScale, inputPrompt, textareaLayoutVersion])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -2321,7 +2330,6 @@ export const Composer = memo(function Composer() {
                 : 'composer__input'
             }
             rows={1}
-            value={text}
             disabled={!canCompose}
             role="combobox"
             aria-autocomplete="list"
@@ -2349,6 +2357,9 @@ export const Composer = memo(function Composer() {
                 const argumentCursor = Math.max(0, Math.min(recognized.argument.length, cursor - argumentStart))
                 if (recognized.command.source === 'app' && recognized.command.name === 'image') {
                   const trimmedArg = recognized.argument.trim().toLowerCase()
+                  // Pasting /image off into an already empty draft leaves
+                  // the store unchanged, so there may be no commit to clear it.
+                  if (trimmedArg === 'off') event.currentTarget.value = ''
                   patchDraft(draftKeyRef.current, (prev) => ({
                     ...prev,
                     command: undefined,
@@ -2387,6 +2398,7 @@ export const Composer = memo(function Composer() {
                 })
                 return
               }
+              nativeEdit.current = { value, cursor }
               setText(value)
               setCommandSelected(false)
               setImageSelected(false)

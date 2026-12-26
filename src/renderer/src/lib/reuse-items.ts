@@ -18,21 +18,154 @@ import { itemsFromMessages, type AssistantBlock, type ThreadItem } from './threa
 /** JSON compare cap: a row whose arguments or details are larger is repainted. */
 const MAX_COMPARED_JSON_CHARS = 32 * 1024
 
-function sameJson(left: unknown, right: unknown): boolean {
+function unwrapToJson(value: unknown): unknown {
+  if (value !== null && typeof value === 'object' && typeof (value as { toJSON?: unknown }).toJSON === 'function') {
+    return (value as { toJSON: () => unknown }).toJSON()
+  }
+  return value
+}
+
+function isJsonOmittedObjectValue(value: unknown): boolean {
+  return value === undefined || typeof value === 'function' || typeof value === 'symbol'
+}
+
+function normalizeJsonArrayElement(value: unknown): unknown {
+  if (value === undefined || typeof value === 'function' || typeof value === 'symbol') return null
+  if (typeof value === 'number' && !Number.isFinite(value)) return null
+  return value
+}
+
+function primitiveJsonCost(value: unknown): number {
+  if (typeof value === 'string') return value.length + 2
+  if (value === null || value === true) return 4
+  if (value === false) return 5
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value).length : 4
+  return 0
+}
+
+/**
+ * Budgeted structural JSON equality.
+ *
+ * Replaces unbounded double `JSON.stringify` so oversized (>32 KB) or early-
+ * mismatching tool payloads bail out immediately without allocating multi-MB
+ * temporary strings. Preserves `JSON.stringify` semantics for plain JSON
+ * values, omitted `undefined`/function/symbol properties, array `undefined` →
+ * `null`, non-finite numbers, `-0 === 0`, custom `toJSON`, and cycle rejection.
+ */
+export function sameJsonBounded(
+  left: unknown,
+  right: unknown,
+  budgetChars: number = MAX_COMPARED_JSON_CHARS
+): boolean {
   if (left === right) return true
   if (left === undefined || right === undefined) return false
   if (typeof left !== 'object' || typeof right !== 'object') return false
-  try {
-    const leftText = JSON.stringify(left)
-    const rightText = JSON.stringify(right)
-    if (leftText === undefined || rightText === undefined) return false
-    if (leftText.length > MAX_COMPARED_JSON_CHARS || rightText.length > MAX_COMPARED_JSON_CHARS) {
+  if (left === null || right === null) return false
+
+  let remaining = budgetChars
+  const activeLeft = new Set<object>()
+  const activeRight = new Set<object>()
+
+  const compare = (rawLeft: unknown, rawRight: unknown, unwrapped = false): boolean => {
+    const a = unwrapped ? rawLeft : unwrapToJson(rawLeft)
+    const b = unwrapped ? rawRight : unwrapToJson(rawRight)
+
+    if (typeof a === 'bigint' || typeof b === 'bigint') return false
+
+    const normA = typeof a === 'number' && !Number.isFinite(a) ? null : a
+    const normB = typeof b === 'number' && !Number.isFinite(b) ? null : b
+
+    if (normA === normB) {
+      if (normA === null || typeof normA !== 'object') {
+        remaining -= primitiveJsonCost(normA)
+        return remaining >= 0
+      }
+      // Identical object reference cannot differ; no need to walk it.
+      remaining -= 2
+      return remaining >= 0
+    }
+
+    if (normA === null || normB === null || typeof normA !== 'object' || typeof normB !== 'object') {
       return false
     }
-    return leftText === rightText
+
+    const leftIsArray = Array.isArray(normA)
+    if (leftIsArray !== Array.isArray(normB)) return false
+
+    if (activeLeft.has(normA) || activeRight.has(normB)) return false
+    activeLeft.add(normA)
+    activeRight.add(normB)
+
+    try {
+      if (leftIsArray) {
+        const arrA = normA as unknown[]
+        const arrB = normB as unknown[]
+        if (arrA.length !== arrB.length) return false
+        remaining -= 2 + (arrA.length > 1 ? arrA.length - 1 : 0)
+        if (remaining < 0) return false
+        for (let index = 0; index < arrA.length; index += 1) {
+          const itemA = normalizeJsonArrayElement(unwrapToJson(arrA[index]))
+          const itemB = normalizeJsonArrayElement(unwrapToJson(arrB[index]))
+          if (!compare(itemA, itemB, true)) return false
+        }
+        return true
+      }
+
+      const objA = normA as Record<string, unknown>
+      const objB = normB as Record<string, unknown>
+      const keysA = Object.keys(objA)
+      const keysB = Object.keys(objB)
+      remaining -= 2
+      if (remaining < 0) return false
+
+      let definedA = 0
+      let omittedA: Set<string> | null = null
+      for (let index = 0; index < keysA.length; index += 1) {
+        const key = keysA[index]
+        const valueA = unwrapToJson(objA[key])
+        if (isJsonOmittedObjectValue(valueA)) {
+          omittedA ??= new Set()
+          omittedA.add(key)
+          continue
+        }
+        definedA += 1
+        remaining -= key.length + 3 + (definedA > 1 ? 1 : 0)
+        if (remaining < 0) return false
+        if (!Object.prototype.propertyIsEnumerable.call(objB, key)) return false
+        const valueB = unwrapToJson(objB[key])
+        if (isJsonOmittedObjectValue(valueB)) return false
+        if (!compare(valueA, valueB, true)) return false
+      }
+
+      if (definedA === keysB.length) return true
+      for (let index = 0; index < keysB.length; index += 1) {
+        const key = keysB[index]
+        if (Object.prototype.propertyIsEnumerable.call(objA, key) && !omittedA?.has(key)) {
+          continue
+        }
+        if (!isJsonOmittedObjectValue(unwrapToJson(objB[key]))) return false
+      }
+      return true
+    } finally {
+      activeLeft.delete(normA)
+      activeRight.delete(normB)
+    }
+  }
+
+  try {
+    const rootLeft = unwrapToJson(left)
+    const rootRight = unwrapToJson(right)
+    if (isJsonOmittedObjectValue(rootLeft) || isJsonOmittedObjectValue(rootRight)) {
+      return false
+    }
+    return compare(rootLeft, rootRight, true)
   } catch {
     return false
   }
+}
+
+function sameJson(left: unknown, right: unknown): boolean {
+  return sameJsonBounded(left, right, MAX_COMPARED_JSON_CHARS)
 }
 
 function sameBlock(left: AssistantBlock, right: AssistantBlock | undefined): boolean {

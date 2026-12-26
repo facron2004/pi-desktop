@@ -33,13 +33,21 @@ import { useNow } from '../hooks/useNow'
 import { lazyDoor } from '../lib/lazy-door'
 import { archiveSessionKey } from '@shared/session-archive'
 import { REQUEST_DELETE_SESSION_EVENT } from '../lib/session-delete'
-import { isSideSessionKey, MAX_SEARCH_QUERY_LENGTH } from '@shared/types'
+import { MAX_SEARCH_QUERY_LENGTH } from '@shared/types'
 import type { ProgressAnimation, ProjectIconColor, SessionMeta, SessionSearchHit, Workspace } from '@shared/types'
 import { formatBytes, formatDateTime, formatRelativeTime, formatSessionTimestamp } from '../lib/format'
 import { normalisePathKey, samePath } from '../lib/path'
 import { withChordHint } from '../lib/shortcuts'
-import { collectProjects, sortProjects, type Project } from '../lib/projects'
-import { filterByArchive, flatSessions, groupArchivedByProject, projectDepths, sortByMode, windowSessions } from '../lib/sidebar-view'
+import { collectProjects, overlayProjectsWithLiveSessions, sortProjects, type Project } from '../lib/projects'
+import {
+  buildAttentionSignature,
+  filterByArchive,
+  flatSessions,
+  groupArchivedByProject,
+  projectDepths,
+  sortByMode,
+  windowSessions
+} from '../lib/sidebar-view'
 import {
   readCollapsedSidebarSections,
   sidebarSectionExpanded,
@@ -58,7 +66,7 @@ import {
   seenReveal,
   takeRestoreReveal
 } from '../lib/sidebar-reveal'
-import { liveConversationRows, toDiskConversationRow, type ConversationRow } from '../lib/live-sessions'
+import { liveConversationRows, sessionByFile, toDiskConversationRow, type ConversationRow } from '../lib/live-sessions'
 import { neighbourConversation, type ConversationStep } from '../lib/conversation-nav'
 import { basename } from '../lib/path'
 import { ConfirmDialog } from './ConfirmDialog'
@@ -66,9 +74,8 @@ import { ConversationMenu } from './ConversationMenu'
 import { Popover } from './Popover'
 import { SidebarTip, SIDEBAR_TIP_ID, useHoverTip, type SidebarTipRow } from './SidebarTip'
 import { SidebarPullRequestCard } from './SidebarPullRequestCard'
-import { pullRequestStateOf, sessionPullRequestKey } from '../lib/pull-request'
-import { PullRequestStateGlyph, pullRequestStateLabel } from './PullRequestChip'
-import type { GitPullRequest } from '@shared/types'
+import { pullRequestStateOf } from '../lib/pull-request'
+import { PullRequestStateGlyph, pullRequestStateLabel, useCreatedPullRequests } from './PullRequestChip'
 import { shouldShowUpdateNotice } from '@shared/update-notice'
 import { PiLogo } from './PiLogo'
 import { PiWordmark } from './PiWordmark'
@@ -164,69 +171,6 @@ function patchActiveWorkspace(id: string, patch: Partial<Workspace>): void {
 interface AttentionSummary {
   attentionKeys: Set<string>
   projectIndicators: Map<string, SessionIndicator>
-}
-
-function buildAttentionSignature(
-  sessions: readonly SessionMeta[],
-  threads: Readonly<
-    Record<
-      string,
-      {
-        isStreaming: boolean
-        notice?: 'error' | 'unread'
-        uiRequest?: unknown
-        uiRequests?: readonly unknown[]
-        status: { cwd?: string }
-      }
-    >
-  >,
-  workspacePath: string | undefined,
-  sessionNotices: Readonly<Record<string, 'error' | 'unread'>>,
-  archivedFiles: ReadonlySet<string>,
-  projectlessRoot?: string
-): string {
-  const cwdByFile = new Map<string, string>()
-  for (const session of sessions) {
-    if (session.cwd) cwdByFile.set(normalisePathKey(session.file), session.cwd)
-  }
-  // A projectless chat's folder is not a project, so it can carry no project
-  // mark. Without this a live chat with no project painted one on a "chats"
-  // folder the reader never made.
-  const withoutProjectless = (value: string | undefined): string | undefined =>
-    value && projectlessRoot && samePath(value, projectlessRoot) ? undefined : value
-  const rows: string[] = []
-  const seen = new Set<string>()
-  for (const [key, thread] of Object.entries(threads)) {
-    if (isSideSessionKey(key)) continue
-    if (archivedFiles.has(archiveSessionKey(key))) continue
-    const needsInput = Boolean(thread.uiRequest || thread.uiRequests?.length)
-    const indicator = sessionIndicator({
-      isStreaming: thread.isStreaming,
-      notice: thread.notice,
-      needsInput
-    })
-    if (indicator === 'idle') continue
-    seen.add(key)
-    const cwd = withoutProjectless(
-      thread.status.cwd ||
-        cwdByFile.get(normalisePathKey(key)) ||
-        (key.startsWith('draft:') ? workspacePath : undefined)
-    )
-    const cwdKey = cwd ? normalisePathKey(cwd) : ''
-    rows.push(`${key}\u0000${indicator}\u0000${cwdKey}`)
-  }
-  // A mark that outlived its thread (the app restarted before the reader
-  // opened the conversation) still has to reach the row and its project.
-  for (const [file, notice] of Object.entries(sessionNotices)) {
-    if (seen.has(file)) continue
-    if (isSideSessionKey(file)) continue
-    if (archivedFiles.has(archiveSessionKey(file))) continue
-    const cwd = withoutProjectless(cwdByFile.get(normalisePathKey(file)))
-    rows.push(`${file}\u0000${notice}\u0000${cwd ? normalisePathKey(cwd) : ''}`)
-  }
-  if (rows.length === 0) return ''
-  rows.sort()
-  return rows.join('\u0001')
 }
 
 function parseAttentionSignature(signature: string): AttentionSummary {
@@ -447,7 +391,7 @@ export const Sidebar = memo(function Sidebar({
     const onRequest = (event: Event): void => {
       const file = (event as CustomEvent<{ file?: string }>).detail?.file
       if (!file) return
-      const target = useAppStore.getState().sessions.find((session) => session.file === file)
+      const target = sessionByFile(useAppStore.getState().sessions, file)
       if (target) setPendingDelete(target)
     }
     window.addEventListener(REQUEST_DELETE_SESSION_EVENT, onRequest)
@@ -485,13 +429,15 @@ export const Sidebar = memo(function Sidebar({
       const drawn = [...document.querySelectorAll<HTMLElement>('.session-item[data-session-file]')]
         .map((node) => node.getAttribute('data-session-file') ?? '')
         .filter(Boolean)
-      const listed = flatSessions(
-        state.sessions.filter((session) => !archivedFiles.has(archiveSessionKey(session.file)))
-      ).map((session) => session.file)
-      const files = active && drawn.includes(active) ? drawn : listed
+      const files =
+        active && drawn.includes(active)
+          ? drawn
+          : flatSessions(filterByArchive(state.sessions, archivedFiles, 'hidden')).map(
+              (session) => session.file
+            )
       const file = neighbourConversation(files, active, step)
       if (!file) return
-      const target = state.sessions.find((session) => session.file === file)
+      const target = sessionByFile(state.sessions, file)
       if (target) void selectSession(target)
     }
     window.addEventListener('pi:step-conversation', onStep)
@@ -802,28 +748,43 @@ export const Sidebar = memo(function Sidebar({
     () => sessions.map(toDiskConversationRow),
     [sessions]
   )
-  const { live: listedLiveRows, disk: listedDiskRows } = useMemo(
-    () => ({
-      live: filterByArchive(liveRows, archivedFiles, sidebarArchiveFilter),
-      disk: filterByArchive(diskRows, archivedFiles, sidebarArchiveFilter)
-    }),
-    [liveRows, diskRows, archivedFiles, sidebarArchiveFilter]
+  const listedDiskRows = useMemo(
+    () => filterByArchive(diskRows, archivedFiles, sidebarArchiveFilter),
+    [diskRows, archivedFiles, sidebarArchiveFilter]
   )
-  const listed = useMemo(() => [...listedLiveRows, ...listedDiskRows], [listedLiveRows, listedDiskRows])
+  const listedLiveRows = useMemo(
+    () => filterByArchive(liveRows, archivedFiles, sidebarArchiveFilter),
+    [liveRows, archivedFiles, sidebarArchiveFilter]
+  )
+  const listed = useMemo(
+    () => (listedLiveRows.length === 0 ? listedDiskRows : [...listedLiveRows, ...listedDiskRows]),
+    [listedLiveRows, listedDiskRows]
+  )
+
+  const baseDiskProjects = useMemo(
+    () =>
+      collectProjects(
+        workspacesSetting,
+        listedDiskRows,
+        hiddenProjects,
+        projectOrder
+      ),
+    [workspacesSetting, listedDiskRows, hiddenProjects, projectOrder]
+  )
 
   const projects = useMemo(() => {
-    const list = collectProjects(
-      workspacesSetting,
-      listed,
+    const list = overlayProjectsWithLiveSessions(
+      baseDiskProjects,
+      listedLiveRows,
       hiddenProjects,
       projectOrder
     )
     if (!needle) return list
-    for (const project of list) {
-      project.sessions = project.sessions.filter((session) => matches(session, needle))
-    }
-    return list
-  }, [workspacesSetting, hiddenProjects, projectOrder, listed, needle])
+    return list.map((project) => ({
+      ...project,
+      sessions: project.sessions.filter((session) => matches(session, needle))
+    }))
+  }, [baseDiskProjects, listedLiveRows, hiddenProjects, projectOrder, needle])
 
   // Folders first seen through a session become rows without being registered.
   // Give each one a place in the order now, so opening it later cannot move it
@@ -861,11 +822,16 @@ export const Sidebar = memo(function Sidebar({
     // The fold is keyed by the project's primary path; a conversation running
     // in a secondary folder of a multi-folder project still belongs to that
     // row, so resolve the owning project before falling back to the session.
-    const projectPath =
-      ordered.find((project) => project.sessions.some((session) => session.file === key))?.path ??
-      sessions.find((session) => session.file === key)?.cwd ??
-      workspace?.path ??
-      null
+    const sessionCwd = sessionByFile(sessions, key)?.cwd
+    const sessionCwdKey = sessionCwd ? normalisePathKey(sessionCwd) : ''
+    const matchedProject = sessionCwdKey
+      ? ordered.find(
+          (project) =>
+            normalisePathKey(project.path) === sessionCwdKey ||
+            (project.folders?.some((folder) => normalisePathKey(folder) === sessionCwdKey) ?? false)
+        )
+      : ordered.find((project) => project.sessions.some((session) => session.file === key))
+    const projectPath = matchedProject?.path ?? sessionCwd ?? workspace?.path ?? null
     if (projectPath) {
       setCollapsedProjects((current) => {
         const folded = normalisePathKey(projectPath)
@@ -2976,64 +2942,8 @@ interface SessionRowProps {
   onMarkUnread: (file: string) => void
 }
 
-/** What a conversation row's hover card holds: the metadata rows, and its PR. */
 interface SessionTipPayload {
   rows: SidebarTipRow[]
-  pullRequest?: { pullRequest: GitPullRequest; root: string }
-}
-
-/**
- * The pull request *this conversation* opened, or undefined.
- *
- * A pull request belongs to a branch, and every conversation in a folder
- * shares that branch, so the branch's reading alone would mark every row in
- * the project. The mark belongs to the run that called `gh pr create`, which
- * the store recorded under the conversation's key; a row whose conversation
- * did not open the pull request it is on shows nothing, even though the
- * reading for its folder found one.
- */
-function useCreatedPullRequest(
-  file: string,
-  cwd: string | undefined
-): GitPullRequest | undefined {
-  const created = useAppStore(useCallback((state) => state.createdPullRequests[file], [file]))
-  const refreshCreatedPullRequests = useAppStore((state) => state.refreshCreatedPullRequests)
-  useEffect(() => {
-    const urls = created?.map((entry) => entry.url).filter((url): url is string => Boolean(url)) ?? []
-    if (urls.length > 0) void refreshCreatedPullRequests(urls)
-  }, [created, refreshCreatedPullRequests])
-  return useAppStore(
-    useCallback(
-      (state) => {
-        const entries = created ?? []
-        // The page a create printed names the exact pull request, even when
-        // the run opened it in another repository than the conversation's
-        // folder; the folder's branch cannot answer for that one. The newest
-        // evidence wins: a conversation that opened two pull requests shows
-        // the one it opened last, not the first one still on record.
-        for (let index = entries.length - 1; index >= 0; index -= 1) {
-          const entry = entries[index]
-          if (!entry.url) continue
-          const reading = state.createdPullRequestReadings[entry.url]
-          const pullRequest = reading?.status === 'found' ? reading.pullRequest : undefined
-          if (pullRequest?.number === entry.number) return pullRequest
-        }
-        // A number written before the index kept pages, or a create whose
-        // output carried no page: the folder's reading still answers when it
-        // names a pull request this conversation opened. A page-carrying entry
-        // never borrows it — pull request numbers are per repository, so the
-        // folder's #42 is not the #42 the run opened elsewhere.
-        if (!cwd) return undefined
-        const reading = state.sessionPullRequests[sessionPullRequestKey(cwd)]
-        const pullRequest = reading?.status === 'found' ? reading.pullRequest : undefined
-        if (!pullRequest) return undefined
-        return entries.some((entry) => !entry.url && entry.number === pullRequest.number)
-          ? pullRequest
-          : undefined
-      },
-      [created, cwd]
-    )
-  )
 }
 
 // Load only the transcript code on intent. Reading the session still waits
@@ -3074,7 +2984,9 @@ const SessionRow = memo(function SessionRow({
   onMarkUnread
 }: SessionRowProps) {
   const t = useT()
-  const pullRequest = useCreatedPullRequest(session.file, session.cwd)
+  const tip = useHoverTip<SessionTipPayload>()
+  const pullRequests = useCreatedPullRequests(session.file, session.cwd, !!tip.tip)
+  const pullRequest = pullRequests[0]
   const pullRequestState = pullRequest ? pullRequestStateOf(pullRequest) : undefined
   const mainRef = useRef<HTMLButtonElement>(null)
   const renameInputRef = useRef<HTMLInputElement>(null)
@@ -3086,7 +2998,6 @@ const SessionRow = memo(function SessionRow({
   const branchDisabledReason = branchDisabled
     ? t('Wait for the current turn to finish before branching')
     : undefined
-  const tip = useHoverTip<SessionTipPayload>()
 
   useEffect(() => {
     const endedRename = wasRenamingRef.current && !renaming
@@ -3123,11 +3034,8 @@ const SessionRow = memo(function SessionRow({
         value: project || (session.cwd ? basename(session.cwd) : t('No project')),
         icon: 'folder'
       }
-    ],
-    ...(pullRequest && session.cwd
-      ? { pullRequest: { pullRequest, root: session.cwd } }
-      : {})
-  }), [project, pullRequest, session.createdAt, session.cwd, session.updatedAt, t])
+    ]
+  }), [project, session.createdAt, session.cwd, session.updatedAt, t])
   /**
    * A right-click opens the row's actions exactly as the ellipsis does.
    *
@@ -3156,7 +3064,7 @@ const SessionRow = memo(function SessionRow({
       onContextMenu={openActionsFromPointer}
     >
       {tip.tip ? (
-        tip.tip.payload.pullRequest ? (
+        pullRequests.length > 0 ? (
           <SidebarTip
             anchor={tip.tip.anchor}
             // The card is the pull request, not the conversation: its own title
@@ -3167,7 +3075,7 @@ const SessionRow = memo(function SessionRow({
             cardRef={tip.cardRef}
             onDismiss={tip.dismiss}
           >
-            <SidebarPullRequestCard pullRequest={tip.tip.payload.pullRequest.pullRequest} />
+            {pullRequests.map((pr) => <SidebarPullRequestCard key={pr.url} pullRequest={pr} />)}
           </SidebarTip>
         ) : (
           <SidebarTip
@@ -3250,10 +3158,7 @@ const SessionRow = memo(function SessionRow({
           ) : null}
           <span className="session-item__title">{title}</span>
           {pullRequest && pullRequestState ? (
-            // Only the state is on the row: the number and the state's word
-            // belong to the card, which is where the row points. The glyph is
-            // the state's own — open, merged, closed or draft — so the mark
-            // reads by shape as well as by ink.
+            // The card adds the repository and number to this same glyph.
             <span
               className="session-item__pr"
               data-state={pullRequestState}

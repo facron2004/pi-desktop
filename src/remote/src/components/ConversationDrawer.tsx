@@ -117,8 +117,19 @@ export function ConversationDrawer({
     })
   }
 
-  const runFor = (workspaceId: string, sessionId: string) =>
-    activity?.runs.find((run) => run.workspaceId === workspaceId && run.sessionId === sessionId)
+  const runsByWorkspace = useMemo(() => {
+    const map = new Map<string, Map<string, NonNullable<typeof activity>['runs'][number]>>()
+    if (!activity) return map
+    for (const run of activity.runs) {
+      let bySession = map.get(run.workspaceId)
+      if (!bySession) {
+        bySession = new Map()
+        map.set(run.workspaceId, bySession)
+      }
+      bySession.set(run.sessionId, run)
+    }
+    return map
+  }, [activity])
 
   const openConversation = (workspaceId: string, sessionId: string): void => {
     onOpenConversation(workspaceId, sessionId)
@@ -220,7 +231,15 @@ export function ConversationDrawer({
             </div>
           ) : (
             <div className="m-drawer__projects">
-              {projects.map(({ workspace, sessions: rows }) => (
+              {projects.map(({ workspace, sessions: rows }) => {
+                const wsRuns = runsByWorkspace.get(workspace.id)
+                let activeRuns = 0
+                if (wsRuns && wsRuns.size > 0) {
+                  for (let index = 0; index < rows.length; index += 1) {
+                    if (wsRuns.has(rows[index].id)) activeRuns += 1
+                  }
+                }
+                return (
                 <ProjectGroup
                   key={workspace.id}
                   workspace={workspace}
@@ -228,9 +247,9 @@ export function ConversationDrawer({
                   open={searching || !collapsed.has(workspace.id)}
                   searching={searching}
                   target={workspace.id === targetWorkspaceId}
-                  runs={rows.filter((session) => runFor(workspace.id, session.id)).length}
+                  runs={activeRuns}
                   unreadOf={(session) => isSessionUnread(session, seenAt, workspace.id)}
-                  runFor={(sessionId) => runFor(workspace.id, sessionId)}
+                  runFor={(sessionId) => wsRuns?.get(sessionId)}
                   onToggle={() => {
                     if (searching) expand(workspace.id)
                     else toggle(workspace.id)
@@ -248,7 +267,8 @@ export function ConversationDrawer({
                     }
                   }}
                 />
-              ))}
+                )
+              })}
             </div>
           )}
         </div>

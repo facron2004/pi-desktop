@@ -14,26 +14,26 @@
 .session-item__pr {
   display: grid;
   place-items: center;
-  flex: 0 0 14px;
-  width: 14px;
-  height: 14px;
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
   color: var(--sidebar-muted);
 }
 
 .session-item__pr[data-state='open'] {
-  color: var(--status-success);
+  color: var(--pr-open);
 }
 
 .session-item__pr[data-state='merged'] {
-  color: var(--violet);
+  color: var(--pr-merged);
 }
 
 .session-item__pr[data-state='closed'] {
-  color: var(--status-danger);
+  color: var(--pr-closed);
 }
 
 .session-item__pr[data-state='draft'] {
-  color: var(--sidebar-muted);
+  color: var(--pr-draft);
 }
 
 /* ------------------------------------------------------------------ *
@@ -71,7 +71,20 @@
   min-width: 0;
 }
 
+.sidebar-tip--pull-request .sidebar-tip__rich {
+  max-height: min(55vh, 420px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.sidebar-pr + .sidebar-pr {
+  border-top: 1px solid var(--border-subtle);
+  padding-top: var(--sp-2);
+  margin-top: var(--sp-2);
+}
+
 .sidebar-pr {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   gap: var(--sp-2);
@@ -115,7 +128,7 @@
   color: var(--text-secondary);
 }
 
-/* The state is the same glyph the row wears, with its word beside it. */
+/* The state uses the same glyph as the conversation row. */
 .sidebar-pr__state {
   display: grid;
   place-items: center;
@@ -125,46 +138,19 @@
 }
 
 .sidebar-pr__state[data-state='open'] {
-  color: var(--status-success);
+  color: var(--pr-open);
 }
 
 .sidebar-pr__state[data-state='merged'] {
-  color: var(--violet);
+  color: var(--pr-merged);
 }
 
 .sidebar-pr__state[data-state='closed'] {
-  color: var(--status-danger);
+  color: var(--pr-closed);
 }
 
 .sidebar-pr__state[data-state='draft'] {
-  color: var(--text-secondary);
-}
-
-/* The state word wears the state's own ink, the way the glyph does. */
-.sidebar-pr__state-word {
-  flex: 0 0 auto;
-  white-space: nowrap;
-}
-
-.sidebar-pr__meta[data-state='open'] .sidebar-pr__state-word {
-  color: var(--status-success);
-}
-
-.sidebar-pr__meta[data-state='merged'] .sidebar-pr__state-word {
-  color: var(--violet);
-}
-
-.sidebar-pr__meta[data-state='closed'] .sidebar-pr__state-word {
-  color: var(--status-danger);
-}
-
-.sidebar-pr__meta[data-state='draft'] .sidebar-pr__state-word {
-  color: var(--text-secondary);
-}
-
-.sidebar-pr__dot {
-  flex: 0 0 auto;
-  color: var(--text-faint);
+  color: var(--pr-draft);
 }
 
 .sidebar-pr__repo {
@@ -172,6 +158,11 @@
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-pr__number {
+  flex: 0 0 auto;
   white-space: nowrap;
 }
 

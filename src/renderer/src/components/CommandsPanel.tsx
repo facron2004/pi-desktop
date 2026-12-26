@@ -128,6 +128,19 @@ export const CommandsPanel = memo(function CommandsPanel({
   const sessions = useAppStore((state) => state.sessions)
   const threadsToolsRevision = useAppStore((state) => target ? 0 : state.threadsToolsRevision)
   const activeToolsRevision = useAppStore((state) => target ? 0 : state.activeToolsRevision)
+  const targetProgressRevision = useAppStore((state) => {
+    if (!target) return 0
+    return target.sessionKey === draftKeyOf(state)
+      ? state.activeToolProgressRevision
+      : state.threadsToolProgressRevision
+  })
+  const targetRunSignature = useAppStore((state) => {
+    if (!target) return ''
+    const thread = state.threads[target.sessionKey]
+    const run = thread ? thread.run : target.sessionKey === draftKeyOf(state) ? state.run : undefined
+    if (!run) return ''
+    return `${run.settled ? 1 : 0}:${run.runId ?? ''}:${run.outcome ?? ''}`
+  })
   const activeHistoryTruncated = useAppStore((state) => state.historyTruncated)
   const showToast = useAppStore((state) => state.showToast)
   const loadToolOutput = useAppStore((state) => state.loadToolOutput)
@@ -202,10 +215,12 @@ export const CommandsPanel = memo(function CommandsPanel({
     }
   }, [])
 
-  // The selected command reads its own thread, so a live output updates the
-  // detail without subscribing the whole page to every thread's deltas.
-  const threadRecords = useAppStore((state) => {
+  // The selected command reads its own thread only when tool progress, tool
+  // lifecycle, or the target run's settle/outcome identity moves — never on
+  // pure assistant text deltas.
+  const threadRecords = useMemo(() => {
     if (!target) return NO_RECORDS
+    const state = useAppStore.getState()
     const thread = state.threads[target.sessionKey]
     if (!thread && target.sessionKey !== draftKeyOf(state)) return NO_RECORDS
     const { items, run } = thread ?? state
@@ -215,7 +230,7 @@ export const CommandsPanel = memo(function CommandsPanel({
       runId: run?.runId,
       outcome: run?.outcome
     })
-  })
+  }, [target, targetProgressRevision, targetRunSignature, activeKey])
   const threadHistoryTruncated = useAppStore((state) => {
     if (!target) return false
     const thread = state.threads[target.sessionKey]

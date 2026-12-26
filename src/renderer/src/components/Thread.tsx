@@ -134,6 +134,24 @@ function matchesTurn(turn: Turn, workspacePath: string | undefined, query: strin
   return matched
 }
 
+const thinkingMatches = new WeakMap<Turn, { query: string; matched: boolean }>()
+
+function matchesTurnThinking(turn: Turn, query: string): boolean {
+  const cached = thinkingMatches.get(turn)
+  if (cached?.query === query) return cached.matched
+  let matched = false
+  outer: for (const message of turn.assistants) {
+    for (const block of message.blocks) {
+      if (block.type === 'thinking' && !block.redacted && block.text.toLowerCase().includes(query)) {
+        matched = true
+        break outer
+      }
+    }
+  }
+  thinkingMatches.set(turn, { query, matched })
+  return matched
+}
+
 function matchesSearchContext(
   context: Pick<SearchSnapshot, 'query' | 'sessionKey' | 'root'> | null,
   sessionKey: string,
@@ -401,6 +419,20 @@ export const Thread = memo(function Thread() {
   const activeRevealsRef = useRef(new Set<symbol>())
   const revealGraceRef = useRef(false)
   const revealGraceFrameRef = useRef(0)
+  // A compositor scroll can arrive before its JS scroll event. Check the
+  // offset before following so a newly painted line can't undo a wheel step.
+  const followOutput = useCallback((node: HTMLDivElement, force = false) => {
+    const top = node.scrollTop
+    const bottom = node.scrollHeight - node.clientHeight
+    const previous = previousScrollTopRef.current
+    if (!force && previous !== null && top < previous - 1 && bottom - top > EDGE_RANGE) {
+      stickRef.current = false
+      return false
+    }
+    if (bottom - top > 1) node.scrollTop = bottom
+    previousScrollTopRef.current = node.scrollTop
+    return true
+  }, [])
   const revealController = useMemo<ThreadRevealController>(() => ({
     setRevealing(id, active) {
       if (active) {
@@ -421,14 +453,12 @@ export const Thread = memo(function Thread() {
       }
     },
     noteRevealStep() {
-      if (revealGraceFrameRef.current !== 0) cancelAnimationFrame(revealGraceFrameRef.current)
-      revealGraceRef.current = true
-      revealGraceFrameRef.current = requestAnimationFrame(() => {
-        revealGraceFrameRef.current = 0
-        if (activeRevealsRef.current.size === 0) revealGraceRef.current = false
-      })
+      // StreamingText calls this from its layout effect, after the visible
+      // prefix changed and before paint. No second animation clock for scroll.
+      const node = scrollRef.current
+      if (node && stickRef.current && !pendingRestoreRef.current) followOutput(node)
     }
-  }), [])
+  }), [followOutput])
   /** One active-turn measurement per frame, not one per scroll event. */
   const activeSyncFrameRef = useRef(0)
   const [scrolledTurnId, setScrolledTurnId] = useState<string | null>(null)
@@ -831,15 +861,18 @@ export const Thread = memo(function Thread() {
       (itemsChanged || submitChanged || runOpenChanged || settledChanged || errorChanged) &&
       (items.length > 0 || runOpen || Boolean(error))
     if (!shouldFollow) return
-    node.scrollTo({ top: node.scrollHeight, behavior: 'instant' })
-    previousScrollTopRef.current = node.scrollTop
+    // While the cursor is draining a text block the store can be several
+    // deltas ahead of the DOM. Scroll on its paints, not on those arrivals.
+    if (activeRevealsRef.current.size && lastItem?.kind === 'assistant' && lastItem.streaming &&
+      !submitChanged && !runOpenChanged && !settledChanged && !errorChanged) return
+    if (!followOutput(node, submitChanged || newTailEntry)) return
     setAtBottom(true)
     setAtTop(node.scrollTop <= EDGE_RANGE)
     rememberScrollMemory(sessionKey, node, FOLLOW_RANGE)
     // While following the live edge the active turn is the last one by
     // definition; measuring every visible turn on every streamed delta is
     // wasted layout work.
-  }, [items, submitSeq, runOpen, run.settled, error, historyCollapsed, sessionKey, syncActiveTurn])
+  }, [items, submitSeq, runOpen, run.settled, error, historyCollapsed, sessionKey, syncActiveTurn, followOutput])
 
   const restoreEdgeRef = useRef(restoreEdge)
   useLayoutEffect(() => {
@@ -891,12 +924,12 @@ export const Thread = memo(function Thread() {
         }
       }
       previousScrollTopRef.current = node.scrollTop
-      stickRef.current = restoring && scrolledUp && distance > EDGE_RANGE
-        ? false
-        : distance < FOLLOW_RANGE || (stickRef.current && !scrolledUp)
+      const watching = restoring || isStreamingRef.current || activeRevealsRef.current.size > 0
+      stickRef.current = (watching ? distance <= EDGE_RANGE : distance < FOLLOW_RANGE) ||
+        (stickRef.current && !scrolledUp)
       setAtBottom(distance <= EDGE_RANGE)
       setAtTop(node.scrollTop <= EDGE_RANGE)
-      rememberScrollMemory(sessionKey, node, FOLLOW_RANGE)
+      rememberScrollMemory(sessionKey, node, watching ? EDGE_RANGE + 1 : FOLLOW_RANGE)
       // At the live edge the active turn is the last one by definition; the
       // follow itself fires scroll events on every streamed delta, and
       // measuring every mounted turn there would be layout work no reader
@@ -929,9 +962,7 @@ export const Thread = memo(function Thread() {
       const distance = node.scrollHeight - node.scrollTop - clientHeight
       const revealing = activeRevealsRef.current.size > 0 || revealGraceRef.current
       if (stickRef.current && (shrank || isStreamingRef.current || revealing) && distance > 1) {
-        node.scrollTo({ top: node.scrollHeight, behavior: 'instant' })
-        previousScrollTopRef.current = node.scrollTop
-        rememberScrollMemory(sessionKeyRef.current, node, FOLLOW_RANGE)
+        if (followOutput(node)) rememberScrollMemory(sessionKeyRef.current, node, FOLLOW_RANGE)
       } else if (stickRef.current && grew) {
         previousScrollTopRef.current = node.scrollTop
       }
@@ -944,7 +975,7 @@ export const Thread = memo(function Thread() {
     const content = node.querySelector('.thread__inner')
     if (content) observer.observe(content)
     return () => observer.disconnect()
-  }, [])
+  }, [followOutput])
 
   // `Ctrl+F` (and the View menu's `pi:search-conversation` event) searches the
   // conversation, the way every other editor does.
@@ -1189,7 +1220,9 @@ export const Thread = memo(function Thread() {
     const node = scrollRef.current
     if (!node) return
     stickRef.current = true
-    node.scrollTo({ top: node.scrollHeight, behavior: scrollBehavior() })
+    const live = isStreamingRef.current || activeRevealsRef.current.size > 0
+    node.scrollTo({ top: node.scrollHeight, behavior: live ? 'instant' : scrollBehavior() })
+    previousScrollTopRef.current = node.scrollTop
     rememberScrollPosition(sessionKey, { top: node.scrollHeight, atBottom: true })
   }
 
@@ -1556,7 +1589,6 @@ export const Thread = memo(function Thread() {
           workspacePath={workspacePath}
           surface={surface}
         >
-        <SearchContext.Provider value={deferredSearchQuery}>
           {visibleTurns.map((turn, index) => {
             const turnIndex = firstVisibleTurn + index
             const userId = turn.user?.id
@@ -1568,12 +1600,20 @@ export const Thread = memo(function Thread() {
               return <div key={`restoring:${turn.id}`} className="thread__restoring" aria-hidden="true" />
             }
             const isLastTurn = turnIndex === turns.length - 1
+            const turnSearchMatch = Boolean(foldQuery) && matchesTurn(turn, workspacePath, foldQuery)
+            // Scope SearchContext per turn so non-matching turns keep `''` and
+            // skip re-rendering their Markdown/ProcessTrail/ToolGroup subtrees.
+            const turnSearchQuery =
+              turnSearchMatch || (Boolean(foldQuery) && matchesTurnThinking(turn, foldQuery))
+                ? deferredSearchQuery
+                : ''
             return (
               <ErrorBoundary key={`${clientKey}:${turn.id}`} scope="turn">
+                <SearchContext.Provider value={turnSearchQuery}>
                 <ContextReveal.Provider value={contextJump?.sessionKey === sessionKey && contextJump.turnId === turn.id ? contextJump : null}>
                 <ThreadTurnView
                   turn={turn}
-                  searchMatch={Boolean(foldQuery) && matchesTurn(turn, workspacePath, foldQuery)}
+                  searchMatch={turnSearchMatch}
                   threadKey={sessionKey}
                   models={models}
                   t={t}
@@ -1624,10 +1664,10 @@ export const Thread = memo(function Thread() {
                   }
                 />
                 </ContextReveal.Provider>
+                </SearchContext.Provider>
               </ErrorBoundary>
             )
           })}
-        </SearchContext.Provider>
         </ThreadEnvStoreProvider>
 
         {!liveRunSummaryInTurn && runOpen ? (

@@ -31,13 +31,30 @@ interface CodeBlockProps {
   language: string
 }
 
+function sliceCodeHead(code: string, limit: number): { totalLines: number; preview: string } {
+  let count = 1
+  let cut = -1
+  let offset = 0
+  while (true) {
+    const newline = code.indexOf('\n', offset)
+    if (newline < 0) break
+    if (count === limit) cut = newline
+    count += 1
+    offset = newline + 1
+  }
+  return {
+    totalLines: count,
+    preview: cut < 0 ? code : code.slice(0, cut)
+  }
+}
+
 export function CodeBlock({ code, language }: CodeBlockProps) {
   const [copyState, setCopyState] = useState<'idle' | 'done' | 'failed'>('idle')
   const [expanded, setExpanded] = useState(false)
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const lines = code.split('\n')
-  const overflows = lines.length > CODE_PAGE_LINES
-  const shown = overflows && !expanded ? lines.slice(0, CODE_PAGE_LINES).join('\n') : code
+  const { totalLines, preview } = useMemo(() => sliceCodeHead(code, CODE_PAGE_LINES), [code])
+  const overflows = totalLines > CODE_PAGE_LINES
+  const shown = overflows && !expanded ? preview : code
 
   useEffect(() => {
     return () => {
@@ -78,7 +95,7 @@ export function CodeBlock({ code, language }: CodeBlockProps) {
       </pre>
       {overflows ? (
         <button type="button" className="m-code__more" onClick={() => setExpanded((value) => !value)}>
-          {expanded ? '收起' : `展开剩余 ${lines.length - CODE_PAGE_LINES} 行`}
+          {expanded ? '收起' : `展开剩余 ${totalLines - CODE_PAGE_LINES} 行`}
         </button>
       ) : null}
     </div>

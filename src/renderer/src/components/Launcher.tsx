@@ -45,15 +45,14 @@ import {
 import type { LucideIcon } from 'lucide-react'
 import { selectableModels } from '@shared/provider-models'
 import { FONT_SCALE_PRESETS, nearestFontStepIndex } from '@shared/font-scale'
-import { isSideSessionKey } from '@shared/types'
 import { draftKeyOf, useAppStore } from '../store/useAppStore'
-import { collectProjects, sortProjects } from '../lib/projects'
-import { liveConversationRows } from '../lib/live-sessions'
+import { collectProjectDescriptors } from '../lib/projects'
+import { liveConversationRows, selectLauncherSessions, type LauncherSessionEntry } from '../lib/live-sessions'
 import { basename, samePath } from '../lib/path'
-import { sessionIndicator, type SessionIndicator } from '../lib/session-indicator'
+import { type SessionIndicator } from '../lib/session-indicator'
 import { formatPlatformShortcut, keysFor, type ShortcutId } from '../lib/shortcuts'
 import { COMMAND_SOURCE } from '../lib/command-source'
-import { transcriptOf } from '../lib/thread'
+import { transcriptOf, type ThreadItem } from '../lib/thread'
 import { useT } from '../lib/i18n'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 
@@ -110,6 +109,26 @@ const CONVERSATION_ACTION_IDS = new Set([
  * token even though nothing it shows changed.
  */
 const NO_PINS: readonly string[] = []
+
+const assistantAnswerCache = new WeakMap<readonly ThreadItem[], boolean>()
+
+function hasAssistantAnswerOf(items: readonly ThreadItem[]): boolean {
+  const cached = assistantAnswerCache.get(items)
+  if (cached !== undefined) return cached
+  let found = false
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index]
+    if (
+      item.kind === 'assistant' &&
+      item.blocks.some((block) => block.type === 'text' && Boolean(block.text.trim()))
+    ) {
+      found = true
+      break
+    }
+  }
+  assistantAnswerCache.set(items, found)
+  return found
+}
 
 /** The parts of the app shell the launcher drives. */
 export interface LauncherShell {
@@ -172,13 +191,7 @@ export function useLauncherActions(shell: LauncherShell): LauncherAction[] {
   const t = useT()
   const hasMessages = useAppStore((state) => state.items.length > 0)
   const hasForkTarget = useAppStore((state) => state.forkTargets.length > 0)
-  const hasAssistantAnswer = useAppStore((state) =>
-    state.items.some(
-      (item) =>
-        item.kind === 'assistant' &&
-        item.blocks.some((block) => block.type === 'text' && Boolean(block.text.trim()))
-    )
-  )
+  const hasAssistantAnswer = useAppStore((state) => hasAssistantAnswerOf(state.items))
   const pinned = useAppStore((state) => state.settings.pinnedSessions ?? NO_PINS)
   const threadModels = useAppStore((state) => state.models)
   const catalogModels = useAppStore((state) => state.catalogModels)
@@ -553,102 +566,77 @@ export function useLauncherActions(shell: LauncherShell): LauncherAction[] {
   // Active & attention conversations (blocked on input, running, failed, unread)
   // sit right at the top of the launcher so concurrent background work is one
   // Ctrl/Cmd+Shift+P + Enter away; recent idle conversations appear below View.
-  const attentionRank: Record<SessionIndicator, number> = {
-    'needs-input': 4,
-    running: 3,
-    error: 2,
-    unread: 1,
-    idle: 0
-  }
-  const archived = new Set(archivedSessions ?? [])
-  const sideParentByKey = useAppStore.getState().sideParentByKey
-  const liveRows = liveConversationRows(sessions, threads, workspace?.path, projectlessRoot)
-  const seenSessions = new Set<string>()
-  const sessionEntries: Array<{
-    session: (typeof liveRows)[number]
-    indicator: SessionIndicator
-    rank: number
-  }> = []
-  for (const row of [
-    ...liveRows,
-    ...sessions.map((session) => ({ ...session, onDisk: true }))
-  ]) {
-    if (
-      !row.file ||
-      row.file === activeKey ||
-      seenSessions.has(row.file) ||
-      isSideSessionKey(row.file) ||
-      row.file in sideParentByKey
-    ) continue
-    seenSessions.add(row.file)
-    const thread = threads[row.file]
-    const indicator = sessionIndicator({
-      isStreaming: Boolean(thread?.isStreaming),
-      notice: thread?.notice ?? sessionNotices[row.file],
-      needsInput: Boolean(thread?.uiRequest || thread?.uiRequests?.length)
+  const { attentionActions, recentSessionActions } = useMemo(() => {
+    const sideParentByKey = useAppStore.getState().sideParentByKey
+    const liveRows = liveConversationRows(sessions, threads, workspace?.path, projectlessRoot)
+    const { attention, recent } = selectLauncherSessions({
+      sessions,
+      liveRows,
+      threads,
+      sessionNotices,
+      activeKey,
+      archivedSessions,
+      sideParentByKey,
+      recentLimit: 5
     })
-    if (archived.has(row.file) && indicator === 'idle') continue
-    sessionEntries.push({
-      session: row,
-      indicator,
-      rank: attentionRank[indicator]
-    })
-  }
-  sessionEntries.sort(
-    (a, b) => b.rank - a.rank || b.session.updatedAt - a.session.updatedAt
-  )
-
-  const toSessionAction = (
-    entry: (typeof sessionEntries)[number],
-    group: string
-  ): LauncherAction => {
-    const { session, indicator } = entry
-    const folder = session.cwd ? basename(session.cwd) : t('Chats without a project')
-    const statusText =
-      indicator === 'needs-input'
-        ? t('Needs input')
-        : indicator === 'running'
-          ? t('Running')
-          : indicator === 'error'
-            ? t('The last run failed')
-            : indicator === 'unread'
-              ? t('Unread')
-              : ''
-    const icon: LucideIcon =
-      indicator === 'needs-input' || indicator === 'error'
-        ? AlertCircle
-        : indicator === 'running'
-          ? Loader2
-          : MessageSquare
-    return {
-      id: `session:${session.file}`,
-      title: session.name || session.preview || t('Untitled session'),
-      literal: true,
-      indicator: indicator !== 'idle' ? indicator : undefined,
-      hint: statusText ? `${statusText} · ${folder}` : folder,
-      group,
-      icon,
-      run: () => selectSession(session, 'launcher-session')
+    const toSessionAction = (
+      entry: LauncherSessionEntry,
+      group: string
+    ): LauncherAction => {
+      const { session, indicator } = entry
+      const folder = session.cwd ? basename(session.cwd) : t('Chats without a project')
+      const statusText =
+        indicator === 'needs-input'
+          ? t('Needs input')
+          : indicator === 'running'
+            ? t('Running')
+            : indicator === 'error'
+              ? t('The last run failed')
+              : indicator === 'unread'
+                ? t('Unread')
+                : ''
+      const icon: LucideIcon =
+        indicator === 'needs-input' || indicator === 'error'
+          ? AlertCircle
+          : indicator === 'running'
+            ? Loader2
+            : MessageSquare
+      return {
+        id: `session:${session.file}`,
+        title: session.name || session.preview || t('Untitled session'),
+        literal: true,
+        indicator: indicator !== 'idle' ? indicator : undefined,
+        hint: statusText ? `${statusText} · ${folder}` : folder,
+        group,
+        icon,
+        run: () => selectSession(session, 'launcher-session')
+      }
     }
-  }
+    return {
+      attentionActions: attention.map((entry) => toSessionAction(entry, 'Active conversations')),
+      recentSessionActions: recent.map((entry) => toSessionAction(entry, 'Recent conversations'))
+    }
+  }, [
+    sessions,
+    threads,
+    workspace?.path,
+    projectlessRoot,
+    sessionNotices,
+    activeKey,
+    archivedSessions,
+    selectSession,
+    t
+  ])
 
-  const attentionActions = sessionEntries
-    .filter((entry) => entry.rank > 0)
-    .map((entry) => toSessionAction(entry, 'Active conversations'))
-  const recentSessionActions = sessionEntries
-    .filter((entry) => entry.rank === 0)
-    .slice(0, 5)
-    .map((entry) => toSessionAction(entry, 'Recent conversations'))
-
-  actions.push(...recentSessionActions)
-
-  // The projects come last, so the actions are what the user sees first.
-  const projects = sortProjects(
-    collectProjects(workspaces, sessions, hiddenProjects, projectOrder),
-    workspace?.path
-  ).filter((project) => !workspace || !samePath(project.path, workspace.path))
-  for (const project of projects) {
-    actions.push({
+  const projectActions = useMemo<LauncherAction[]>(() => {
+    // The projects come last, so the actions are what the user sees first.
+    const projects = collectProjectDescriptors(
+      workspaces,
+      sessions,
+      hiddenProjects,
+      projectOrder
+    ).filter((project) => !workspace || !samePath(project.path, workspace.path))
+    return projects.map((project) => ({
       id: `project:${project.path}`,
       title: project.name,
       literal: true,
@@ -656,8 +644,10 @@ export function useLauncherActions(shell: LauncherShell): LauncherAction[] {
       group: 'Projects',
       icon: FolderOpen,
       run: async () => { await switchProject(project.path, { allowWhileRunning: true }) }
-    })
-  }
+    }))
+  }, [workspaces, sessions, hiddenProjects, projectOrder, workspace, switchProject])
+
+  actions.push(...recentSessionActions, ...projectActions)
 
   // Keep the palette focused on actions the open session can currently perform.
   const filtered = actions.filter((action) => {

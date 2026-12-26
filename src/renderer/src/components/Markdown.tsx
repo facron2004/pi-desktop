@@ -8,6 +8,7 @@ import { FileIcon } from './FileIcon'
 import type { InspectorRequest } from '@shared/types'
 import { highlightCode, readHighlightedCodeSync } from '../lib/highlight'
 import { resolveAgainst } from '../lib/path'
+import { collectSegmentHighlightSlices } from '../lib/code-search'
 import { SearchContext, useSearchQuery } from '../lib/search-context'
 import { useIsDark } from '../lib/theme'
 import { useAppStore } from '../store/useAppStore'
@@ -142,18 +143,43 @@ function parseFileReference(raw: string): { path: string; line?: number } | null
 
 function highlightText(text: string, query: string): ReactNode {
   const needle = query.toLowerCase()
-  const parts = text.split(new RegExp(`(${escapeRegExp(query)})`, 'ig'))
-  if (parts.length === 1) return text
-  return parts.map((part, index) =>
-    part.toLowerCase() === needle ? (
-      // The text is re-split on every streamed delta, so the match itself
-      // is the stable part of the key; the index only keeps two identical
-      // matches apart.
-      <mark key={`${part}-${index}`}>{part}</mark>
-    ) : (
-      part
+  if (!needle) return text
+  const lower = text.toLowerCase()
+  let index = lower.indexOf(needle)
+  if (index === -1) return text
+  // Rare Unicode case-folding that changes string length (e.g. U+0130):
+  // fall back to RegExp so slice offsets never drift from the original string.
+  if (lower.length !== text.length) {
+    const parts = text.split(new RegExp(`(${escapeRegExp(query)})`, 'ig'))
+    if (parts.length === 1) return text
+    return parts.map((part, partIndex) =>
+      part.toLowerCase() === needle ? (
+        <mark key={`${part}-${partIndex}`}>{part}</mark>
+      ) : (
+        part
+      )
     )
-  )
+  }
+  const nodes: ReactNode[] = []
+  const needleLen = needle.length
+  let cursor = 0
+  let partIndex = 0
+  while (index !== -1) {
+    if (index > cursor) {
+      nodes.push(text.slice(cursor, index))
+      partIndex += 1
+    }
+    const match = text.slice(index, index + needleLen)
+    // The text is re-split on every streamed delta, so the match itself
+    // is the stable part of the key; the index only keeps two identical
+    // matches apart.
+    nodes.push(<mark key={`${match}-${partIndex}`}>{match}</mark>)
+    partIndex += 1
+    cursor = index + needleLen
+    index = lower.indexOf(needle, cursor)
+  }
+  if (cursor < text.length) nodes.push(text.slice(cursor))
+  return nodes
 }
 
 /** Wrap every occurrence of the search query in a `<mark>`. */
@@ -447,14 +473,16 @@ function countTextMatches(text: string, query: string): number {
   return count
 }
 
-function highlightDomMatches(root: HTMLElement, query: string): void {
-  const existing = root.querySelectorAll('mark[data-code-search]')
-  for (const mark of existing) {
-    mark.replaceWith(document.createTextNode(mark.textContent ?? ''))
+function highlightDomMatches(root: HTMLElement, query: string, hadMarks = true): boolean {
+  if (hadMarks) {
+    const existing = root.querySelectorAll('mark[data-code-search]')
+    for (const mark of existing) {
+      mark.replaceWith(document.createTextNode(mark.textContent ?? ''))
+    }
+    if (existing.length > 0) root.normalize()
   }
-  if (existing.length > 0) root.normalize()
   const needle = query.trim().toLowerCase()
-  if (!needle) return
+  if (!needle) return false
 
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
   const segments: { node: Text; start: number; end: number }[] = []
@@ -467,7 +495,7 @@ function highlightDomMatches(root: HTMLElement, query: string): void {
     segments.push({ node: textNode, start: offset, end: offset + len })
     offset += len
   }
-  if (segments.length === 0) return
+  if (segments.length === 0) return false
 
   const fullText = segments.map((seg) => seg.node.nodeValue ?? '').join('').toLowerCase()
   const ranges: [number, number][] = []
@@ -479,18 +507,17 @@ function highlightDomMatches(root: HTMLElement, query: string): void {
     from = idx + needle.length
     if (ranges.length >= 500) break
   }
-  if (ranges.length === 0) return
+  if (ranges.length === 0) return false
 
-  // Slice nodes from back to front so splitting never shifts earlier offsets.
-  for (let s = segments.length - 1; s >= 0; s--) {
-    const seg = segments[s]
-    const nodeSlices: [number, number][] = []
-    for (const [mStart, mEnd] of ranges) {
-      if (mEnd <= seg.start || mStart >= seg.end) continue
-      nodeSlices.push([Math.max(0, mStart - seg.start), Math.min(seg.end - seg.start, mEnd - seg.start)])
-    }
-    for (let k = nodeSlices.length - 1; k >= 0; k--) {
-      const [localStart, localEnd] = nodeSlices[k]
+  // Segments and local slices come back in descending order so splitting never
+  // shifts earlier offsets, while preserving exact document order for marks.
+  const touched = collectSegmentHighlightSlices(segments, ranges)
+  let marked = false
+  for (let index = 0; index < touched.length; index += 1) {
+    const { segmentIndex, slices } = touched[index]
+    const seg = segments[segmentIndex]
+    for (let k = 0; k < slices.length; k += 1) {
+      const [localStart, localEnd] = slices[k]
       const target = localStart > 0 ? seg.node.splitText(localStart) : seg.node
       if (localEnd - localStart < target.length) {
         target.splitText(localEnd - localStart)
@@ -499,8 +526,10 @@ function highlightDomMatches(root: HTMLElement, query: string): void {
       mark.dataset.codeSearch = 'true'
       target.parentNode?.insertBefore(mark, target)
       mark.appendChild(target)
+      marked = true
     }
   }
+  return marked
 }
 
 const CodeBlock = memo(function CodeBlock({ code, language }: CodeBlockProps) {
@@ -509,6 +538,8 @@ const CodeBlock = memo(function CodeBlock({ code, language }: CodeBlockProps) {
   const searchQuery = useSearchQuery()
   const showToast = useAppStore((state) => state.showToast)
   const shikiHostRef = useRef<HTMLDivElement>(null)
+  const hasSearchMarksRef = useRef(false)
+  const lastHighlightedHtmlRef = useRef<string | null>(null)
   const [rendered, setRendered] = useState<{
     code: string
     language: string
@@ -574,8 +605,18 @@ const CodeBlock = memo(function CodeBlock({ code, language }: CodeBlockProps) {
 
   useLayoutEffect(() => {
     const host = shikiHostRef.current
-    if (!host || !html || (preview && canPreview)) return
-    highlightDomMatches(host, searchQuery)
+    if (!host || !html || (preview && canPreview)) {
+      hasSearchMarksRef.current = false
+      lastHighlightedHtmlRef.current = null
+      return
+    }
+    // Replacing `dangerouslySetInnerHTML` already wiped any old marks.
+    if (lastHighlightedHtmlRef.current !== html) {
+      hasSearchMarksRef.current = false
+      lastHighlightedHtmlRef.current = html
+    }
+    if (!searchQuery.trim() && !hasSearchMarksRef.current) return
+    hasSearchMarksRef.current = highlightDomMatches(host, searchQuery, hasSearchMarksRef.current)
   }, [html, searchQuery, preview, canPreview])
 
   const matchCount = useMemo(

@@ -21,10 +21,52 @@ import { useT } from '../lib/i18n'
 import { stripImageAnnotations } from '../lib/message-text'
 import { useAppStore } from '../store/useAppStore'
 import { readMessageOpen, readProcessOpen, writeMessageOpen, writeProcessOpen } from '../lib/view-state'
-import { promptOverflows, USER_PROMPT_FOLD_LINES } from '../lib/user-prompt-fold'
+import { mayOverflowPromptFold, promptOverflows, USER_PROMPT_FOLD_LINES } from '../lib/user-prompt-fold'
 import { useConversationValue } from '../hooks/useConversationValue'
 import { useThreadEnv } from './conversation/ThreadEnvContext'
 import { SideChatRefChip } from './side-chat/SideChatRefChip'
+
+const promptResizeCallbacks = new WeakMap<Element, Set<() => void>>()
+let sharedPromptResizeObserver: ResizeObserver | null = null
+
+function observePromptResize(elements: readonly Element[], callback: () => void): () => void {
+  if (typeof ResizeObserver === 'undefined') return () => {}
+  if (!sharedPromptResizeObserver) {
+    sharedPromptResizeObserver = new ResizeObserver((entries) => {
+      const invoked = new Set<() => void>()
+      for (let index = 0; index < entries.length; index += 1) {
+        const callbacks = promptResizeCallbacks.get(entries[index].target)
+        if (!callbacks) continue
+        for (const fn of callbacks) {
+          if (invoked.has(fn)) continue
+          invoked.add(fn)
+          fn()
+        }
+      }
+    })
+  }
+  const observer = sharedPromptResizeObserver
+  for (const element of elements) {
+    let set = promptResizeCallbacks.get(element)
+    if (!set) {
+      set = new Set()
+      promptResizeCallbacks.set(element, set)
+      observer.observe(element)
+    }
+    set.add(callback)
+  }
+  return () => {
+    for (const element of elements) {
+      const set = promptResizeCallbacks.get(element)
+      if (!set) continue
+      set.delete(callback)
+      if (set.size === 0) {
+        promptResizeCallbacks.delete(element)
+        observer.unobserve(element)
+      }
+    }
+  }
+}
 
 export const UserMessage = memo(function UserMessage({
   item,
@@ -66,7 +108,10 @@ export const UserMessage = memo(function UserMessage({
   const [promptOverflowing, setPromptOverflowing] = useState(false)
   const promptBodyRef = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
-    if (editing || !item.text) return
+    if (editing || !item.text || !mayOverflowPromptFold(item.text)) {
+      setPromptOverflowing(false)
+      return
+    }
     const body = promptBodyRef.current
     const text = body?.querySelector<HTMLElement>('.md')
     if (!body || !text) return
@@ -75,16 +120,30 @@ export const UserMessage = memo(function UserMessage({
     // is the content's own box, unclamped by the body's `max-height`, which is
     // what makes this measurement right in both states.
     const measure = () => {
+      // Never force Blink to unlock an off-screen `content-visibility: auto`
+      // turn just to measure a prompt the reader has not scrolled to yet.
+      if (
+        typeof body.checkVisibility === 'function' &&
+        !body.checkVisibility({ contentVisibilityAuto: true })
+      ) {
+        return
+      }
       const lineHeight = Number.parseFloat(getComputedStyle(text).lineHeight)
       setPromptOverflowing(promptOverflows(text.offsetHeight, lineHeight))
     }
     measure()
     // The prompt is static once sent, but its width follows the panel and the
     // reader's font size, and a Markdown picture can finish loading later.
-    const observer = new ResizeObserver(measure)
-    observer.observe(text)
-    observer.observe(body)
-    return () => observer.disconnect()
+    const stopResize = observePromptResize([text, body], measure)
+    const turn = body.closest<HTMLElement>('.turn:not([data-live="true"])')
+    const onVisibility = (event: Event) => {
+      if ((event as Event & { skipped?: boolean }).skipped === false) measure()
+    }
+    turn?.addEventListener('contentvisibilityautostatechange', onVisibility)
+    return () => {
+      stopResize()
+      turn?.removeEventListener('contentvisibilityautostatechange', onVisibility)
+    }
   }, [editing, item.text])
   const togglePrompt = () => {
     const next = !promptOpen

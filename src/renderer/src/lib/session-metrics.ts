@@ -1,10 +1,11 @@
 import { unknownCacheInput } from '../../../shared/cache-usage'
 import type { SessionStats } from '@shared/types'
-import type { ThreadItem } from './thread'
+import { previousThreadSnapshot, type ThreadItem } from './thread'
 import {
   accumulateDelegationUsage,
   createDelegationUsageScan,
   finishDelegationUsage,
+  type DelegationUsageScan,
   type SubagentUsage
 } from './subagent-usage'
 import {
@@ -157,6 +158,31 @@ interface TurnDigest {
   runsWithOutput: string[]
 }
 
+interface PrefixCheckpoint {
+  endIndex: number
+  input: number
+  output: number
+  unknownInput: number
+  cacheRead: number
+  cacheWrite: number
+  total: number
+  completedTurns: TurnDigest[]
+  userTimestampCounts: Map<number, number>
+  transcriptTurnCount: number
+  steeringTurnCount: number
+  toolItemCount: number
+  knownToolTimeMs: number
+  timedToolCalls: number
+  transcriptModelMs: number
+  timedOutput: number
+  timedOutputMs: number
+  untimedOutputByTimestamp: Map<number, number | null>
+  completedAssistantCount: number
+  completedAssistantDurationCount: number
+  subagents: DelegationUsageScan
+  usedToolDurations: boolean
+}
+
 interface ItemsDigest {
   toolDurationsRef: Record<string, number> | undefined
   toolDurationsRev: number
@@ -168,6 +194,10 @@ interface ItemsDigest {
   total: number
   /** Every finished prompt of the transcript, oldest first. */
   completedTurns: TurnDigest[]
+  /** True when the live tail added a user timestamp already present in `completedTurns`. */
+  tailCollidesWithCompletedTurnTimestamp: boolean
+  /** Frozen accumulator right before `lastUserIndex` so tail updates avoid rescanning history. */
+  prefixBeforeLastUser: PrefixCheckpoint | null
   lastTurnOutput: number
   lastTurnMissingOutput: boolean
   lastTurnTimedOutput: number
@@ -175,7 +205,8 @@ interface ItemsDigest {
   lastUserIndex: number
   lastUserTimestamp: number | undefined
   lastUserOrdinal: number | undefined
-  userTimestampCounts: Map<number, number>
+  baseUserTimestampCounts: ReadonlyMap<number, number> | null
+  tailUserTimestampCounts: Map<number, number>
   transcriptTurnCount: number
   /** User messages that were interjections, folded into the turn they hit. */
   steeringTurnCount: number
@@ -195,6 +226,133 @@ interface ItemsDigest {
 
 const itemsDigestCache = new WeakMap<readonly ThreadItem[], ItemsDigest>()
 
+function cloneDelegationScan(scan: DelegationUsageScan): DelegationUsageScan {
+  return {
+    usage: { ...scan.usage },
+    workers: scan.workers.size > 0 ? new Map(scan.workers) : new Map()
+  }
+}
+
+/**
+ * Walk back along live reducer snapshot links until we find an already-digested
+ * ancestor whose frozen prefix before `lastUserIndex` is still untouched.
+ */
+function findReusablePrefix(
+  items: readonly ThreadItem[],
+  toolDurationsMs: Record<string, number> | undefined,
+  toolRev: number
+): PrefixCheckpoint | null {
+  let cursor: readonly ThreadItem[] = items
+  let firstChanged = Number.POSITIVE_INFINITY
+  for (let hop = 0; hop < 128; hop += 1) {
+    const link = previousThreadSnapshot(cursor)
+    if (!link) return null
+    firstChanged = Math.min(firstChanged, link.firstChangedIndex)
+    cursor = link.base
+    const baseDigest = itemsDigestCache.get(cursor)
+    if (!baseDigest) continue
+    const prefix = baseDigest.prefixBeforeLastUser
+    if (!prefix) return null
+    if (firstChanged < prefix.endIndex) return null
+    // `prefix` already closed the turn before `endIndex` into `completedTurns`.
+    // Only reuse it when `items[prefix.endIndex]` is still a non-steering user
+    // prompt opening the tail turn (e.g., reject when an optimistic prompt at
+    // `endIndex` was promoted to `steering: true` or the list shrank).
+    const anchor = items[prefix.endIndex]
+    if (!anchor || anchor.kind !== 'user' || anchor.steering) return null
+    if (
+      prefix.usedToolDurations &&
+      (baseDigest.toolDurationsRef !== toolDurationsMs || baseDigest.toolDurationsRev !== toolRev)
+    ) {
+      return null
+    }
+    return prefix
+  }
+  return null
+}
+
+interface TtftAggregateCache {
+  rev: number
+  sum: number
+  count: number
+}
+const ttftAggregateCache = new WeakMap<Record<string, number>, TtftAggregateCache>()
+
+function ttftAggregate(ttftDurationsMs: Record<string, number> | undefined): { sum: number; count: number } {
+  if (!ttftDurationsMs) return { sum: 0, count: 0 }
+  const rev = timingFieldRevision(ttftDurationsMs)
+  const cached = ttftAggregateCache.get(ttftDurationsMs)
+  if (cached && cached.rev === rev) return cached
+  let sum = 0
+  let count = 0
+  for (const id in ttftDurationsMs) {
+    const value = ttftDurationsMs[id]
+    if (Number.isFinite(value) && value >= 0) {
+      sum += value
+      count += 1
+    }
+  }
+  const entry = { rev, sum, count }
+  ttftAggregateCache.set(ttftDurationsMs, entry)
+  return entry
+}
+
+interface ModelDurationAggregateCache {
+  rev: number
+  turnModelSum: number
+  hasTurnModelSamples: boolean
+  messageModelSum: number
+  assistantDurationsByTs: Map<number, number | null>
+}
+const modelDurationAggregateCache = new WeakMap<Record<string, number>, ModelDurationAggregateCache>()
+
+function modelDurationAggregate(
+  modelDurationsMs: Record<string, number> | undefined
+): ModelDurationAggregateCache | null {
+  if (!modelDurationsMs) return null
+  const rev = timingFieldRevision(modelDurationsMs)
+  const cached = modelDurationAggregateCache.get(modelDurationsMs)
+  if (cached && cached.rev === rev) return cached
+  let turnModelSum = 0
+  let hasTurnModelSamples = false
+  let messageModelSum = 0
+  const assistantDurationsByTs = new Map<number, number | null>()
+  for (const id in modelDurationsMs) {
+    const value = modelDurationsMs[id]
+    if (!Number.isFinite(value) || value < 0) continue
+    if (id.startsWith('assistant:')) {
+      messageModelSum += value
+      const stamp = /^assistant:(\d+)(?::|$)/.exec(id)
+      const timestamp = stamp ? Number(stamp[1]) : undefined
+      if (timestamp !== undefined) {
+        assistantDurationsByTs.set(timestamp, assistantDurationsByTs.has(timestamp) ? null : value)
+      }
+    } else {
+      turnModelSum += value
+      hasTurnModelSamples = true
+    }
+  }
+  const entry: ModelDurationAggregateCache = {
+    rev,
+    turnModelSum,
+    hasTurnModelSamples,
+    messageModelSum,
+    assistantDurationsByTs
+  }
+  modelDurationAggregateCache.set(modelDurationsMs, entry)
+  return entry
+}
+
+interface CompletedSpeedCache {
+  windowsRef: Record<string, number> | undefined
+  windowsRev: number
+  outputsRef: Record<string, number> | undefined
+  outputsRev: number
+  speedOutput: number
+  speedMs: number
+}
+const completedSpeedCache = new WeakMap<readonly TurnDigest[], CompletedSpeedCache>()
+
 function summarizeItems(
   items: readonly ThreadItem[],
   toolDurationsMs: Record<string, number> | undefined
@@ -205,37 +363,57 @@ function summarizeItems(
     return cached
   }
 
-  let input = 0
-  let output = 0
-  let unknownInput = 0
-  let cacheRead = 0
-  let cacheWrite = 0
-  let total = 0
+  const reusable = findReusablePrefix(items, toolDurationsMs, toolRev)
+
+  let input = reusable ? reusable.input : 0
+  let output = reusable ? reusable.output : 0
+  let unknownInput = reusable ? reusable.unknownInput : 0
+  let cacheRead = reusable ? reusable.cacheRead : 0
+  let cacheWrite = reusable ? reusable.cacheWrite : 0
+  let total = reusable ? reusable.total : 0
   let currentTurnCompletedOutput = 0
   let currentTurnMissingOutput = false
   let currentTurnTimedOutput = 0
   let currentTurnTimedMs = 0
   let currentTurnRuns: string[] = []
-  const completedTurns: TurnDigest[] = []
+  let completedTurns: TurnDigest[] = reusable ? reusable.completedTurns : []
+  let completedTurnsOwned = !reusable
   let lastUserIndex = -1
   let lastUserTimestamp: number | undefined
   let lastUserOrdinal: number | undefined
-  const userTimestampCounts = new Map<number, number>()
-  let transcriptTurnCount = 0
-  let steeringTurnCount = 0
-  let toolItemCount = 0
-  let knownToolTimeMs = 0
-  let timedToolCalls = 0
+  let baseUserTimestampCounts: ReadonlyMap<number, number> | null = reusable
+    ? reusable.userTimestampCounts
+    : null
+  let tailUserTimestampCounts = new Map<number, number>()
+  const materializeUserTimestampCounts = (): Map<number, number> => {
+    const merged = baseUserTimestampCounts ? new Map(baseUserTimestampCounts) : new Map<number, number>()
+    for (const [ts, count] of tailUserTimestampCounts) {
+      merged.set(ts, (merged.get(ts) ?? 0) + count)
+    }
+    return merged
+  }
+  let transcriptTurnCount = reusable ? reusable.transcriptTurnCount : 0
+  let steeringTurnCount = reusable ? reusable.steeringTurnCount : 0
+  let toolItemCount = reusable ? reusable.toolItemCount : 0
+  let knownToolTimeMs = reusable ? reusable.knownToolTimeMs : 0
+  let timedToolCalls = reusable ? reusable.timedToolCalls : 0
   let hasStreamingAssistant = false
-  let transcriptModelMs = 0
-  let timedOutput = 0
-  let timedOutputMs = 0
-  const untimedOutputByTimestamp = new Map<number, number | null>()
-  let completedAssistantCount = 0
-  let completedAssistantDurationCount = 0
-  const subagents = createDelegationUsageScan()
+  let transcriptModelMs = reusable ? reusable.transcriptModelMs : 0
+  let timedOutput = reusable ? reusable.timedOutput : 0
+  let timedOutputMs = reusable ? reusable.timedOutputMs : 0
+  let untimedOutputByTimestamp = reusable
+    ? reusable.untimedOutputByTimestamp
+    : new Map<number, number | null>()
+  let untimedOutputOwned = !reusable
+  let completedAssistantCount = reusable ? reusable.completedAssistantCount : 0
+  let completedAssistantDurationCount = reusable ? reusable.completedAssistantDurationCount : 0
+  const subagents = reusable ? cloneDelegationScan(reusable.subagents) : createDelegationUsageScan()
+  let usedToolDurations = reusable ? reusable.usedToolDurations : false
+  let prefixBeforeLastUser: PrefixCheckpoint | null = reusable
+  let tailCollidesWithCompletedTurnTimestamp = false
 
-  for (let index = 0; index < items.length; index += 1) {
+  const startIndex = reusable ? reusable.endIndex : 0
+  for (let index = startIndex; index < items.length; index += 1) {
     const item = items[index]
     if (item.kind === 'user') {
       // An interjection is the reader's words handed to the run already going:
@@ -253,10 +431,17 @@ function summarizeItems(
         // held one (`pending`) is not in its session yet and is not counted
         // there either. Neither kind is a round of its own.
         if (!item.pending) steeringTurnCount += 1
-        userTimestampCounts.set(item.timestamp, (userTimestampCounts.get(item.timestamp) ?? 0) + 1)
+        if (prefixBeforeLastUser?.userTimestampCounts.has(item.timestamp)) {
+          tailCollidesWithCompletedTurnTimestamp = true
+        }
+        tailUserTimestampCounts.set(item.timestamp, (tailUserTimestampCounts.get(item.timestamp) ?? 0) + 1)
         continue
       }
       if (lastUserIndex >= 0 && lastUserTimestamp !== undefined && lastUserOrdinal !== undefined) {
+        if (!completedTurnsOwned) {
+          completedTurns = completedTurns.slice()
+          completedTurnsOwned = true
+        }
         completedTurns.push({
           timestamp: lastUserTimestamp,
           ordinal: lastUserOrdinal,
@@ -267,6 +452,44 @@ function summarizeItems(
           runsWithOutput: currentTurnRuns
         })
       }
+      // Snapshot the frozen state immediately before this user prompt when we
+      // are starting a turn past index 0 (and not merely re-entering `reusable.endIndex`).
+      if (index > 0 && (!reusable || index > reusable.endIndex)) {
+        const mergedTimestamps = materializeUserTimestampCounts()
+        const frozenUntimed = untimedOutputOwned
+          ? (untimedOutputByTimestamp.size > 0 ? new Map(untimedOutputByTimestamp) : new Map<number, number | null>())
+          : untimedOutputByTimestamp
+        prefixBeforeLastUser = {
+          endIndex: index,
+          input,
+          output,
+          unknownInput,
+          cacheRead,
+          cacheWrite,
+          total,
+          completedTurns,
+          userTimestampCounts: mergedTimestamps,
+          transcriptTurnCount,
+          steeringTurnCount,
+          toolItemCount,
+          knownToolTimeMs,
+          timedToolCalls,
+          transcriptModelMs,
+          timedOutput,
+          timedOutputMs,
+          untimedOutputByTimestamp: frozenUntimed,
+          completedAssistantCount,
+          completedAssistantDurationCount,
+          subagents: cloneDelegationScan(subagents),
+          usedToolDurations
+        }
+        baseUserTimestampCounts = mergedTimestamps
+        tailUserTimestampCounts = new Map()
+        untimedOutputByTimestamp = frozenUntimed
+        untimedOutputOwned = false
+        completedTurnsOwned = false
+        tailCollidesWithCompletedTurnTimestamp = false
+      }
       currentTurnCompletedOutput = 0
       currentTurnMissingOutput = false
       currentTurnTimedOutput = 0
@@ -276,13 +499,21 @@ function summarizeItems(
       lastUserIndex = index
       lastUserTimestamp = item.timestamp
       lastUserOrdinal = transcriptTurnCount
-      userTimestampCounts.set(item.timestamp, (userTimestampCounts.get(item.timestamp) ?? 0) + 1)
+      if (prefixBeforeLastUser?.userTimestampCounts.has(item.timestamp)) {
+        tailCollidesWithCompletedTurnTimestamp = true
+      }
+      tailUserTimestampCounts.set(item.timestamp, (tailUserTimestampCounts.get(item.timestamp) ?? 0) + 1)
       transcriptTurnCount += 1
     } else if (item.kind === 'tool') {
       toolItemCount += 1
       const terminal = item.status === 'ok' || item.status === 'error' || item.status === 'aborted'
       if (terminal) {
-        const duration = validNonNegative(item.durationMs) ?? validNonNegative(toolDurationsMs?.[item.toolCallId])
+        const inlineDuration = validNonNegative(item.durationMs)
+        let duration = inlineDuration
+        if (duration === undefined) {
+          usedToolDurations = true
+          duration = validNonNegative(toolDurationsMs?.[item.toolCallId])
+        }
         if (duration !== undefined) {
           knownToolTimeMs += duration
           timedToolCalls += 1
@@ -310,6 +541,10 @@ function summarizeItems(
           timedOutputMs += duration
           currentTurnTimedOutput += produced
           currentTurnTimedMs += duration
+        }
+        if (!untimedOutputOwned) {
+          untimedOutputByTimestamp = new Map(untimedOutputByTimestamp)
+          untimedOutputOwned = true
         }
         untimedOutputByTimestamp.set(
           item.timestamp,
@@ -339,6 +574,8 @@ function summarizeItems(
     cacheWrite,
     total,
     completedTurns,
+    tailCollidesWithCompletedTurnTimestamp,
+    prefixBeforeLastUser,
     lastTurnOutput: currentTurnMissingOutput ? 0 : currentTurnCompletedOutput,
     lastTurnMissingOutput: currentTurnMissingOutput,
     lastTurnTimedOutput: currentTurnTimedOutput,
@@ -346,7 +583,8 @@ function summarizeItems(
     lastUserIndex,
     lastUserTimestamp,
     lastUserOrdinal,
-    userTimestampCounts,
+    baseUserTimestampCounts,
+    tailUserTimestampCounts,
     transcriptTurnCount,
     steeringTurnCount,
     toolItemCount,
@@ -380,6 +618,7 @@ export function sessionMetrics(
     cacheWrite,
     total,
     completedTurns,
+    tailCollidesWithCompletedTurnTimestamp,
     lastTurnOutput,
     lastTurnMissingOutput,
     lastTurnTimedOutput,
@@ -387,7 +626,8 @@ export function sessionMetrics(
     lastUserIndex,
     lastUserTimestamp,
     lastUserOrdinal,
-    userTimestampCounts,
+    baseUserTimestampCounts,
+    tailUserTimestampCounts,
     transcriptTurnCount,
     steeringTurnCount,
     toolItemCount,
@@ -460,17 +700,7 @@ export function sessionMetrics(
   const contextPercent = context?.percent ?? null
 
   const ttftMs = validNonNegative(run.ttftMs) ?? null
-  let ttftSum = 0
-  let ttftCount = 0
-  if (timing?.ttftDurationsMs) {
-    for (const id in timing.ttftDurationsMs) {
-      const value = timing.ttftDurationsMs[id]
-      if (Number.isFinite(value) && value >= 0) {
-        ttftSum += value
-        ttftCount += 1
-      }
-    }
-  }
+  const { sum: ttftSum, count: ttftCount } = ttftAggregate(timing?.ttftDurationsMs)
   const currentRunRecorded = Boolean(run.runId && timing?.ttftDurationsMs[run.runId] !== undefined)
   const includeCurrentTtft = !currentRunRecorded && ttftMs !== null
   const averageTtftMs = ttftCount || includeCurrentTtft
@@ -485,28 +715,18 @@ export function sessionMetrics(
   // "model time" from a 24-minute session. Use the larger complete reading
   // instead: the local journal can cover branches the visible transcript does
   // not, and the transcript is the authority for the branch it does show.
-  let turnModelSum = 0
-  let hasTurnModelSamples = false
-  let messageModelSum = 0
+  const modelAgg = modelDurationAggregate(timing?.modelDurationsMs)
+  const measuredModelMs = modelAgg
+    ? (modelAgg.hasTurnModelSamples ? modelAgg.turnModelSum : modelAgg.messageModelSum)
+    : 0
   const journalSpeedDurations = new Map<number, number | null>()
-  if (timing?.modelDurationsMs) {
-    for (const id in timing.modelDurationsMs) {
-      const value = timing.modelDurationsMs[id]
-      if (!Number.isFinite(value) || value < 0) continue
-      if (id.startsWith('assistant:')) {
-        messageModelSum += value
-        const stamp = /^assistant:(\d+)(?::|$)/.exec(id)
-        const timestamp = stamp ? Number(stamp[1]) : undefined
-        if (timestamp !== undefined && untimedOutputByTimestamp.get(timestamp)) {
-          journalSpeedDurations.set(timestamp, journalSpeedDurations.has(timestamp) ? null : value)
-        }
-      } else {
-        turnModelSum += value
-        hasTurnModelSamples = true
-      }
+  if (modelAgg && modelAgg.assistantDurationsByTs.size > 0 && untimedOutputByTimestamp.size > 0) {
+    for (const [timestamp, untimed] of untimedOutputByTimestamp) {
+      if (!untimed) continue
+      const duration = modelAgg.assistantDurationsByTs.get(timestamp)
+      if (duration !== undefined) journalSpeedDurations.set(timestamp, duration)
     }
   }
-  const measuredModelMs = hasTurnModelSamples ? turnModelSum : messageModelSum
   const liveModelTime = run.modelTurnStartedAt !== undefined && !run.settled
     ? Math.max(0, monotonicNow() - run.modelTurnStartedAt)
     : 0
@@ -541,8 +761,12 @@ export function sessionMetrics(
   // prefill and the first-token wait are inside it — and reads roughly three
   // times slower on the short tool-call answers of an agentic turn, which is
   // why the window wins wherever it exists.
-  const generationWindows = timing?.generationWindowMs ?? {}
-  const generationOutputs = timing?.generationOutputTokens ?? {}
+  const generationWindowsRef = timing?.generationWindowMs
+  const generationOutputsRef = timing?.generationOutputTokens
+  const generationWindows = generationWindowsRef ?? {}
+  const generationOutputs = generationOutputsRef ?? {}
+  const windowsRev = timingFieldRevision(generationWindowsRef)
+  const outputsRev = timingFieldRevision(generationOutputsRef)
   let speedOutput = 0
   let speedMs = 0
   const addSpeedSample = (turnOutput: number, turnMs: number): void => {
@@ -551,43 +775,69 @@ export function sessionMetrics(
       speedMs += turnMs
     }
   }
-  for (const turn of completedTurns) {
-    const runs = userGenerationRuns(
-      generationWindows,
-      generationOutputs,
-      turn.timestamp,
-      turn.ordinal,
-      userTimestampCounts.get(turn.timestamp) ?? 0
-    )
-    let paired = 0
-    let legacyWindowMs = 0
-    for (const run of runs) {
-      // A pair only counts when it carries a reading on both sides: a run
-      // recorded with no output (it settled before completing an answer) must
-      // not suppress the turn's per-answer fallback.
-      if (run.windowMs !== undefined && run.outputTokens !== undefined &&
-        run.windowMs > 0 && run.outputTokens > 0) {
-        addSpeedSample(run.outputTokens, run.windowMs)
-        paired += 1
-      } else if (run.windowMs !== undefined && run.outputTokens === undefined) {
-        legacyWindowMs += run.windowMs
+  const userTimestampCount = (timestamp: number): number =>
+    (baseUserTimestampCounts?.get(timestamp) ?? 0) + (tailUserTimestampCounts.get(timestamp) ?? 0)
+  const cachedSpeed = !tailCollidesWithCompletedTurnTimestamp
+    ? completedSpeedCache.get(completedTurns)
+    : undefined
+  if (
+    cachedSpeed &&
+    cachedSpeed.windowsRef === generationWindowsRef &&
+    cachedSpeed.windowsRev === windowsRev &&
+    cachedSpeed.outputsRef === generationOutputsRef &&
+    cachedSpeed.outputsRev === outputsRev
+  ) {
+    speedOutput = cachedSpeed.speedOutput
+    speedMs = cachedSpeed.speedMs
+  } else {
+    for (const turn of completedTurns) {
+      const runs = userGenerationRuns(
+        generationWindows,
+        generationOutputs,
+        turn.timestamp,
+        turn.ordinal,
+        userTimestampCount(turn.timestamp)
+      )
+      let paired = 0
+      let legacyWindowMs = 0
+      for (const run of runs) {
+        // A pair only counts when it carries a reading on both sides: a run
+        // recorded with no output (it settled before completing an answer) must
+        // not suppress the turn's per-answer fallback.
+        if (run.windowMs !== undefined && run.outputTokens !== undefined &&
+          run.windowMs > 0 && run.outputTokens > 0) {
+          addSpeedSample(run.outputTokens, run.windowMs)
+          paired += 1
+        } else if (run.windowMs !== undefined && run.outputTokens === undefined) {
+          legacyWindowMs += run.windowMs
+        }
+      }
+      if (paired > 0) continue
+      // Windows recorded before tokens were stored beside them: the whole turn
+      // is the only numerator that can be paired with them — but only while the
+      // transcript's run identities are all on record. A turn that also holds a
+      // stopped or crashed run's answers would otherwise divide those tokens by
+      // another run's clock. A transcript read from disk carries no run ids at
+      // all, and there the legacy pairing is the only reading there is.
+      const journaledRuns = new Set(runs.map((sample) => sample.runId))
+      const hasRunIds = turn.runsWithOutput.some((runId) => runId !== '')
+      const unjournaled = hasRunIds &&
+        turn.runsWithOutput.some((runId) => runId === '' || !journaledRuns.has(runId))
+      if (legacyWindowMs > 0 && !turn.missingOutput && turn.output > 0 && !unjournaled) {
+        addSpeedSample(turn.output, legacyWindowMs)
+      } else {
+        addSpeedSample(turn.timedOutput, turn.timedMs)
       }
     }
-    if (paired > 0) continue
-    // Windows recorded before tokens were stored beside them: the whole turn
-    // is the only numerator that can be paired with them — but only while the
-    // transcript's run identities are all on record. A turn that also holds a
-    // stopped or crashed run's answers would otherwise divide those tokens by
-    // another run's clock. A transcript read from disk carries no run ids at
-    // all, and there the legacy pairing is the only reading there is.
-    const journaledRuns = new Set(runs.map((sample) => sample.runId))
-    const hasRunIds = turn.runsWithOutput.some((runId) => runId !== '')
-    const unjournaled = hasRunIds &&
-      turn.runsWithOutput.some((runId) => runId === '' || !journaledRuns.has(runId))
-    if (legacyWindowMs > 0 && !turn.missingOutput && turn.output > 0 && !unjournaled) {
-      addSpeedSample(turn.output, legacyWindowMs)
-    } else {
-      addSpeedSample(turn.timedOutput, turn.timedMs)
+    if (!tailCollidesWithCompletedTurnTimestamp && completedTurns.length > 0) {
+      completedSpeedCache.set(completedTurns, {
+        windowsRef: generationWindowsRef,
+        windowsRev,
+        outputsRef: generationOutputsRef,
+        outputsRev,
+        speedOutput,
+        speedMs
+      })
     }
   }
   // Usage arrives when the message completes. Pair those tokens only with
@@ -616,7 +866,7 @@ export function sessionMetrics(
       generationOutputs,
       lastUserTimestamp,
       lastUserOrdinal,
-      lastUserTimestamp === undefined ? 0 : userTimestampCounts.get(lastUserTimestamp) ?? 0
+      lastUserTimestamp === undefined ? 0 : userTimestampCount(lastUserTimestamp)
     )
     const live = !run.settled && run.runId !== undefined
     let paired = 0

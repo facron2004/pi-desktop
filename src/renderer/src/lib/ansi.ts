@@ -97,10 +97,42 @@ function append(segments: AnsiSegment[], text: string, style: Style): void {
  */
 function parseParams(body: string): number[] {
   if (!body) return [0]
-  return body.split(/[;:]/).map((part) => {
-    const value = Number.parseInt(part, 10)
-    return Number.isFinite(value) ? value : 0
-  })
+  const params: number[] = []
+  let value = 0
+  let hasDigit = false
+  for (let index = 0; index < body.length; index += 1) {
+    const code = body.charCodeAt(index)
+    if (code === 59 || code === 58) {
+      // `;` or `:` separator
+      params.push(hasDigit ? value : 0)
+      value = 0
+      hasDigit = false
+    } else if (code >= 48 && code <= 57) {
+      value = value * 10 + (code - 48)
+      hasDigit = true
+    } else if (!hasDigit) {
+      // Ignore leading whitespace/signs or non-digits; parseInt fallback treats non-numeric as 0.
+      if (code !== 32) {
+        // Advance to next separator, pushing 0.
+        while (index + 1 < body.length) {
+          const next = body.charCodeAt(index + 1)
+          if (next === 59 || next === 58) break
+          index += 1
+        }
+        value = 0
+        hasDigit = false
+      }
+    } else {
+      // Trailing non-digits after digits (matches `parseInt` stopping at first non-digit).
+      while (index + 1 < body.length) {
+        const next = body.charCodeAt(index + 1)
+        if (next === 59 || next === 58) break
+        index += 1
+      }
+    }
+  }
+  params.push(hasDigit ? value : 0)
+  return params
 }
 
 /** Apply one SGR sequence to the running style. */
@@ -142,25 +174,23 @@ function applySgr(body: string, style: Style): void {
  * also how `stripAnsi` works — copy must never carry the escape bytes.
  */
 export function parseAnsi(text: string): AnsiSegment[] {
-  if (!text.includes(ESC)) return text ? [{ text }] : []
+  let esc = text.indexOf(ESC)
+  if (esc === -1) return text ? [{ text }] : []
 
   const segments: AnsiSegment[] = []
   const style: Style = { bold: false, dim: false }
-  let plain = ''
-
-  const flush = (): void => {
-    append(segments, plain, style)
-    plain = ''
-  }
 
   let index = 0
   while (index < text.length) {
-    const char = text[index]
-    if (char !== ESC) {
-      plain += char
-      index += 1
-      continue
+    if (esc < index) esc = text.indexOf(ESC, index)
+    if (esc === -1) {
+      append(segments, text.slice(index), style)
+      break
     }
+    if (esc > index) {
+      append(segments, text.slice(index, esc), style)
+    }
+    index = esc
 
     const next = text[index + 1]
     if (next === '[') {
@@ -172,9 +202,7 @@ export function parseAnsi(text: string): AnsiSegment[] {
         end += 1
       }
       if (end >= text.length) break // still arriving; the next chunk completes it
-      const final = text[end]
-      if (final === 'm') {
-        flush()
+      if (text[end] === 'm') {
         applySgr(text.slice(index + 2, end), style)
       }
       index = end + 1
@@ -209,20 +237,65 @@ export function parseAnsi(text: string): AnsiSegment[] {
     if (next === undefined) break
     // Any other two-byte escape. `ESC c` is a full reset.
     if (next === 'c') {
-      flush()
       resetStyle(style)
     }
     index += 2
   }
 
-  flush()
   return segments
 }
 
 /** The text with every escape sequence removed — what copy and search use. */
 export function stripAnsi(text: string): string {
-  if (!text.includes(ESC)) return text
-  return parseAnsi(text)
-    .map((segment) => segment.text)
-    .join('')
+  let esc = text.indexOf(ESC)
+  if (esc === -1) return text
+
+  const parts: string[] = []
+  let index = 0
+  while (index < text.length) {
+    if (esc < index) esc = text.indexOf(ESC, index)
+    if (esc === -1) {
+      parts.push(text.slice(index))
+      break
+    }
+    if (esc > index) parts.push(text.slice(index, esc))
+    index = esc
+
+    const next = text[index + 1]
+    if (next === '[') {
+      let end = index + 2
+      while (end < text.length) {
+        const code = text.charCodeAt(end)
+        if (code >= 0x40 && code <= 0x7e) break
+        end += 1
+      }
+      if (end >= text.length) break
+      index = end + 1
+      continue
+    }
+    if (next === ']' || next === 'P' || next === '^' || next === '_') {
+      let end = index + 2
+      while (end < text.length) {
+        if (text[end] === BEL) {
+          end += 1
+          break
+        }
+        if (text[end] === ESC && text[end + 1] === '\\') {
+          end += 2
+          break
+        }
+        end += 1
+      }
+      index = end
+      continue
+    }
+    if (next === '(' || next === ')' || next === '*' || next === '+' || next === '#' || next === '%') {
+      index = Math.min(text.length, index + 3)
+      continue
+    }
+    if (next === undefined) break
+    index += 2
+  }
+
+  return parts.join('')
 }

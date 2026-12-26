@@ -166,6 +166,8 @@ function useRevealedText(text: string, streaming: boolean, revealKey?: string): 
   const wasRevealingRef = useRef(false)
   const frameRef = useRef(0)
   const lastRef = useRef(0)
+  const settledAtRef = useRef<number | null>(null)
+  const lastPaintRef = useRef(shown)
 
   useEffect(
     () => () => {
@@ -190,11 +192,15 @@ function useRevealedText(text: string, streaming: boolean, revealKey?: string): 
   useLayoutEffect(() => {
     const controller = revealControllerRef.current
     const id = revealIdRef.current
+    const advanced = lastPaintRef.current !== shown
+    lastPaintRef.current = shown
     if (!controller || !id) return
     if (!reduceMotion && shown < target) {
-      wasRevealingRef.current = true
-      controller.setRevealing(id, true)
-      controller.noteRevealStep()
+      if (!wasRevealingRef.current) {
+        wasRevealingRef.current = true
+        controller.setRevealing(id, true)
+      }
+      if (advanced) controller.noteRevealStep()
       return
     }
     if (wasRevealingRef.current) {
@@ -207,6 +213,7 @@ function useRevealedText(text: string, streaming: boolean, revealKey?: string): 
   }, [shown, target, reduceMotion])
 
   useEffect(() => {
+    if (streaming || reduceMotion) settledAtRef.current = null
     if (reduceMotion) {
       if (frameRef.current !== 0) {
         cancelAnimationFrame(frameRef.current)
@@ -255,7 +262,12 @@ function useRevealedText(text: string, streaming: boolean, revealKey?: string): 
       }
       const elapsed = lastRef.current === 0 ? 16 : now - lastRef.current
       lastRef.current = now
-      const next = advanceReveal(shownRef.current, currentTarget, elapsed, streamingRef.current)
+      if (streamingRef.current) settledAtRef.current = null
+      else settledAtRef.current ??= now
+      const next = advanceReveal(
+        shownRef.current, currentTarget, elapsed, streamingRef.current,
+        now - (settledAtRef.current ?? now)
+      )
       if (next !== shownRef.current) {
         shownRef.current = next
         if (revealKeyRef.current && streamingRef.current) {
@@ -268,6 +280,7 @@ function useRevealedText(text: string, streaming: boolean, revealKey?: string): 
         frameRef.current = requestAnimationFrame(tick)
       } else {
         lastRef.current = 0
+        settledAtRef.current = null
         if (revealKeyRef.current && !streamingRef.current) {
           clearRevealedOffset(revealKeyRef.current)
         }

@@ -1,6 +1,7 @@
 import { isSideSessionKey, type ExtensionUiRequest, type SessionMeta } from '@shared/types'
 import type { SessionThread } from '../store/useAppStore'
 import { normalisePathKey, samePath } from './path'
+import { sessionIndicator, type SessionIndicator } from './session-indicator'
 import { changedThreadItemsFrom, type ThreadItem } from './thread'
 
 /**
@@ -173,7 +174,7 @@ export function sessionIndex(sessions: readonly SessionMeta[]): SessionIndex {
   return result
 }
 
-function sessionByPath(sessions: readonly SessionMeta[], file: string): SessionMeta | undefined {
+export function sessionByPath(sessions: readonly SessionMeta[], file: string): SessionMeta | undefined {
   const { byPath, position } = sessionIndex(sessions)
   // With no aliases an exact match is also the first normalized match.
   if (byPath.size === position.size) {
@@ -436,4 +437,155 @@ export function updateThreadSessionName(
     }
   }
   return next ?? threads
+}
+
+export interface LauncherSessionEntry {
+  session: ConversationRow
+  indicator: SessionIndicator
+  rank: number
+}
+
+const LAUNCHER_ATTENTION_RANK: Record<SessionIndicator, number> = {
+  'needs-input': 4,
+  running: 3,
+  error: 2,
+  unread: 1,
+  idle: 0
+}
+
+/**
+ * Select active/attention conversations and up to `recentLimit` recent idle
+ * conversations for the command launcher without cloning or sorting all
+ * sessions on disk.
+ *
+ * `sessions` is already newest-first by `updatedAt`, so attention rows are
+ * resolved in O(|liveRows| + |threads| + |sessionNotices|) via `sessionIndex`,
+ * and recent idle rows exit early as soon as `recentLimit` candidates are found.
+ */
+export function selectLauncherSessions(options: {
+  sessions: readonly SessionMeta[]
+  liveRows: readonly ConversationRow[]
+  threads: Readonly<
+    Record<
+      string,
+      {
+        isStreaming?: boolean
+        notice?: 'error' | 'unread'
+        uiRequest?: unknown
+        uiRequests?: readonly unknown[]
+      }
+    >
+  >
+  sessionNotices: Readonly<Record<string, 'error' | 'unread'>>
+  activeKey: string | undefined
+  archivedSessions?: readonly string[]
+  sideParentByKey: Readonly<Record<string, string>>
+  recentLimit?: number
+}): { attention: LauncherSessionEntry[]; recent: LauncherSessionEntry[] } {
+  const {
+    sessions,
+    liveRows,
+    threads,
+    sessionNotices,
+    activeKey,
+    archivedSessions,
+    sideParentByKey,
+    recentLimit = 5
+  } = options
+
+  const archived = archivedSessions && archivedSessions.length > 0 ? new Set(archivedSessions) : null
+  const seen = new Set<string>()
+  const attention: LauncherSessionEntry[] = []
+  const idleLive: LauncherSessionEntry[] = []
+
+  const isExcluded = (file: string | undefined): file is undefined =>
+    !file ||
+    file === activeKey ||
+    seen.has(file) ||
+    isSideSessionKey(file) ||
+    file in sideParentByKey
+
+  // 1. Live (in-memory/unflushed) rows — typically 0..5 items.
+  for (const row of liveRows) {
+    if (isExcluded(row.file)) continue
+    seen.add(row.file)
+    const thread = threads[row.file]
+    const indicator = sessionIndicator({
+      isStreaming: Boolean(thread?.isStreaming),
+      notice: thread?.notice ?? sessionNotices[row.file],
+      needsInput: Boolean(thread?.uiRequest || thread?.uiRequests?.length)
+    })
+    const rank = LAUNCHER_ATTENTION_RANK[indicator]
+    if (rank > 0) {
+      attention.push({ session: row, indicator, rank })
+    } else if (!archived?.has(row.file)) {
+      idleLive.push({ session: row, indicator: 'idle', rank: 0 })
+    }
+  }
+
+  // 2. Attention rows on disk: only threads or persisted notices can be non-idle.
+  const { position } = sessionIndex(sessions)
+  const diskRowFor = (file: string): ConversationRow | undefined => {
+    const index = position.get(file)
+    if (index === undefined) return undefined
+    const meta = sessions[index]
+    return meta ? { ...meta, onDisk: true } : undefined
+  }
+
+  for (const [key, thread] of Object.entries(threads)) {
+    if (isExcluded(key)) continue
+    const indicator = sessionIndicator({
+      isStreaming: Boolean(thread?.isStreaming),
+      notice: thread?.notice ?? sessionNotices[key],
+      needsInput: Boolean(thread?.uiRequest || thread?.uiRequests?.length)
+    })
+    const rank = LAUNCHER_ATTENTION_RANK[indicator]
+    if (rank === 0) continue
+    const row = diskRowFor(key)
+    if (!row) continue
+    seen.add(key)
+    attention.push({ session: row, indicator, rank })
+  }
+
+  for (const [key, notice] of Object.entries(sessionNotices)) {
+    if (isExcluded(key)) continue
+    const indicator = sessionIndicator({
+      isStreaming: false,
+      notice,
+      needsInput: false
+    })
+    const rank = LAUNCHER_ATTENTION_RANK[indicator]
+    if (rank === 0) continue
+    const row = diskRowFor(key)
+    if (!row) continue
+    seen.add(key)
+    attention.push({ session: row, indicator, rank })
+  }
+
+  attention.sort((a, b) => b.rank - a.rank || b.session.updatedAt - a.session.updatedAt)
+
+  // 3. Top `recentLimit` idle conversations: early-exit scan from newest-first disk list.
+  const recentCandidates: LauncherSessionEntry[] = [...idleLive]
+  let diskIdleAdded = 0
+  for (let index = 0; index < sessions.length && diskIdleAdded < recentLimit; index += 1) {
+    const meta = sessions[index]
+    if (!meta || isExcluded(meta.file)) continue
+    if (archived?.has(meta.file)) continue
+    seen.add(meta.file)
+    recentCandidates.push({
+      session: { ...meta, onDisk: true },
+      indicator: 'idle',
+      rank: 0
+    })
+    diskIdleAdded += 1
+  }
+
+  if (idleLive.length > 0 && recentCandidates.length > 1) {
+    recentCandidates.sort((a, b) => b.session.updatedAt - a.session.updatedAt)
+  }
+
+  return {
+    attention,
+    recent: recentCandidates.length > recentLimit ? recentCandidates.slice(0, recentLimit) : recentCandidates
+  }
 }
