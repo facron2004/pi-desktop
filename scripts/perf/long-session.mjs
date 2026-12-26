@@ -478,10 +478,19 @@ try {
     `the first view rendered ${readings.initial.domNodes} DOM nodes (budget 600)`
   )
   // And a turn may not get heavier: the remount cost follows the node count.
+  //
+  // 60 was the count before the prompt's fixed height. `user-msg__body` is the
+  // box the clamp applies to — it has to be the Markdown's own box, or the fold
+  // would take the attachment strip and the action row with it — so every
+  // prompt costs one more node and 400 turns cost 400 more. The budget moves by
+  // exactly that one node: a turn that grows again still fails, and the message
+  // now names the wrapper so the next author knows what was already paid for.
+  const TURN_NODE_BUDGET = 61
   const nodesPerTurn = Math.round(readings.expanded.domNodes / Math.max(1, readings.expanded.turns))
   assert.ok(
-    nodesPerTurn <= 60,
-    `a turn cost ${nodesPerTurn} DOM nodes (budget 60)`
+    nodesPerTurn <= TURN_NODE_BUDGET,
+    `a turn cost ${nodesPerTurn} DOM nodes (budget ${TURN_NODE_BUDGET}; the prompt body wrapper ` +
+      `is already counted, so this is a new node)`
   )
   console.log(
     `[long-session] PASS the first view renders ${readings.initial.domNodes} DOM nodes, ` +
