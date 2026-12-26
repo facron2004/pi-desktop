@@ -43,7 +43,7 @@ under load, which is why the gate holds counts where a count exists.
 | the change graph's cold read, 50 000 commits | 3 processes | **2 processes** (2.2–3.1x against a topological read) | `change-graph.mjs` |
 | `git status` in a folder that is not a repository | 239–256 ms, 4 processes | **3 ms, 0 processes** | ≈70x |
 | the six git reads a project refresh makes in a folder outside every repository | 14 processes, 1.49 s | **0 processes, 14 ms** | ≈100x |
-| a repository's branch menu, one branch and one worktree | 5 processes | **2 processes**, and **1** on a re-open | 3–4 fewer |
+| a repository's branch menu, one branch and one worktree | 5 processes, every open | **1 process**, and **0** on a re-open | 4–5 fewer, none on a click |
 | a changed file's old side, one file view | 1 `git show` process (147–177 ms) | **4–12 ms** through one warm `cat-file` child | 15–40x |
 | a file inside a commit, both sides | 4 processes (700–900 ms) | **1 process** (≈180 ms) | 4–5x |
 | the phone's streaming frames, 60 frames of one answer | 6 000 row re-renders | **60** | 100x |
@@ -2448,21 +2448,34 @@ each branch's own ref file (a commit rewrites the tip), the config (upstreams)
 and the worktrees folder. Validating that is a `stat` a branch; the process it
 saves is 150–200 ms.
 
-The dirty count is **never** kept — it is working-tree truth, and a menu that
-showed last minute's count would be lying about the one thing it exists to say.
+**The third was the dirty count, and no surface drew it.** A re-open still ran
+one `git status` per worktree so the row could carry `worktrees[].dirty` — a
+field `GitWorktree` declared and no component read: the menu's changed-file badge
+is `git.files`, the status reading the app already holds (a branch row's
+"uncommitted" mark, the `+/-` badge, all of it). So the menu spent a process per
+worktree, on every open, on a number nobody saw. The read and the field are gone,
+and with them the question the file above used to argue about — a count that is
+working-tree truth cannot be kept, so a menu that no longer computes one cannot
+serve a stale one.
+
+That leaves the app with **no per-click git process at all**: every surface a
+reader opens — the branch menu, the log, a commit, a diff, the change graph — is
+answered from disk or from a kept reading, and a repository nobody has read yet
+pays one process the first time.
 
 | one branch menu, one branch, one worktree | before | now |
 | --- | --- | --- |
-| the first open | 5, then 3 processes | **2** (`for-each-ref`, the dirty count) |
-| a re-open | 3 processes | **1** (the dirty count; the list is kept) |
+| the first open | 5, then 3 processes | **1** (`for-each-ref`) |
+| a re-open | 3 processes | **0** (the list is kept) |
+| a file edited between two opens | 3 processes (the count is re-read) | **0** — no ref moved, and the menu reads no working-tree truth |
 | the branch list and the worktrees | git's own | **identical** to `for-each-ref`'s and `worktree list`'s |
-| a file edited between two opens | the count moves | the count moves (it is read every time) |
-| a branch created between two opens | the list moves | the list moves (the signature moved) |
-| a linked worktree | the porcelain list | the porcelain list again, with a dirty count each |
+| a branch created between two opens | the list moves | 1 process (the signature moved), then 0 |
+| a linked worktree | the porcelain list, plus a dirty count each | 2 (the list and the porcelain read), 0 per folder |
 
 Instrument: `scripts/perf/branch-menu.mjs` — it holds the counts, the list
-against git's own reads, the kept-reopen, the fresh dirty count, the invalidation
-by a new branch, and the linked worktree putting the porcelain read back.
+against git's own reads, the kept re-open, the edit that costs nothing, the row
+that carries no changed-file count, the invalidation by a new branch, and the
+linked worktree putting the porcelain read back.
 
 ### A pull request the app cannot read is not asked again
 
@@ -2844,9 +2857,10 @@ is where three and four orders of magnitude live, and hold every win with a coun
 in the gate rather than with a stopwatch. Four rounds have taken fourteen process
 starts out of a project refresh in a folder that is not a repository, put the
 object reads of a review and the whole of a commit reading on two warm children,
-made the first file view of a review a warm read, and left the branch menu one
-process on a re-open (all above). What is left on the same principle is in *Open
-leads*, with its numbers.
+made the first file view of a review a warm read, and taken the branch menu from
+three processes an open to **one on the first open and none on a click** — the
+last of them a `git status` per worktree for a count no surface ever drew (all
+above). What is left on the same principle is in *Open leads*, with its numbers.
 
 The per-action ledger this round leaves behind — what one click or one refresh
 still starts, and where a removed process would show up:
@@ -2856,7 +2870,7 @@ still starts, and where a removed process would show up:
 | a changed file's diff, first read | the status read the page makes first, then 4–12 ms for the old side — the counts read has already warmed the child | the same diff, 0 after |
 | a file inside a commit | 1 (the name-status read; the sides and the parent come from the child) | the same file, 0 after |
 | opening a commit in the history | **0** — one warm `diff-tree` child (6–8 ms once warm) | the same commit, 0 after |
-| the branch menu | 2 (5 at first, 3 after the disk reads), 1 on a re-open | the list, until a ref moves |
+| the branch menu | **0 on a re-open** (1 the first time: `for-each-ref`; the worktree list and the branch are disk reads) | the list, until a ref moves — and nothing working-tree-dependent |
 | a status refresh with the ± counts | 2 | — |
 | the change graph, frozen refs | 2, then 0 | the graph |
 | a settle that wrote nothing to the tree | 0 | — |
@@ -2876,13 +2890,6 @@ was measured once, on an otherwise busy machine where noted.
   (the object child for a file's sides, the `diff-tree` child for a commit) —
   two processes held for up to a minute after a review. A repository nobody reads
   holds none.
-- **The branch menu's dirty count is still a process** (one per worktree, on
-  every open — 415 ms measured for the whole re-open on this machine). It is the
-  one thing the menu says that is working-tree truth, so it is not cached; what
-  would take it away is the app's own status read, and that is a decision about
-  freshness rather than a mechanism: the count would then be as old as the last
-  refresh the sidebar made.
-
 - **A 400-turn remount's parse is gone; what is left is React and the DOM.**
   The remount used to be one long task with the markdown pipeline inside it:
   `probe-remount-profile.mjs` (unminified build, so its times are inflated about
@@ -3171,8 +3178,8 @@ times the measured headroom where only a number can be measured:
 | `file-diff` | one changed file's diff | the first read starts git, a second read of an unchanged file starts none, and an edit or a stage reads again (**1** process / 358 ms once — the old side comes from the warm child — 0 / 2 ms after) |
 | `commit-read` | the **spawned** road of a commit read (`PI_DESKTOP_GIT_CHILDREN=off`): what a machine without the warm children still pays | 2 processes once and 0 after on the metadata, 1 then 0 on a file inside it, and the kept reading identical |
 | `commit-open` | a commit open is no process at all on one warm child, a second commit and a re-open start nothing, and the ± counts read warms the review child | 0 processes for a commit (187–215 ms first, then 6–8 ms), 0 for a file inside it and for its patch, and the first file view ~10 ms with 0 processes after the warm-up |
-| `git-nonrepo` | a folder outside every repository never starts git, a repository still does, and its branch menu asks the disk what the disk knows | 0 processes for six reads (14 before, 1.49 s), a repository 2 for status and at most 3 for branches (5 before), 2 again after that folder's `git init` |
-| `branch-menu` | the first branch menu is two processes, a re-open one, the list is git's own and kept until a ref moves, and the dirty count is always fresh | 2 processes (786 ms) then 1 (415 ms) against 3 every open; a created branch reads it again (2 then 1); a linked worktree puts the porcelain list back (4 for two worktrees) |
+| `git-nonrepo` | a folder outside every repository never starts git, a repository still does, and its branch menu asks the disk what the disk knows | 0 processes for six reads (14 before, 1.49 s), a repository 2 for status and at most 2 for branches (1 now, 5 before), 2 again after that folder's `git init` |
+| `branch-menu` | the first branch menu is one process, a re-open and an edit after it start none, the list is git's own and kept until a ref moves, and no row carries a changed-file count nothing draws | 1 process (786 ms first, 225 now) then 0 (415 ms before) against 3 every open; a created branch reads it again (1 then 0); a linked worktree puts the porcelain list back (2 for two worktrees) |
 | `git-objects` | one warm `cat-file` child answers a review's object reads, a commit's file diff is one process, and a stopped child is replaced | 1 child for 3 reads (169–202 ms first, 4–12 ms after) against 147–177 ms a `git show`, every byte equal to `git show`'s, a commit file diff 1 process (4 before), 1 child again after a stop |
 | `change-graph` | the change graph's read asks git for no whole-history order, in one batch of git commands, and a re-opened graph starts no process | no order flag, every git command overlapping, at least 1.5x cheaper than a topological read (2.2–3.1x), and 0 processes for the re-opened read |
 | `session-list` | a listing after a turn extends the metadata, a refresh that names the changed file reads only that one, a cold listing opens each conversation once and resolves no path, a launch answers its first listing from the saved index, the phone's home screen answers every project from one listing, and a library larger than the caches' old bounds stays warm | 0 files read again after the append, 1 conversation read and 0 parsed by the refresh, 1 open and 0 realpaths per conversation on a cold listing, 0 conversations parsed by the launch after the index, 1 listing for 24 projects against 24 (the same 1 440 rows), and 0 files and 0 paths read again by a second listing of 6 000 conversations |

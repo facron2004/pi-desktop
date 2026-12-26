@@ -2629,39 +2629,6 @@ function rememberBranches(key: string, snapshot: BranchesSnapshot): void {
 }
 
 /**
- * The dirty count of each worktree, read fresh.
- *
- * A worktree is useful only when the menu says whether it has uncommitted work,
- * and that is working-tree truth: it is never kept with the list.
- */
-async function withDirtyCounts(value: GitBranches): Promise<GitBranches> {
-  if (!value.isRepo || value.worktrees.length === 0) return value
-  const worktrees = value.worktrees.map((worktree) => ({ ...worktree }))
-  await Promise.all(
-    worktrees
-      .filter((worktree) => !worktree.bare)
-      .slice(0, 20)
-      .map(async (worktree) => {
-        // Never serve a stale count, but if a live `readStatus` is already in
-        // flight for this worktree, share its fresh result instead of spawning
-        // a duplicate `git status` process.
-        const inflight = inFlightStatus.get(repoCacheKey(worktree.path))
-        if (inflight) {
-          const live = await inflight.task.catch(() => undefined)
-          if (live?.isRepo) {
-            worktree.dirty = live.files.reduce((sum, file) => sum + (file.oldPath ? 2 : 1), 0)
-            return
-          }
-        }
-        const status = await git(worktree.path, ['status', '--porcelain', '--no-renames', '--untracked-files=all'])
-        if (status.code !== 0) return
-        worktree.dirty = status.stdout.split('\n').filter((line) => line.trim()).length
-      })
-  )
-  return { ...value, worktrees }
-}
-
-/**
  * `git worktree list` from disk when the repository has no linked worktree.
  *
  * A linked worktree is a folder under `.git/worktrees`; without one the only
@@ -2778,13 +2745,16 @@ export async function readBranches(root: string): Promise<GitBranches> {
   const startGeneration = gitWriteGenerations.get(key) ?? 0
   const task = (async (): Promise<GitBranches> => {
     const dirs = await gitDirectoryFor(root)
-    // A kept list answers the expensive half — the branches and the worktrees —
-    // while the dirty counts are always read: they are working-tree truth.
+    // A kept list answers the whole menu: the branches and the worktrees. It is
+    // validity-checked against the disk's own signature below, and a git write
+    // through this app moves the generation, so nothing working-tree-dependent
+    // rides along — the menu draws its changed-file count from the status the
+    // app already read (`git.files`), not from a process of its own.
     const kept = dirs ? branchesCache.get(key) : undefined
     if (dirs && kept && kept.generation === startGeneration) {
       if ((await branchesSignature(dirs, kept.value.branches)) === kept.signature) {
         gitCachedReads += 1
-        return await withDirtyCounts(kept.value)
+        return kept.value
       }
       branchesCache.delete(key)
     }
@@ -2796,7 +2766,7 @@ export async function readBranches(root: string): Promise<GitBranches> {
         value: fresh
       })
     }
-    return await withDirtyCounts(fresh)
+    return fresh
   })()
 
   inFlightBranches.set(key, task)

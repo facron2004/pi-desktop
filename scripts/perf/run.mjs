@@ -701,8 +701,8 @@ const CHECKS = [
   {
     name: 'git-nonrepo',
     script: 'git-nonrepo.mjs',
-    budget: 'a folder outside every repository asks git nothing for six reads, a repository still starts git with at most three processes for its branch menu, and a folder that becomes one is read again',
-    baseline: '0 processes and 14 ms for six reads against 14 processes and 1.5 s; a repository 2 for status and at most 3 for branches (2 now; 5 before the disk reads); 2 again after a git init',
+    budget: 'a folder outside every repository asks git nothing for six reads, a repository still starts git with at most two processes for its branch menu, and a folder that becomes one is read again',
+    baseline: '0 processes and 14 ms for six reads against 14 processes and 1.5 s; a repository 2 for status and at most 2 for branches (1 now; 5 before the disk reads); 2 again after a git init',
     check: (data) => {
       // Counts, because a process start is the whole cost: the folder the walk
       // ruled out must start nothing, and the door the other way must still be
@@ -716,7 +716,7 @@ const CHECKS = [
       if (!(data.repo?.status?.spawns > 0)) return 'a repository status read started no git process'
       if (data.repo?.status?.isRepo !== true) return 'a repository status read did not report itself'
       if (!(data.repo?.branches?.spawns > 0)) return 'a repository branch read started no git process'
-      if (data.repo.branches.spawns > 3) {
+      if (data.repo.branches.spawns > 2) {
         return `a repository's branch menu started ${data.repo.branches.spawns} git processes`
       }
       if (!(data.becameRepository?.afterInit?.spawns > 0)) {
@@ -791,24 +791,28 @@ const CHECKS = [
   {
     name: 'branch-menu',
     script: 'branch-menu.mjs',
-    budget: 'the first branch menu is two processes (the worktree list is on disk), a re-open one, the list is git\'s own and kept until a ref moves, and the dirty count is always fresh',
-    baseline: '2 processes (786 ms) then 1 (415 ms) against 3 every open; a branch created reads it again (2 then 1); a linked worktree puts the list back on git (4 for two worktrees)',
+    budget: 'the first branch menu is one process (the worktree list is on disk), a re-open and an edit after it start none, the list is git\'s own and kept until a ref moves, and no row carries a changed-file count nothing draws',
+    baseline: '1 process (786 ms) then 0 (415 ms) against 3 every open; a branch created reads it again (1 then 0); a linked worktree puts the list back on git (2 for two worktrees)',
     check: (data) => {
-      // Counts first: the worktree list is the disk's answer, and the branch list
-      // is kept under a refs signature — while the dirty count never is.
-      if (data.first?.spawns !== 2) return `the first open started ${data.first?.spawns} git processes`
+      // Counts first: the worktree list is the disk's answer, the branch list is
+      // kept under a refs signature, and the menu spends nothing on the working
+      // tree — its changed-file badge is the status the app already read.
+      if (data.first?.spawns !== 1) return `the first open started ${data.first?.spawns} git processes`
       if (data.first?.worktrees !== data.expected?.worktrees) return 'the worktree list is not what git reports'
       if (JSON.stringify(data.first?.branches) !== JSON.stringify(data.expected?.branches)) {
         return 'the branch list is not what git reports'
       }
-      if (data.reopen?.spawns !== 1) return `a re-open started ${data.reopen?.spawns} git processes`
+      if (data.reopen?.spawns !== 0) return `a re-open started ${data.reopen?.spawns} git processes`
       if (data.reopen?.cached !== 1) return 'a re-open did not answer from the kept list'
-      if (data.dirty?.spawns !== 1) return `a re-open after an edit started ${data.dirty?.spawns} git processes`
-      if (data.dirty?.dirty !== 1) return 'the kept list kept a stale dirty count'
-      if (data.afterBranch?.spawns !== 2) return `a created branch cost ${data.afterBranch?.spawns} git processes`
+      if (data.edited?.spawns !== 0) return `a re-open after an edit started ${data.edited?.spawns} git processes`
+      if (JSON.stringify(data.edited?.branches) !== JSON.stringify(data.expected?.branches)) {
+        return 'the kept list lost its branches after an edit'
+      }
+      if (data.edited?.dirtyField !== false) return 'a worktree row carries a changed-file count nothing draws'
+      if (data.afterBranch?.spawns !== 1) return `a created branch cost ${data.afterBranch?.spawns} git processes`
       if (!data.afterBranch?.branches?.includes('feature')) return 'a created branch was not in the list'
-      if (data.againAfterBranch?.spawns !== 1) return 'the list was not kept after being read again'
-      if (data.withLinked?.spawns !== 4) return `a linked worktree cost ${data.withLinked?.spawns} git processes`
+      if (data.againAfterBranch?.spawns !== 0) return 'the list was not kept after being read again'
+      if (data.withLinked?.spawns !== 2) return `a linked worktree cost ${data.withLinked?.spawns} git processes`
       if (data.withLinked?.worktrees?.length !== 2) return 'the linked worktree is missing from the menu'
       return null
     },
@@ -816,6 +820,7 @@ const CHECKS = [
       return [
         `the first open ${data.first?.spawns} processes (${data.first?.ms} ms)`,
         `a re-open ${data.reopen?.spawns} (${data.reopen?.ms} ms, list kept)`,
+        `an edit after it ${data.edited?.spawns} with no changed-file count carried`,
         `a new branch ${data.afterBranch?.spawns} then ${data.againAfterBranch?.spawns}`,
         `a linked worktree ${data.withLinked?.spawns} for two worktrees`
       ].join(', ')

@@ -2,19 +2,23 @@
  * What the branch menu costs: the first open, a re-open, and what it keeps.
  *
  * The menu used to start three `git` processes — `for-each-ref refs/heads`,
- * `worktree list --porcelain` and one `status` for the worktree's dirty count —
- * 150–200 ms each on this machine, on every open. Two of them are gone:
+ * `worktree list --porcelain` and one `status` per worktree for a dirty count —
+ * 150–200 ms each on this machine, on every open. All three were walked back:
  *
  * - **the worktree list is on disk** when the repository has no linked worktree
  *   (`.git/worktrees` is empty, so the only one is the folder the walk found),
  * - **the branch list is kept** under a signature of HEAD, `packed-refs`, the
  *   `refs/heads` folder, each branch's own ref file, the config and the
- *   worktrees folder — so a re-open starts only the dirty count.
+ *   worktrees folder — so a re-open starts nothing at all,
+ * - **the dirty count is gone**: no surface drew it (the menu's changed-file
+ *   badge reads `git.files`, the status the app already holds), so it was a
+ *   `git status` process per worktree for a number nobody saw.
  *
- * The dirty count is never kept: it is working-tree truth, and this holds that —
- * a file written between two opens moves the count while the list still costs
- * nothing. The list itself is compared with git's own `for-each-ref` and
- * `worktree list`, and a branch created in between must invalidate it.
+ * A re-open therefore costs nothing, an edit in the working tree costs nothing
+ * (no ref moved, and the kept list is not working-tree truth), and the kept list
+ * still has to invalidate on a ref move or a new worktree. The list itself is
+ * compared with git's own `for-each-ref` and `worktree list`, and the rows are
+ * held to carrying no changed-file count.
  *
  *   node scripts/perf/branch-menu.mjs
  */
@@ -89,9 +93,10 @@ const expectedWorktrees = worktreeCount()
 
 const first = await calls(() => readBranches(repo))
 const reopen = await calls(() => readBranches(repo))
-// A file written between two opens is a dirty count the kept list must not hold.
+// A file written between two opens moves no ref: the kept list still answers,
+// and no surface of the menu depends on the working tree.
 writeFileSync(path.join(repo, 'a.txt'), 'one\ntwo\n')
-const dirty = await calls(() => readBranches(repo))
+const edited = await calls(() => readBranches(repo))
 // A branch created in between moves the signature, so the list is read again.
 gitIn('branch', 'feature')
 const afterBranch = await calls(() => readBranches(repo))
@@ -111,7 +116,12 @@ const readings = {
     current: first.value.current
   },
   reopen: { ms: Math.round(reopen.ms), spawns: reopen.spawns, cached: reopen.cached },
-  dirty: { spawns: dirty.spawns, dirty: dirty.value.worktrees[0]?.dirty ?? null },
+  edited: {
+    spawns: edited.spawns,
+    cached: edited.cached,
+    branches: edited.value.branches.map((branch) => branch.name),
+    dirtyField: 'dirty' in (edited.value.worktrees[0] ?? {})
+  },
   afterBranch: { spawns: afterBranch.spawns, branches: afterBranch.value.branches.map((branch) => branch.name) },
   againAfterBranch: { spawns: again.spawns, cached: again.cached },
   withLinked: {
@@ -129,30 +139,31 @@ try {
   /* a child may still hold the folder on Windows; the reading is what matters */
 }
 
-// Counts first: two processes on the first open, one on a re-open.
-assert.equal(readings.first.spawns, 2, `the first open started ${readings.first.spawns} git processes`)
+// Counts first: one process on the first open, none on a re-open.
+assert.equal(readings.first.spawns, 1, `the first open started ${readings.first.spawns} git processes`)
 assert.equal(readings.first.worktrees, expectedWorktrees, 'the worktree list is not the one git reports')
 assert.equal(readings.first.current, 'main')
 assert.deepEqual(readings.first.branches, expectedBranches, 'the branch list is not what git reports')
 assert.ok(!readings.first.branches.includes('feature'), 'the comparison saw a branch created later')
-assert.equal(readings.reopen.spawns, 1, `a re-open started ${readings.reopen.spawns} git processes`)
+assert.equal(readings.reopen.spawns, 0, `a re-open started ${readings.reopen.spawns} git processes`)
 assert.equal(readings.reopen.cached, 1, 'the re-open did not answer from the kept list')
-// The dirty count is fresh on every open, even when the list is kept.
-assert.equal(readings.dirty.spawns, 1, `a re-open after an edit started ${readings.dirty.spawns} git processes`)
-assert.equal(readings.dirty.dirty, 1, 'the kept list kept a stale dirty count')
+// An edit moves no ref, and the menu has no process of its own to spend on it.
+assert.equal(readings.edited.spawns, 0, `a re-open after an edit started ${readings.edited.spawns} git processes`)
+assert.deepEqual(readings.edited.branches, expectedBranches, 'the kept list lost its branches after an edit')
+assert.equal(readings.edited.dirtyField, false, 'the menu carries a changed-file count nothing draws')
 // A branch moves the signature: the list is read again, then kept again.
-assert.equal(readings.afterBranch.spawns, 2, `a new branch cost ${readings.afterBranch.spawns} git processes`)
+assert.equal(readings.afterBranch.spawns, 1, `a new branch cost ${readings.afterBranch.spawns} git processes`)
 assert.equal(readings.afterBranch.branches.includes('feature'), true, 'a created branch was not in the list')
-assert.equal(readings.againAfterBranch.spawns, 1, 'the list was not kept after being read again')
+assert.equal(readings.againAfterBranch.spawns, 0, 'the list was not kept after being read again')
 // A linked worktree puts `worktree list` back on git: one for the list, one for
-// each of the two worktrees' dirty counts.
-assert.equal(readings.withLinked.spawns, 4, `a linked worktree cost ${readings.withLinked.spawns} git processes`)
+// the worktree list, and nothing per folder.
+assert.equal(readings.withLinked.spawns, 2, `a linked worktree cost ${readings.withLinked.spawns} git processes`)
 assert.equal(readings.withLinked.worktrees.length, 2, 'the linked worktree is missing from the menu')
 
 console.log(
   `[branch-menu] PASS the first open is ${readings.first.spawns} processes (${readings.first.ms} ms) ` +
     `instead of 3, a re-open ${readings.reopen.spawns} (${readings.reopen.ms} ms, the list kept) ` +
-    `with a fresh dirty count (${readings.dirty.dirty}), a new branch reads the list again ` +
-    `(${readings.afterBranch.spawns} then ${readings.againAfterBranch.spawns}), and a linked worktree ` +
-    `puts the worktree list back on git (${readings.withLinked.spawns} for two worktrees)`
+    `and an edit after it also ${readings.edited.spawns} (no changed-file process is spent), a new branch ` +
+    `reads the list again (${readings.afterBranch.spawns} then ${readings.againAfterBranch.spawns}), and a ` +
+    `linked worktree puts the worktree list back on git (${readings.withLinked.spawns} for two worktrees)`
 )

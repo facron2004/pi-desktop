@@ -1004,8 +1004,6 @@ export interface GitWorktree {
   branch?: string
   current: boolean
   bare: boolean
-  /** Number of changed and untracked files in that worktree. */
-  dirty?: number
 }
 
 export interface GitBranches {
