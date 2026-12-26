@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
-import { lstat, mkdtemp, open, readFile, readlink, realpath, rm, stat, writeFile, type FileHandle } from 'node:fs/promises'
+import { lstat, mkdtemp, open, readdir, readFile, readlink, realpath, rm, stat, writeFile, type FileHandle } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
@@ -2572,64 +2572,145 @@ export async function undoTurnFiles(
   return { ok: true, revision: version, changes: files }
 }
 
-/** Local branches and worktrees of the open repository. */
-export async function readBranches(root: string): Promise<GitBranches> {
-  const empty: GitBranches = { isRepo: false, detached: false, branches: [], worktrees: [] }
-  if (!root) return empty
-  const key = repoCacheKey(root)
-  const existing = inFlightBranches.get(key)
-  if (existing) return existing
+/** A kept branch list: the refs it was read from, and the list itself. */
+interface BranchesSnapshot {
+  signature: string
+  generation: number
+  value: GitBranches
+}
+const MAX_CACHED_BRANCH_READINGS = 4
+const branchesCache = new Map<string, BranchesSnapshot>()
 
-  const startGeneration = gitWriteGenerations.get(key) ?? 0
-  const task = (async (): Promise<GitBranches> => {
-    // Two of the four reads are on disk: the walk that finds a worktree answers
-    // `rev-parse --show-toplevel`, and `.git/HEAD` answers `branch --show-current`.
-    // Each process it replaces is 150–200 ms, and the menu opens on a click.
-    // A layout the files cannot describe (a `GIT_DIR` checkout, an unreadable
-    // HEAD) falls back to the process rather than guessing.
-    const dirs = await gitDirectoryFor(root)
-    const fromHead = dirs ? await branchFromHeadFiles(dirs) : undefined
-    const [worktreeRoot, refs, worktreesOut, currentOut] = await Promise.all([
-      findGitWorktreeRoot(root),
-      git(root, [
-        'for-each-ref',
-        // for-each-ref does not understand %x1f; a literal tab is the separator
-        // it can carry through every git version.
-        '--format=%(refname:short)\t%(upstream:short)\t%(objectname:short)\t%(contents:subject)',
-        'refs/heads'
-      ]),
-      git(root, ['worktree', 'list', '--porcelain']),
-      fromHead ? Promise.resolve(undefined) : git(root, ['branch', '--show-current'])
-    ])
-    const currentRoot = worktreeRoot ?? (await resolveGitWorktreeRoot(root))
-    if (!currentRoot) {
-      return empty
-    }
-    const failed = [currentOut, refs, worktreesOut].find((result) => result && result.code !== 0)
-    if (failed) {
-      throw new Error(cleanError(failed.stderr) || 'Could not read branches and worktrees.')
-    }
+/**
+ * The state of everything a branch list depends on.
+ *
+ * A branch's tip is its ref file (a commit rewrites it), a checkout rewrites
+ * HEAD, `pack-refs` rewrites `packed-refs` and takes the loose file away, a
+ * branch created or deleted moves the `refs/heads` folder, an upstream is the
+ * repository's config, and a linked worktree is a folder under `.git/worktrees`.
+ * Every one of those is a `stat`, so validating a kept list is cheaper than the
+ * process it saves.
+ */
+async function branchesSignature(dirs: GitDirs, branches: readonly GitBranch[]): Promise<string> {
+  const refsDir = dirs.commonDir
+  const parts = await Promise.all([
+    refState(dirs.gitDir, 'HEAD'),
+    refState(refsDir, 'packed-refs'),
+    refState(refsDir, 'refs/heads'),
+    refState(refsDir, 'config'),
+    refState(refsDir, 'worktrees'),
+    ...branches.map((branch) => refState(refsDir, `refs/heads/${branch.name}`))
+  ])
+  return parts.join('|')
+}
 
-    const current = fromHead ? fromHead.branch : currentOut?.stdout.trim() || undefined
-    const branches: GitBranch[] = refs.stdout
-      .split('\n')
-      .filter((line) => line.trim())
-      .map((line) => {
-        const [name = '', upstream = '', tip = '', ...subjectParts] = line.split('\t')
-        return {
-          name,
-          current: name === current,
-          tip: tip || undefined,
-          subject: subjectParts.join('\t') || undefined,
-          upstream: upstream || undefined
-        }
+function rememberBranches(key: string, snapshot: BranchesSnapshot): void {
+  branchesCache.delete(key)
+  branchesCache.set(key, snapshot)
+  while (branchesCache.size > MAX_CACHED_BRANCH_READINGS) {
+    const oldest = branchesCache.keys().next()
+    if (oldest.done) break
+    branchesCache.delete(oldest.value)
+  }
+}
+
+/**
+ * The dirty count of each worktree, read fresh.
+ *
+ * A worktree is useful only when the menu says whether it has uncommitted work,
+ * and that is working-tree truth: it is never kept with the list.
+ */
+async function withDirtyCounts(value: GitBranches): Promise<GitBranches> {
+  if (!value.isRepo || value.worktrees.length === 0) return value
+  const worktrees = value.worktrees.map((worktree) => ({ ...worktree }))
+  await Promise.all(
+    worktrees
+      .filter((worktree) => !worktree.bare)
+      .slice(0, 20)
+      .map(async (worktree) => {
+        const status = await git(worktree.path, ['status', '--porcelain', '--no-renames', '--untracked-files=all'])
+        if (status.code !== 0) return
+        worktree.dirty = status.stdout.split('\n').filter((line) => line.trim()).length
       })
-      .filter((branch) => branch.name)
-      .sort((a, b) => a.name.localeCompare(b.name))
+  )
+  return { ...value, worktrees }
+}
 
-    const worktrees: GitWorktree[] = []
+/**
+ * `git worktree list` from disk when the repository has no linked worktree.
+ *
+ * A linked worktree is a folder under `.git/worktrees`; without one the only
+ * worktree is the folder the walk found, and its branch is HEAD's — the same
+ * rows the porcelain read prints, for one `readdir` instead of a process.
+ */
+async function worktreesFromDisk(
+  dirs: GitDirs,
+  currentRoot: string,
+  current: string | undefined
+): Promise<GitWorktree[] | undefined> {
+  const linked = await readdir(path.join(dirs.commonDir, 'worktrees')).then(
+    (names) => names.length,
+    () => 0
+  )
+  if (linked > 0) return undefined
+  return [{ path: currentRoot, branch: current, bare: false, current: true }]
+}
+
+/** The branch list and the worktrees, read from git and from disk. */
+async function readBranchesFromGit(root: string): Promise<GitBranches> {
+  const empty: GitBranches = { isRepo: false, detached: false, branches: [], worktrees: [] }
+  // Two of the four reads are on disk: the walk that finds a worktree answers
+  // `rev-parse --show-toplevel`, and `.git/HEAD` answers `branch --show-current`.
+  // Each process it replaces is 150–200 ms, and the menu opens on a click.
+  // A layout the files cannot describe (a `GIT_DIR` checkout, an unreadable
+  // HEAD) falls back to the process rather than guessing.
+  const dirs = await gitDirectoryFor(root)
+  const fromHead = dirs ? await branchFromHeadFiles(dirs) : undefined
+  const [worktreeRoot, refs, currentOut] = await Promise.all([
+    findGitWorktreeRoot(root),
+    git(root, [
+      'for-each-ref',
+      // for-each-ref does not understand %x1f; a literal tab is the separator
+      // it can carry through every git version.
+      '--format=%(refname:short)\t%(upstream:short)\t%(objectname:short)\t%(contents:subject)',
+      'refs/heads'
+    ]),
+    fromHead ? Promise.resolve(undefined) : git(root, ['branch', '--show-current'])
+  ])
+  const currentRoot = worktreeRoot ?? (await resolveGitWorktreeRoot(root))
+  if (!currentRoot) return empty
+  const failed = [currentOut, refs].find((result) => result && result.code !== 0)
+  if (failed) {
+    throw new Error(cleanError(failed.stderr) || 'Could not read branches and worktrees.')
+  }
+
+  const current = fromHead ? fromHead.branch : currentOut?.stdout.trim() || undefined
+  const branches: GitBranch[] = refs.stdout
+    .split('\n')
+    .filter((line) => line.trim())
+    .map((line) => {
+      const [name = '', upstream = '', tip = '', ...subjectParts] = line.split('\t')
+      return {
+        name,
+        current: name === current,
+        tip: tip || undefined,
+        subject: subjectParts.join('\t') || undefined,
+        upstream: upstream || undefined
+      }
+    })
+    .filter((branch) => branch.name)
+    .sort((a, b) => a.name.localeCompare(b.name))
+
+  // The worktrees are on disk unless a linked one exists.
+  const fromDisk = dirs ? await worktreesFromDisk(dirs, currentRoot, current) : undefined
+  const worktrees: GitWorktree[] = fromDisk ?? []
+  if (!fromDisk) {
+    const listed = await git(root, ['worktree', 'list', '--porcelain'])
+    if (listed.code !== 0) {
+      throw new Error(cleanError(listed.stderr) || 'Could not read branches and worktrees.')
+    }
     let block: { path?: string; branch?: string; bare?: boolean } = {}
-    const flush = () => {
+    const flush = (): void => {
       if (!block.path) return
       worktrees.push({
         path: block.path,
@@ -2639,7 +2720,7 @@ export async function readBranches(root: string): Promise<GitBranches> {
       })
       block = {}
     }
-    for (const line of worktreesOut.stdout.split('\n')) {
+    for (const line of listed.stdout.split('\n')) {
       if (!line.trim()) {
         flush()
         continue
@@ -2657,22 +2738,40 @@ export async function readBranches(root: string): Promise<GitBranches> {
       }
     }
     flush()
+  }
 
-    // A worktree is useful only when the menu says whether it has work in it;
-    // status per worktree is a handful of processes for a handful of folders.
-    await Promise.all(
-      worktrees
-        .filter((worktree) => !worktree.bare)
-        .slice(0, 20)
-        .map(async (worktree) => {
-          const status = await git(worktree.path, ['status', '--porcelain', '--no-renames', '--untracked-files=all'])
-          if (status.code !== 0) return
-          const lines = status.stdout.split('\n').filter((line) => line.trim()).length
-          worktree.dirty = lines
-        })
-    )
+  return { isRepo: true, current, detached: !current, branches, worktrees }
+}
 
-    return { isRepo: true, current, detached: !current, branches, worktrees }
+/** Local branches and worktrees of the open repository. */
+export async function readBranches(root: string): Promise<GitBranches> {
+  if (!root) return { isRepo: false, detached: false, branches: [], worktrees: [] }
+  const key = repoCacheKey(root)
+  const existing = inFlightBranches.get(key)
+  if (existing) return existing
+
+  const startGeneration = gitWriteGenerations.get(key) ?? 0
+  const task = (async (): Promise<GitBranches> => {
+    const dirs = await gitDirectoryFor(root)
+    // A kept list answers the expensive half — the branches and the worktrees —
+    // while the dirty counts are always read: they are working-tree truth.
+    const kept = dirs ? branchesCache.get(key) : undefined
+    if (dirs && kept && kept.generation === startGeneration) {
+      if ((await branchesSignature(dirs, kept.value.branches)) === kept.signature) {
+        gitCachedReads += 1
+        return await withDirtyCounts(kept.value)
+      }
+      branchesCache.delete(key)
+    }
+    const fresh = await readBranchesFromGit(root)
+    if (dirs && fresh.isRepo) {
+      rememberBranches(key, {
+        signature: await branchesSignature(dirs, fresh.branches),
+        generation: startGeneration,
+        value: fresh
+      })
+    }
+    return await withDirtyCounts(fresh)
   })()
 
   inFlightBranches.set(key, task)

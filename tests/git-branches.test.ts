@@ -81,10 +81,11 @@ test('the branch menu reads the worktree root and HEAD from disk, and a detached
 
     const started = getGitStats().spawns
     const attached = await readBranches(root)
-    // The list (`for-each-ref`), the worktrees (`worktree list`) and the current
-    // worktree's dirty count are processes; the worktree root — which is the
-    // `.git` walk — and the branch — which is `.git/HEAD` — are not.
-    assert.equal(getGitStats().spawns - started, 3)
+    // The list (`for-each-ref`) and the current worktree's dirty count are
+    // processes; the worktree root (the `.git` walk), the branch (`.git/HEAD`)
+    // and the worktree list (no linked worktree, so `.git/worktrees` says so)
+    // are not.
+    assert.equal(getGitStats().spawns - started, 2)
     assert.equal(attached.current, git('branch', '--show-current').trim())
     assert.equal(attached.detached, false)
     assert.equal(attached.branches.find((branch) => branch.current)?.name, attached.current)
@@ -344,5 +345,59 @@ test('removeWorktree matches registered worktree paths case-insensitively on Win
   } finally {
     rmSync(worktree, { recursive: true, force: true })
     await cleanup()
+  }
+})
+
+test('a branch list is kept until a ref moves, and a dirty count never is', async (t) => {
+  const { root, git, cleanup } = gitRepoFixture()
+  t.after(cleanup)
+  writeFileSync(path.join(root, 'file.txt'), 'one\n')
+  git('add', '.')
+  git('commit', '-qm', 'base')
+  git('branch', 'topic')
+
+  const spawns = async <T>(read: () => Promise<T>): Promise<{ value: T; spawns: number }> => {
+    const before = getGitStats().spawns
+    const value = await read()
+    return { value, spawns: getGitStats().spawns - before }
+  }
+
+  // The first open: `for-each-ref` and the dirty count. The worktree list is on
+  // disk because `.git/worktrees` is empty.
+  const first = await spawns(() => readBranches(root))
+  assert.equal(first.spawns, 2, 'the first open is the list and the dirty count')
+  const head = git('branch', '--show-current').trim()
+  assert.deepEqual(
+    first.value.branches.map((branch) => branch.name),
+    [head, 'topic'].sort(),
+    'the list is not what git reports'
+  )
+  // A re-open keeps the list: only the dirty count costs a process.
+  const reopen = await spawns(() => readBranches(root))
+  assert.equal(reopen.spawns, 1, 'a re-open read the list again')
+  assert.deepEqual(reopen.value.branches, first.value.branches)
+  // The dirty count is working-tree truth: an edit shows up on the next open.
+  writeFileSync(path.join(root, 'file.txt'), 'one\ntwo\n')
+  const edited = await spawns(() => readBranches(root))
+  assert.equal(edited.spawns, 1, 'the kept list cost a process')
+  assert.equal(edited.value.worktrees[0]?.dirty, 1, 'the kept list kept a stale dirty count')
+  // A ref moves the signature: the list is read again, then kept again.
+  git('branch', 'feature')
+  const created = await spawns(() => readBranches(root))
+  assert.equal(created.spawns, 2, 'a created branch did not move the signature')
+  assert.equal(created.value.branches.some((branch) => branch.name === 'feature'), true)
+  assert.equal((await spawns(() => readBranches(root))).spawns, 1, 'the list was not kept again')
+
+  // A linked worktree puts `worktree list` back on git, and both folders are
+  // reported — one list read and one dirty count each.
+  const second = path.join(root, '.second-worktree')
+  git('worktree', 'add', '-q', '-b', 'linked', second)
+  try {
+    const linked = await spawns(() => readBranches(root))
+    assert.equal(linked.spawns, 4, 'a linked worktree did not read the worktree list')
+    assert.equal(linked.value.worktrees.length, 2, 'the linked worktree is missing')
+    assert.equal(linked.value.worktrees.filter((worktree) => worktree.current).length, 1)
+  } finally {
+    rmSync(second, { recursive: true, force: true })
   }
 })
