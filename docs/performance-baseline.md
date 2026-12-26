@@ -2284,6 +2284,41 @@ Instrument: `scripts/perf/branch-menu.mjs` — it holds the counts, the list
 against git's own reads, the kept-reopen, the fresh dirty count, the invalidation
 by a new branch, and the linked worktree putting the porcelain read back.
 
+### A pull request the app cannot read is not asked again
+
+The sidebar marks a conversation whose branch has a pull request, and a settled
+turn that wrote to the tree re-asks — the project's own pull request, the
+conversation folder's, and every page the conversation created. Each question is
+a `gh pr view`, and `gh` is a network client whose common failure is not a
+missing installation but an installed CLI that is not signed in: **1 903 ms** to
+say so on this machine (measured directly), which the turn trace showed as
+`git:sessionPullRequests` at **2 070 ms** — the worst handler of a turn, against
+534 ms for the next one.
+
+Two things changed, both in the main process:
+
+- **The branch comes from the checkout's own `.git/HEAD`.** `git branch
+  --show-current` is 150–200 ms of process start per folder, and the answer is
+  one line of a file the app already knows how to find (a linked worktree's
+  `.git` is a file pointing at its own HEAD). Three folders now read their
+  branch in the time of three file reads, with no process at all.
+- **A probe that said it cannot answer is remembered.** "No CLI", "not signed
+  in", "not a GitHub repository" and a timeout are held for five minutes (the
+  checkout's own states, thirty seconds for a timeout) instead of being
+  relearned on every turn; a *successful* reading is never kept, so the forced
+  read after a turn still learns a new pull request. A hold is filed per runner,
+  so a test's fake `gh` and the app's real one cannot silence each other.
+
+| one turn's pull-request reads | before | now |
+| --- | --- | --- |
+| a signed-out `gh`, every turn | 1.9–2.1 s | **0 ms** after the first probe of five minutes |
+| the branch of three folders | 3 `git` spawns (≈450 ms) | **0 processes** |
+
+Instrument: `scripts/perf/pull-request.mjs` — it counts the `gh` calls of each
+case (a signed-out probe is asked once and then answers nothing for another
+folder; a success is asked again; one folder's failure does not silence another)
+and reads three folders' branches with no runner handed in.
+
 ### The old side of a diff comes from a warm child
 
 Every changed file the Review page draws reads its old side from HEAD —

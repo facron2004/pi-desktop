@@ -790,6 +790,30 @@ const CHECKS = [
     }
   },
   {
+    name: 'pull-request',
+    script: 'pull-request.mjs',
+    budget: 'a checkout reads its branch from HEAD with no git process, a probe that cannot answer is asked once and then costs nothing, a success is asked again, and one folder\'s failure does not silence another',
+    baseline: '3 folders in 132 ms and 2 gh calls (3 git spawns before), a signed-out probe 136 ms then 0 ms, 2 calls for two successful reads, and a not-GitHub folder still leaving the repository readable',
+    check: (data) => {
+      // Counts first: how many `gh` calls a case made does not move with the
+      // runner's load, and the branch read is one that must not spawn anything.
+      if (data.branch?.folders !== 3) return 'the branch case did not run'
+      if (data.branch.branch !== 'main') return 'the checkout\'s branch was not read'
+      if (data.branch.ghCalls !== 2) return `${data.branch.ghCalls} gh calls for three folders`
+      if (data.held?.ghCalls !== 1) return `${data.held?.ghCalls} gh calls for a probe that cannot answer`
+      if (data.held.reason !== 'not-authenticated') return 'the signed-out probe was read as something else'
+      if (!(data.held.secondMs < data.held.firstMs / 4)) {
+        return `the held probe cost ${data.held.secondMs} ms against ${data.held.firstMs} ms`
+      }
+      if (data.fresh?.ghCalls !== 2) return `a success was cached (${data.fresh?.ghCalls} calls for two reads)`
+      if (data.mixed?.other !== 'found') return 'one folder\'s failure silenced another'
+      return null
+    },
+    describe: (data) =>
+      `3 folders in ${data.branch?.ms} ms (${data.branch?.ghCalls} gh calls), a signed-out probe ` +
+      `${data.held?.firstMs} ms then ${data.held?.secondMs} ms, two successes ${data.fresh?.ghCalls} calls`
+  },
+  {
     name: 'change-graph',
     script: 'change-graph.mjs',
     budget: 'the change graph\'s read asks git for no whole-history order, in one batch of git commands, stays at least 1.5x cheaper than a topological read, and a re-opened graph starts no process',

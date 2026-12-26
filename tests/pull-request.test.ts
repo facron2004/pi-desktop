@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import {
   classifyPullRequestFailure,
@@ -846,4 +848,85 @@ test('only the conversation that opened a pull request carries its mark', () => 
   // takes its attribution with it.
   assert.match(appStore, /createdPullRequests\[to\] = mergeCreatedPullRequests\(/)
   assert.match(appStore, /delete createdPullRequests\[key\]/)
+})
+
+test('a probe that cannot answer is asked once, and a checkout reads its branch from HEAD', async (t) => {
+  const base = realpathSync(os.tmpdir())
+  const repo = mkdtempSync(path.join(base, 'pi-pr-probe-repo-'))
+  const other = mkdtempSync(path.join(base, 'pi-pr-probe-other-'))
+  t.after(() => {
+    rmSync(repo, { recursive: true, force: true })
+    rmSync(other, { recursive: true, force: true })
+  })
+  const run = (...args: string[]): void => {
+    execFileSync('git', ['-C', repo, ...args], { stdio: 'ignore' })
+  }
+  run('init', '-q', '-b', 'main')
+  run('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'one')
+
+  const answered = (calls: string[]) => async (args: string[]) => {
+    calls.push(args.join(' '))
+    return {
+      stdout: JSON.stringify({
+        number: 3,
+        title: 'A pull request',
+        state: 'OPEN',
+        isDraft: false,
+        url: 'https://github.com/example/repo/pull/3',
+        headRefName: 'main',
+        ...(args.some((arg) => arg.includes('additions')) ? { additions: 2, deletions: 1 } : {})
+      })
+    }
+  }
+
+  // No runner is handed in: the branch comes from the checkout's own `.git/HEAD`,
+  // which is the only road left when no process may be started.
+  const branchCalls: string[] = []
+  const reading = await readSessionPullRequests([repo], answered(branchCalls))
+  assert.equal(reading[0]?.branch, 'main', 'the checkout branch was not read from HEAD')
+  assert.equal(reading[0]?.status, 'found')
+  assert.equal(reading[0]?.pullRequest?.additions, 2)
+
+  // A probe that cannot answer is remembered: one `gh` call for the folder and
+  // for every other folder (the machine's state is one answer).
+  const refused: string[] = []
+  const signedOut = async (args: string[]) => {
+    refused.push(args.join(' '))
+    const error: Error & { code?: number; stderr?: string } = new Error('gh: not signed in')
+    error.code = 1
+    error.stderr = 'To get started with GitHub CLI, please run: gh auth login'
+    throw error
+  }
+  const first = await readPullRequest(repo, 'main', signedOut)
+  assert.equal(first.reason, 'not-authenticated')
+  assert.equal(refused.length, 1)
+  const second = await readPullRequest(repo, 'main', signedOut)
+  assert.equal(second.reason, 'not-authenticated')
+  assert.equal(refused.length, 1, 'a held probe was asked again')
+  await readPullRequest(other, '', signedOut)
+  assert.equal(refused.length, 1, 'another folder asked a machine that cannot answer')
+
+  // A reading that succeeded is not kept: the next read probes again, which is
+  // how a newly created pull request is noticed.
+  const fresh: string[] = []
+  await readPullRequest(repo, 'main', answered(fresh))
+  await readPullRequest(repo, 'main', answered(fresh))
+  assert.equal(fresh.length, 2, 'a successful reading was served from a cache')
+
+  // One folder's own failure does not silence another folder.
+  const mixed: string[] = []
+  const failingFor = async (args: string[], options: { cwd: string }) => {
+    mixed.push(options.cwd)
+    if (options.cwd.toLowerCase() === other.toLowerCase()) {
+      const error: Error & { code?: number; stderr?: string } = new Error('gh: not a git repository')
+      error.code = 1
+      error.stderr = 'none of the defined remotes is a GitHub remote'
+      throw error
+    }
+    return answered([])(args)
+  }
+  const notGithub = await readPullRequest(other, '', failingFor)
+  assert.equal(notGithub.reason, 'not-github')
+  const stillWorks = await readPullRequest(repo, 'main', failingFor)
+  assert.equal(stillWorks.status, 'found', 'a held folder silenced another one')
 })

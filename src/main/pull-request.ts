@@ -1,6 +1,8 @@
 import { execFile } from 'node:child_process'
-import { stat } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
+import path from 'node:path'
 import { promisify } from 'node:util'
+import { findGitWorktreeRoot } from './git'
 import type {
   GitPullRequest,
   GitPullRequestReading,
@@ -63,6 +65,92 @@ const defaultGhRunner: GhRunner = (args, options) => run('gh', args, options)
  */
 const inFlight = new Map<string, Promise<GitPullRequestReading>>()
 
+/**
+ * A probe that said "`gh` cannot answer here" is not repeated for a while.
+ *
+ * `gh` is a network client, and the common failure is not a missing
+ * installation — it is an installed `gh` that is not signed in for this host, or
+ * a machine that is offline. Both take **1.9 s** to say so here (measured), and
+ * the app probes after every settled turn that wrote to the tree: one probe's
+ * answer — "not signed in" — is still true a second later, and a turn should not
+ * spend two seconds relearning it. A successful reading clears the hold, and the
+ * hold expires on its own so a sign-in or a network coming back is noticed.
+ *
+ * The hold is keyed by the failure: `not-authenticated` and `gh-missing` are the
+ * machine's state (one hold for every folder), `not-github` and a timeout are
+ * about one checkout.
+ */
+const PROBE_HOLD_MS = 5 * 60_000
+/** A timeout may be the network's mood; it is retried sooner than a state. */
+const PROBE_TRANSIENT_HOLD_MS = 30_000
+
+interface ProbeHold {
+  until: number
+  reason: 'gh-missing' | 'not-authenticated' | 'not-github' | 'error'
+  error?: string
+}
+
+/**
+ * The folder a hold is filed under.
+ *
+ * The machine's own state (no CLI, no sign-in) is one answer for every folder; a
+ * checkout's state (not a GitHub repository, a timeout) is that folder's.
+ */
+function probeHoldKey(root: string, reason: ProbeHold['reason']): string {
+  const folder = process.platform === 'win32' ? root.toLowerCase() : root
+  return reason === 'gh-missing' || reason === 'not-authenticated' ? 'machine' : folder
+}
+
+/**
+ * One set of holds per runner.
+ *
+ * The runner is the thing being remembered: a test's fake `gh` must not silence
+ * the app's real one, and two tests must not see each other's failures.
+ */
+const holdsByRunner = new WeakMap<GhRunner, Map<string, ProbeHold>>()
+
+function holdsFor(runGh: GhRunner): Map<string, ProbeHold> {
+  let holds = holdsByRunner.get(runGh)
+  if (!holds) {
+    holds = new Map()
+    holdsByRunner.set(runGh, holds)
+  }
+  return holds
+}
+
+function holdProbe(runGh: GhRunner, root: string, reason: ProbeHold['reason'], error?: string): void {
+  holdsFor(runGh).set(probeHoldKey(root, reason), {
+    until: Date.now() + (reason === 'error' ? PROBE_TRANSIENT_HOLD_MS : PROBE_HOLD_MS),
+    reason,
+    ...(error ? { error } : {})
+  })
+}
+
+function heldProbe(runGh: GhRunner, root: string): GitPullRequestReading | undefined {
+  const holds = holdsFor(runGh)
+  const now = Date.now()
+  for (const key of ['machine', process.platform === 'win32' ? root.toLowerCase() : root]) {
+    const hold = holds.get(key)
+    if (!hold) continue
+    if (hold.until <= now) {
+      holds.delete(key)
+      continue
+    }
+    return { status: 'unavailable', reason: hold.reason, ...(hold.error ? { error: hold.error } : {}), readAt: now }
+  }
+  return undefined
+}
+
+/** A probe that answered: whatever it said about a failing CLI is no longer held. */
+function releaseProbeHold(runGh: GhRunner, root: string): void {
+  holdsFor(runGh).delete(process.platform === 'win32' ? root.toLowerCase() : root)
+}
+
+/** Drop every hold for a runner (a test), by default the app's own `gh`. */
+export function resetPullRequestProbeHolds(runGh: GhRunner = defaultGhRunner): void {
+  holdsFor(runGh).clear()
+}
+
 interface GhFailure {
   code?: unknown
   killed?: unknown
@@ -117,8 +205,9 @@ export async function readPullRequest(
   if (!root) return { status: 'unavailable', reason: 'not-github', readAt: Date.now() }
   // The branch never reaches `gh` — it asks the checkout which branch is
   // current — it only keeps a probe for the branch that was left from being
-  // handed to the branch that replaced it within the same repository. A
-  // counts read is a different answer, so it never joins the lean one.
+  // handed to the branch that replaced it within the same repository. A lean
+  // read and a counts read are different questions (the chip never asks for the
+  // lines the card prints), so they never share a probe.
   const key = `${process.platform === 'win32' ? root.toLowerCase() : root}\u0000${branch}\u0000${options.counts ? 'c' : ''}`
   const existing = inFlight.get(key)
   if (existing) return existing
@@ -150,6 +239,8 @@ async function probe(
       readAt: Date.now()
     }
   }
+  const held = heldProbe(runGh, root)
+  if (held) return held
 
   try {
     const { stdout } = await runGh(options.counts ? [...GH_PR_COUNT_ARGS] : [...GH_PR_ARGS], {
@@ -161,6 +252,7 @@ async function probe(
     })
     const pullRequest = parsePullRequestJson(stdout)
     if (!pullRequest) {
+      holdProbe(runGh, root, 'error', 'The GitHub CLI answered something unexpected.')
       return {
         status: 'unavailable',
         reason: 'error',
@@ -175,12 +267,18 @@ async function probe(
     if (branch && pullRequest.headBranch !== branch) {
       return { status: 'none', readAt: Date.now() }
     }
+    releaseProbeHold(runGh, root)
     return { status: 'found', pullRequest, readAt: Date.now() }
   } catch (error) {
     const failure = error as GhFailure
     const stderr = typeof failure?.stderr === 'string' ? failure.stderr : ''
-    if (isNoPullRequestError(stderr)) return { status: 'none', readAt: Date.now() }
-    return { status: 'unavailable', ...classifyPullRequestFailure(error), readAt: Date.now() }
+    if (isNoPullRequestError(stderr)) {
+      releaseProbeHold(runGh, root)
+      return { status: 'none', readAt: Date.now() }
+    }
+    const classified = classifyPullRequestFailure(error)
+    holdProbe(runGh, root, classified.reason, classified.error)
+    return { status: 'unavailable', ...classified, readAt: Date.now() }
   }
 }
 
@@ -305,6 +403,36 @@ async function currentBranchOf(
   }
 }
 
+/**
+ * The branch a checkout has, read from `.git/HEAD` instead of a process.
+ *
+ * `git branch --show-current` is 150–200 ms of process start on this machine,
+ * and the answer is one line of a file the app already knows how to find: HEAD
+ * is `ref: refs/heads/<name>` for a branch and a commit id for a detached one.
+ * A linked worktree stores its own HEAD beside its `.git` file, which is why the
+ * pointer is resolved first. Anything this walk cannot describe answers
+ * `undefined`, the same answer a failing process gives.
+ */
+async function branchFromCheckout(root: string): Promise<string | undefined> {
+  try {
+    const worktree = await findGitWorktreeRoot(root)
+    if (!worktree) return undefined
+    const marker = path.join(worktree, '.git')
+    let gitDir = marker
+    const markerStats = await stat(marker).catch(() => null)
+    if (markerStats && !markerStats.isDirectory()) {
+      const pointer = await readFile(marker, 'utf8')
+      const match = /^gitdir:\s*(.+)$/m.exec(pointer)
+      if (!match?.[1]) return undefined
+      gitDir = path.resolve(worktree, match[1].trim())
+    }
+    const head = (await readFile(path.join(gitDir, 'HEAD'), 'utf8')).trim()
+    return /^ref:\s+refs\/heads\/(\S+)$/.exec(head)?.[1]
+  } catch {
+    return undefined
+  }
+}
+
 const sessionInFlight = new Map<string, Promise<GitSessionPullRequestReading>>()
 
 /**
@@ -354,7 +482,11 @@ function readOneSessionPullRequest(
   const existing = sessionInFlight.get(key)
   if (existing) return existing
   const task = (async (): Promise<GitSessionPullRequestReading> => {
-    const branch = await currentBranchOf(cwd, runGit)
+    // The app reads the branch from the checkout's own HEAD (no process); a
+    // caller that handed in its own runner (a test) gets that runner.
+    const branch = runGit === defaultBranchRunner
+      ? await branchFromCheckout(cwd)
+      : await currentBranchOf(cwd, runGit)
     // The row's card prints the lines changed, so this read asks for them.
     const reading = await readPullRequest(cwd, branch ?? '', runGh, { counts: true })
     return {
@@ -396,6 +528,10 @@ function readOnePullRequestUrl(
   const existing = urlInFlight.get(key)
   if (existing) return existing
   const task = (async (): Promise<GitPullRequestReading> => {
+    // The machine's own answer (no CLI, not signed in) is the same for a page as
+    // it is for a branch.
+    const held = heldProbe(runGh, cwd)
+    if (held) return held
     try {
       const { stdout } = await runGh(['pr', 'view', url, '--json', GH_PR_COUNT_FIELDS], {
         cwd,
@@ -406,6 +542,7 @@ function readOnePullRequestUrl(
       })
       const pullRequest = parsePullRequestJson(stdout)
       if (!pullRequest) {
+        holdProbe(runGh, cwd, 'error', 'The GitHub CLI answered something unexpected.')
         return {
           status: 'unavailable',
           reason: 'error',
@@ -418,7 +555,9 @@ function readOnePullRequestUrl(
       const failure = error as GhFailure
       const stderr = typeof failure?.stderr === 'string' ? failure.stderr : ''
       if (isNoPullRequestError(stderr)) return { status: 'none', readAt: Date.now() }
-      return { status: 'unavailable', ...classifyPullRequestFailure(error), readAt: Date.now() }
+      const classified = classifyPullRequestFailure(error)
+      holdProbe(runGh, cwd, classified.reason, classified.error)
+      return { status: 'unavailable', ...classified, readAt: Date.now() }
     }
   })().finally(() => {
     if (urlInFlight.get(key) === task) urlInFlight.delete(key)
