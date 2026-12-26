@@ -27,6 +27,7 @@ import {
 } from '../src/renderer/src/lib/pull-request'
 import { itemsFromMessages } from '../src/renderer/src/lib/thread'
 import {
+  commandTouchesPullRequest,
   commandCreatesPullRequest,
   CREATED_PULL_REQUESTS_STORAGE_KEY,
   createdPullRequestNumberOf,
@@ -34,6 +35,7 @@ import {
   createdPullRequestsInItems,
   mergeCreatedPullRequests,
   loadCreatedPullRequests,
+  pullRequestNewsFromTool,
   saveCreatedPullRequests
 } from '../src/renderer/src/lib/created-pull-requests'
 import type {
@@ -758,6 +760,45 @@ test('only the conversation that opened a pull request carries its mark', () => 
   assert.equal(commandCreatesPullRequest('bash', { command: 'echo "gh pr create"' }), false)
   assert.equal(commandCreatesPullRequest('bash', { command: '# gh pr create' }), false)
   assert.equal(commandCreatesPullRequest('bash', { command: 'GH_REPO=me/r gh pr create --fill' }), true)
+
+  // Which completed tools make the branch's pull request reading stale: the
+  // pull request's own commands and a push, and nothing else.
+  assert.equal(commandTouchesPullRequest('bash', { command: 'gh pr merge 42 --squash' }), true)
+  assert.equal(commandTouchesPullRequest('bash', { command: 'gh pr close 42' }), true)
+  assert.equal(commandTouchesPullRequest('bash', { command: 'gh pr create --fill' }), true)
+  assert.equal(commandTouchesPullRequest('bash', { command: 'gh pr view 42' }), true)
+  assert.equal(commandTouchesPullRequest('bash', { command: 'npm run build && git push' }), true)
+  assert.equal(commandTouchesPullRequest('powershell', { command: 'git push origin main' }), true)
+  assert.equal(commandTouchesPullRequest('bash', { command: 'git commit -m "x"' }), false)
+  assert.equal(commandTouchesPullRequest('bash', { command: 'git pull' }), false)
+  assert.equal(commandTouchesPullRequest('edit', { path: 'a.md' }), false)
+  assert.equal(commandTouchesPullRequest('bash', { command: 'echo "gh pr merge"' }), false)
+  assert.equal(commandTouchesPullRequest('bash', { command: '# git push' }), false)
+  // A completed tool carries the guards: a failure changed nothing.
+  assert.equal(
+    pullRequestNewsFromTool({ kind: 'tool', toolName: 'bash', status: 'ok', args: { command: 'git push' } }),
+    true
+  )
+  assert.equal(
+    pullRequestNewsFromTool({
+      kind: 'tool',
+      toolName: 'bash',
+      status: 'ok',
+      isError: true,
+      args: { command: 'git push' }
+    }),
+    false
+  )
+  assert.equal(
+    pullRequestNewsFromTool({
+      kind: 'tool',
+      toolName: 'bash',
+      status: 'ok',
+      exitCode: 1,
+      args: { command: 'git push' }
+    }),
+    false
+  )
 
   // A transcript written before the index kept pages still answers: the
   // create's own output names the page, and the real projection carries both

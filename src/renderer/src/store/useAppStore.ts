@@ -56,6 +56,7 @@ import {
   mergeCreatedPullRequests,
   createdPullRequestsInItems,
   loadCreatedPullRequests,
+  pullRequestNewsFromTool,
   saveCreatedPullRequests
 } from '../lib/created-pull-requests'
 import type { CreatedPullRequest } from '../lib/created-pull-requests'
@@ -1761,6 +1762,18 @@ let sessionPullRequestsInFlight: {
  * did write is refreshed at its settle, as before.
  */
 const workingTreeTouched = new Set<string>()
+
+/**
+ * Conversations whose current run may have changed a branch's pull request.
+ *
+ * A settled turn used to force three `gh` probes — the project's branch, the
+ * conversation's folder, and every page the conversation opened — because it
+ * "wrote to the tree". A pull request is not changed by an edit on disk: it
+ * changes on a `gh pr …` command or on a push, which is what a run's own shell
+ * tools say. The probes are paid for those turns only, and the chip's window
+ * focus and its freshness window still cover a pull request changed elsewhere.
+ */
+const pullRequestNews = new Set<string>()
 
 /** A project switch: the view and the project both move. */
 function beginProjectChange(target: string | null): number {
@@ -11061,31 +11074,40 @@ function handleEvent(
         // refreshed here (the per-edit read may have been debounced away or be
         // too old), and a reading moments old answers the second request.
         const touchedKey = settledKey || contextSessionKey || threadKey(viewKeyOf(get()) ?? '')
-        if (workingTreeTouched.delete(touchedKey) && gitBelongsToView(get, realGet, owner)) {
-          void get().refreshGit({ counts: false })
-          // `gh pr create` and `gh pr merge` are bash tools: a settled turn
-          // that wrote to the tree may also have changed the branch's pull
-          // request. The read is forced because the turn is the news — a fresh
-          // window would answer with the reading taken before the PR changed.
-          void get().refreshPullRequest({ maxAgeMs: 0 })
-          // The sidebar's row for this conversation may now show a different
-          // pull request (a new one, a merge, a new commit on the branch). The
-          // folder is the conversation's own, not the project on screen.
-          const settledThread = realGet ? realGet() : get()
-          const settledCwd =
-            settledThread.threads[touchedKey]?.status.cwd ||
-            settledThread.sessions.find((entry) => entry.file === touchedKey)?.cwd
-          if (settledCwd) void get().refreshSessionPullRequests([settledCwd], { maxAgeMs: 0 })
+        const treeTouched = workingTreeTouched.delete(touchedKey)
+        // A pull request is not changed by an edit on disk. The reading is
+        // news only for a run whose shell tools said `gh pr …` or pushed, and
+        // that is what the settle pays a `gh` process for — the window focus and
+        // the chip's freshness window cover one changed somewhere else.
+        const pullRequestChanged = pullRequestNews.delete(touchedKey)
+        if (gitBelongsToView(get, realGet, owner)) {
+          if (treeTouched) void get().refreshGit({ counts: false })
+          if (pullRequestChanged) {
+            // The read is forced because the turn is the news — a fresh window
+            // would answer with the reading taken before the pull request
+            // changed.
+            void get().refreshPullRequest({ maxAgeMs: 0 })
+            // The sidebar's row for this conversation may now show a different
+            // pull request (a new one, a merge, a new commit on the branch). The
+            // folder is the conversation's own, not the project on screen.
+            const settledThread = realGet ? realGet() : get()
+            const settledCwd =
+              settledThread.threads[touchedKey]?.status.cwd ||
+              settledThread.sessions.find((entry) => entry.file === touchedKey)?.cwd
+            if (settledCwd) void get().refreshSessionPullRequests([settledCwd], { maxAgeMs: 0 })
+          }
         }
-        // A created pull request's page can change on its own (a merge made
-        // elsewhere, a close), and the settled turn may have been the one that
-        // changed it; read the pages the conversation created at the same
-        // moment the folder's reading is forced. The set is the conversation's
-        // own creations, normally one page.
-        const createdUrls = (realGet ? realGet() : get()).createdPullRequests[touchedKey]
-          ?.map((entry) => entry.url)
-          .filter((url): url is string => Boolean(url)) ?? []
-        if (createdUrls.length > 0) void get().refreshCreatedPullRequests(createdUrls, { maxAgeMs: 0 })
+        if (pullRequestChanged) {
+          // A created pull request's page can change on its own (a merge made
+          // elsewhere, a close), and this run may have been the one that changed
+          // it; read the pages the conversation created at the same moment the
+          // folder's reading is forced. The set is the conversation's own
+          // creations, normally one page.
+          const createdUrls = (realGet ? realGet() : get()).createdPullRequests[touchedKey]
+            ?.map((entry) => entry.url)
+            .filter((url): url is string => Boolean(url)) ?? []
+          if (createdUrls.length > 0) void get().refreshCreatedPullRequests(createdUrls, { maxAgeMs: 0 })
+        }
         // The prompt of this turn is a new branch point. Refreshing here as
         // well as on `message_start` covers the case where Pi had not recorded
         // the message yet when the event arrived.
@@ -11421,6 +11443,11 @@ function handleEvent(
           if (created && ownerKey) {
             rememberCreatedPullRequest(ownerKey, created, realSet ?? set, realGet ?? get)
             if (created.url) void get().refreshCreatedPullRequests([created.url], { maxAgeMs: 0 })
+          }
+          // `gh pr …` and a push are the only tools that make a pull request
+          // reading stale; the settle reads one only for a run that ran them.
+          if (ownerKey && item?.kind === 'tool' && pullRequestNewsFromTool(item)) {
+            pullRequestNews.add(ownerKey)
           }
         }
         const still = items.some((item) => item.kind === 'tool' && item.status === 'running')

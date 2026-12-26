@@ -2529,6 +2529,39 @@ case (a signed-out probe is asked once and then answers nothing for another
 folder; a success is asked again; one folder's failure does not silence another)
 and reads three folders' branches with no runner handed in.
 
+### A settled turn asks about a pull request only when it changed one
+
+The settle's touched-tree hook kept one more `gh` cost: a turn whose tools wrote
+to the tree forced **three** probes — the project's branch, the conversation's
+folder, and every page the conversation had opened — because the turn "wrote to
+the tree". A pull request does not change when a file on disk changes. It changes
+on `gh pr …` or on a `git push`, which moves the commits the request is built
+from (and the ± lines its card counts), and the run's own finished tools say
+whether it ran one: `commandTouchesPullRequest` in
+`lib/created-pull-requests.ts` reads the command word pair exactly the way the
+create detector already did, and the store keeps that per conversation
+(`pullRequestNews`) so the settle forces the reads only for those runs.
+
+| one settled turn, on a machine where `gh` is signed in | before | now |
+| --- | --- | --- |
+| an edit turn (files written, nothing pushed) | 3 `gh` processes + 3 requests | **0** |
+| a turn that ran `git push` | 3, if it also edited a file — **0 if it only pushed** | 3 (`gh` + branch, folder, page) |
+| a turn that ran `gh pr merge` | 0 unless it also edited a file | 3 |
+| a failed `gh pr`/push | 3 (the tree was touched) | 0 |
+
+The middle rows are a bug the same change fixes: a turn that only pushed or
+merged touched no file, so the settle asked nothing and the chip and the row kept
+the reading from before the change. A pull request changed somewhere else is
+still noticed — the watcher's window focus and the chip's freshness window ask
+without a settle.
+
+Instrument: `tests/pull-request-news.test.ts` drives the real store (a tool end,
+then `agent_settled`) and counts the probes the settle starts: 0 for an edit-only
+turn — with a created page seeded, so the page read is held to the same rule —
+0 for a failed command, and 3 for a push and for a merge. The predicate's command
+cases (a chain, an assignment, prose, a comment) are held by
+`tests/pull-request.test.ts`.
+
 ### The old side of a diff comes from a warm child
 
 Every changed file the Review page draws reads its old side from HEAD —
@@ -2888,6 +2921,7 @@ still starts, and where a removed process would show up:
 | a file inside a commit | 1 (the name-status read; the sides and the parent come from the child) | the same file, 0 after |
 | opening a commit in the history | **0** — one warm `diff-tree` child (6–8 ms once warm) | the same commit, 0 after |
 | the branch menu | **0 on a re-open** (1 the first time: `for-each-ref`; the worktree list and the branch are disk reads) | the list, until a ref moves — and nothing working-tree-dependent |
+| a settled turn's pull-request reads | **0 unless the run ran `gh pr …` or pushed** (3 for those: the branch, the folder, the created page) | the reading, until a window focus or the freshness window asks |
 | a status refresh with the ± counts | 2 | — |
 | the change graph, frozen refs | 2, then 0 | the graph |
 | a settle that wrote nothing to the tree | 0 | — |

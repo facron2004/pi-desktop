@@ -142,6 +142,31 @@ export function commandCreatesPullRequest(toolName: string, args: Record<string,
   return /(?:^|[;&|(\n])\s*(?:\w+=[^\s;&|]+\s+)*(?:command\s+)?gh(?:\.exe)?\s+pr\s+create\b/i.test(command)
 }
 
+/**
+ * Whether a shell command can have changed a branch's pull request.
+ *
+ * The two verbs that carry news are the pull request's own (`gh pr merge`,
+ * `gh pr close`, `gh pr edit`, a create) and a push, which moves the commits the
+ * request is built from and therefore the lines its card counts. Everything else
+ * — an edit on disk, a commit that was not pushed, a read — leaves the branch's
+ * pull request exactly as the last probe saw it.
+ *
+ * `gh pr view`/`list` do not change anything, but a run that asked about a pull
+ * request is the run the reader is most likely to be watching it for, so they are
+ * allowed to cost one probe. The boundary rule is the one
+ * `commandCreatesPullRequest` uses: an invocation at a command boundary, never
+ * the word inside prose or a comment.
+ */
+export function commandTouchesPullRequest(toolName: string, args: Record<string, unknown>): boolean {
+  if (toolName !== 'bash' && toolName !== 'powershell') return false
+  const command = typeof args.command === 'string' ? args.command : ''
+  if (!command) return false
+  return (
+    /(?:^|[;&|(\n])\s*(?:\w+=[^\s;&|]+\s+)*(?:command\s+)?gh(?:\.exe)?\s+pr\b/i.test(command) ||
+    /(?:^|[;&|(\n])\s*(?:\w+=[^\s;&|]+\s+)*(?:command\s+)?git(?:\.exe)?\s+push\b/i.test(command)
+  )
+}
+
 /** The smallest shape of a tool item this index reads (a stored transcript). */
 interface ShellToolItem {
   kind: string
@@ -158,6 +183,18 @@ export function createdPullRequestFromTool(item: ShellToolItem): CreatedPullRequ
   if (typeof item.exitCode === 'number' && item.exitCode !== 0) return
   if (!commandCreatesPullRequest(item.toolName, item.args ?? {})) return
   return createdPullRequestOf(item.result ?? '')
+}
+
+/**
+ * Whether a completed shell tool is news for the branch's pull request.
+ *
+ * The same guards as `createdPullRequestFromTool`: a tool that failed changed
+ * nothing, and a tool still running has no answer yet.
+ */
+export function pullRequestNewsFromTool(item: ShellToolItem): boolean {
+  if (item.kind !== 'tool' || item.status !== 'ok' || item.isError || !item.toolName) return false
+  if (typeof item.exitCode === 'number' && item.exitCode !== 0) return false
+  return commandTouchesPullRequest(item.toolName, item.args ?? {})
 }
 
 /**

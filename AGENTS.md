@@ -5690,6 +5690,20 @@ the failure readings, the environment scrub, the branch guard and the store's
 refresh; `tests/ui-regressions.mjs` paints open, merged, closed and draft
 readings in the real renderer and requires the quiet readings to paint no row.
 
+**A settled turn asks about a pull request only when its tools changed one.** The
+settle's touched-tree hook used to force three probes — the project's branch, the
+conversation's folder and every page the conversation opened — for any turn whose
+tools wrote to the tree. An edit on disk does not change a pull request: `gh pr …`
+and a `git push` do (a push moves the commits the card counts). `pullRequestNewsFromTool`
+in `lib/created-pull-requests.ts` reads that off the finished tool — the command
+word pair, the tool's own success and exit code, never prose or a comment — the
+store keeps it per conversation (`pullRequestNews`) and the settle forces the
+reads only for those runs. A merge-only turn is news too, and used to ask nothing
+because it touched no file; a failed command is not news; a pull request changed
+somewhere else is still caught by the window-focus read and the chip's freshness
+window. `tests/pull-request-news.test.ts` drives the real store and counts the
+probes (0 for an edit turn, 3 for a push or a merge).
+
 **A conversation row carries its own folder's pull request, and its hover card
 is the detail.** The row above reads the project on screen; a sidebar row names
 its *conversation's* folder, which may be another project. `git:sessionPullRequests`

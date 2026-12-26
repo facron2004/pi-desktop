@@ -179,6 +179,7 @@ const suites = [
   'setup-install.test.ts',
   'git-branches.test.ts',
   'pull-request.test.ts',
+  'pull-request-news.test.ts',
   'mcp.test.ts',
   'mcp-status.test.ts',
   'remote-access.test.ts',
