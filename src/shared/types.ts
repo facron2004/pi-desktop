@@ -588,6 +588,8 @@ export interface SessionContextSnapshot {
 
 export interface SessionHydrationResult {
   messages: AgentMessage[]
+  /** The file's own header identifies a root session, not a fork or clone. */
+  originalSession?: true
   /** True when messages are only the bounded tail of a larger session file. */
   historyTruncated: boolean
   taskMode?: SessionTaskMode

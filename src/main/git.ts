@@ -251,7 +251,7 @@ async function firstParentOf(root: string, hash: string): Promise<string | undef
  * whether the folder is a repository); writes keep the spawning door below, which
  * falls back to `rev-parse` for exactly those setups.
  */
-interface GitDirs {
+export interface GitDirs {
   gitDir: string
   commonDir: string
 }
@@ -607,16 +607,17 @@ export async function readStatus(root: string, options: ReadStatusOptions = {}):
   const task = (async (): Promise<GitStatus> => {
     // Keep the index signature ahead of status, but let a simultaneous
     // line-count request join the diff while the signature is being read.
-    const [snapshot, worktreeRoot, diffHead] = await Promise.all([
-      gitDirectoryFor(root).then(async (gitDir) => {
-        const sigBefore = gitDir ? await headIndexSignature(gitDir) : ''
-        const porcelain = await git(root, ['status', '--porcelain=v2', '--branch', '--untracked-files=all', '-z'])
-        return { gitDir, sigBefore, porcelain }
-      }),
+    // On a freshly initialized repo with no `.git/index` and no HEAD commit,
+    // there are zero tracked changes, so skip the redundant `git diff` spawn.
+    const gitDir = await gitDirectoryFor(root)
+    const sigBefore = gitDir ? await headIndexSignature(gitDir) : ''
+    const guaranteedNoTracked =
+      Boolean(gitDir && sigBefore === 'no-head|index:missing') && !inFlightHeadDiff.has(key)
+    const [porcelain, worktreeRoot, diffHead] = await Promise.all([
+      git(root, ['status', '--porcelain=v2', '--branch', '--untracked-files=all', '-z']),
       findGitWorktreeRoot(root),
-      counts ? readHeadNumstat(root) : undefined
+      counts && !guaranteedNoTracked ? readHeadNumstat(root) : undefined
     ])
-    const { gitDir, sigBefore, porcelain } = snapshot
     if (porcelain.code !== 0) {
       if (isNotGitRepositoryError(porcelain.stderr)) return { ...NO_REPOSITORY }
       return {
@@ -629,8 +630,10 @@ export async function readStatus(root: string, options: ReadStatusOptions = {}):
     const files = parsed.files
     const hasTrackedChanges = files.some((file) => !file.untracked)
 
-    const stats = hasTrackedChanges && diffHead
-      ? await readWorkingTreeStats(root, parsed.unborn, diffHead)
+    const effectiveDiffHead =
+      diffHead ?? (counts && hasTrackedChanges ? await readHeadNumstat(root) : undefined)
+    const stats = hasTrackedChanges && effectiveDiffHead
+      ? await readWorkingTreeStats(root, parsed.unborn, effectiveDiffHead)
       : new Map<string, { added: number; removed: number }>()
 
     for (const file of files) {
@@ -697,7 +700,7 @@ export async function readStatus(root: string, options: ReadStatusOptions = {}):
  * optional `commondir` file pointing at the shared common repository where
  * `refs/` and `packed-refs` live.
  */
-async function gitDirectoryFor(root: string): Promise<GitDirs | undefined> {
+export async function gitDirectoryFor(root: string): Promise<GitDirs | undefined> {
   if (!root) return undefined
   const key = repoCacheKey(root)
   const cached = gitDirCache.get(key)
@@ -2104,6 +2107,17 @@ export async function readCommitDetail(
       detail,
       detail.patch.length + detail.body.length + detail.subject.length + detail.files.length * 96
     )
+    // The warm `diff-tree` child already computed the commit patch alongside
+    // its metadata; cache it so a subsequent "Copy patch" (`readCommitPatch`)
+    // answers from memory with zero extra `diff-tree` work.
+    if (warm && !includePatch) {
+      const capped = capUtf8Text(warm.patch, MAX_PATCH_BYTES)
+      writeCommitCache(
+        commitCacheKey(root, hash, COMMIT_PATCH_SUFFIX),
+        { text: capped.text, truncated: capped.truncated } satisfies GitPatch,
+        capped.text.length
+      )
+    }
     return detail
   })().finally(() => {
     if (inFlightCommitDetail.get(flightKey) === task) inFlightCommitDetail.delete(flightKey)
@@ -2628,6 +2642,17 @@ async function withDirtyCounts(value: GitBranches): Promise<GitBranches> {
       .filter((worktree) => !worktree.bare)
       .slice(0, 20)
       .map(async (worktree) => {
+        // Never serve a stale count, but if a live `readStatus` is already in
+        // flight for this worktree, share its fresh result instead of spawning
+        // a duplicate `git status` process.
+        const inflight = inFlightStatus.get(repoCacheKey(worktree.path))
+        if (inflight) {
+          const live = await inflight.task.catch(() => undefined)
+          if (live?.isRepo) {
+            worktree.dirty = live.files.reduce((sum, file) => sum + (file.oldPath ? 2 : 1), 0)
+            return
+          }
+        }
         const status = await git(worktree.path, ['status', '--porcelain', '--no-renames', '--untracked-files=all'])
         if (status.code !== 0) return
         worktree.dirty = status.stdout.split('\n').filter((line) => line.trim()).length
@@ -2956,9 +2981,11 @@ export async function addWorktree(
 export async function revertFile(root: string, filePath: string): Promise<GitCommitResult> {
   if (!root) return { ok: false, error: 'No project is open.' }
   return withGitMutation(root, async () => {
+    const dirs = await gitDirectoryFor(root)
+    const knownHead = dirs ? await headCommitFromFiles(dirs) : undefined
     const [statusOut, head] = await Promise.all([
       gitLiteralPathspecs(root, ['status', '--porcelain=v1', '--untracked-files=all', '-z', '--', filePath]),
-      git(root, ['rev-parse', '--verify', 'HEAD'])
+      knownHead ? Promise.resolve({ code: 0, stdout: knownHead, stderr: '' }) : git(root, ['rev-parse', '--verify', 'HEAD'])
     ])
     if (statusOut.code !== 0) {
       return {

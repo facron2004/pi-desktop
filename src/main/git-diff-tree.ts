@@ -61,16 +61,105 @@ export function getDiffTreeStats(): DiffTreeStats {
 interface Helper {
   key: string
   child: ChildProcessWithoutNullStreams
-  /** Bytes read but not yet framed into a reply. */
-  buffer: string
+  /** Raw stdout chunks accumulated for the active/next reply (avoids O(M^2) string flattening). */
+  chunks: Buffer[]
+  bufferedBytes: number
   /** The request waiting for its frame, if any. */
-  pending: { hash: string; marker: string; resolve: (reply: string | null) => void; timer: NodeJS.Timeout } | null
+  pending: {
+    hash: string
+    marker: Buffer
+    /** Byte offset of the first marker in `chunks`, or -1 until located. */
+    firstOffset: number
+    /** Leading bytes already scanned for the next marker. */
+    scannedBytes: number
+    resolve: (reply: string | null) => void
+    timer: NodeJS.Timeout
+  } | null
   queue: (() => void)[]
   idle: NodeJS.Timeout | undefined
   closed: boolean
 }
 
 const helpers = new Map<string, Helper>()
+
+/** Remove the first `count` bytes from `helper.chunks` in O(dropped chunks). */
+function dropLeadingBytes(helper: Helper, count: number): void {
+  let remaining = Math.min(count, helper.bufferedBytes)
+  if (remaining <= 0) return
+  helper.bufferedBytes -= remaining
+  while (remaining > 0 && helper.chunks.length > 0) {
+    const head = helper.chunks[0]!
+    if (head.length <= remaining) {
+      remaining -= head.length
+      helper.chunks.shift()
+    } else {
+      helper.chunks[0] = head.subarray(remaining)
+      remaining = 0
+    }
+  }
+}
+
+/** Extract `[start, end)` bytes from `helper.chunks` as one Buffer. */
+function sliceChunks(chunks: readonly Buffer[], start: number, end: number): Buffer {
+  const length = Math.max(0, end - start)
+  if (length === 0) return Buffer.alloc(0)
+  const parts: Buffer[] = []
+  let offset = 0
+  for (const chunk of chunks) {
+    const chunkEnd = offset + chunk.length
+    if (chunkEnd <= start) {
+      offset = chunkEnd
+      continue
+    }
+    if (offset >= end) break
+    const localStart = Math.max(0, start - offset)
+    const localEnd = Math.min(chunk.length, end - offset)
+    parts.push(chunk.subarray(localStart, localEnd))
+    offset = chunkEnd
+  }
+  return parts.length === 1 ? parts[0]! : Buffer.concat(parts, length)
+}
+
+/**
+ * Find `marker` in `chunks` at or after `fromByte` in O(scanned bytes).
+ *
+ * Scans each chunk directly with native `Buffer.indexOf` and only stitches a
+ * tiny `<= 2 * (marker.length - 1)` boundary window across chunk seams so even
+ * 1-byte chunks find split markers without flattening the whole reply.
+ */
+function findMarkerInChunks(
+  chunks: readonly Buffer[],
+  totalBytes: number,
+  marker: Buffer,
+  fromByte: number
+): number {
+  const markerLen = marker.length
+  if (markerLen === 0 || fromByte + markerLen > totalBytes) return -1
+  let offset = 0
+  for (let i = 0; i < chunks.length; i += 1) {
+    const chunk = chunks[i]!
+    const chunkEnd = offset + chunk.length
+    if (chunkEnd <= fromByte) {
+      offset = chunkEnd
+      continue
+    }
+    const localStart = Math.max(0, fromByte - offset)
+    const hit = chunk.indexOf(marker, localStart)
+    if (hit >= 0) return offset + hit
+    // Check seam ending in this chunk and starting in subsequent chunks.
+    if (i + 1 < chunks.length && markerLen > 1) {
+      const seamStart = Math.max(fromByte, chunkEnd - (markerLen - 1))
+      const seamEnd = Math.min(totalBytes, chunkEnd + (markerLen - 1))
+      if (seamEnd - seamStart >= markerLen) {
+        const seam = sliceChunks(chunks, seamStart, seamEnd)
+        const seamHit = seam.indexOf(marker)
+        if (seamHit >= 0) return seamStart + seamHit
+      }
+    }
+    offset = chunkEnd
+  }
+  return -1
+}
 
 /** The reply for one commit, or null when the child cannot answer. */
 function parseReply(reply: string, hash: string): CommitDiffReply | null {
@@ -164,6 +253,8 @@ function statusesOfPatch(patch: string): string[] {
 function stopHelper(helper: Helper): void {
   if (helper.closed) return
   helper.closed = true
+  helper.chunks = []
+  helper.bufferedBytes = 0
   if (helper.idle) clearTimeout(helper.idle)
   helper.idle = undefined
   if (helpers.get(helper.key) === helper) helpers.delete(helper.key)
@@ -189,14 +280,29 @@ function drain(helper: Helper): void {
   for (;;) {
     const pending = helper.pending
     if (!pending || helper.closed) return
-    const first = helper.buffer.indexOf(pending.marker)
-    if (first < 0) return
-    const second = helper.buffer.indexOf(pending.marker, first + pending.marker.length)
-    if (second < 0) return
-    const reply = helper.buffer.slice(first, second)
+    const overlap = Math.max(0, pending.marker.length - 1)
+    if (pending.firstOffset < 0) {
+      const searchFrom = Math.max(0, pending.scannedBytes - overlap)
+      const first = findMarkerInChunks(helper.chunks, helper.bufferedBytes, pending.marker, searchFrom)
+      if (first < 0) {
+        pending.scannedBytes = helper.bufferedBytes
+        return
+      }
+      if (first > 0) dropLeadingBytes(helper, first)
+      pending.firstOffset = 0
+      pending.scannedBytes = pending.marker.length
+    }
+    const minSecond = pending.firstOffset + pending.marker.length
+    const searchFrom = Math.max(minSecond, pending.scannedBytes - overlap)
+    const second = findMarkerInChunks(helper.chunks, helper.bufferedBytes, pending.marker, searchFrom)
+    if (second < 0) {
+      pending.scannedBytes = helper.bufferedBytes
+      return
+    }
+    const reply = sliceChunks(helper.chunks, pending.firstOffset, second).toString('utf8')
     // Everything before the next request's own marker is the duplicate reply this
-    // framing asked for; a request drops it when it looks for its marker.
-    helper.buffer = helper.buffer.slice(second)
+    // framing asked for; the next request drops it once its own marker lands.
+    dropLeadingBytes(helper, second)
     helper.pending = null
     clearTimeout(pending.timer)
     pending.resolve(reply)
@@ -236,16 +342,17 @@ function startHelper(key: string, root: string): Helper | undefined {
   const helper: Helper = {
     key,
     child,
-    buffer: '',
+    chunks: [],
+    bufferedBytes: 0,
     pending: null,
     queue: [],
     idle: undefined,
     closed: false
   }
-  child.stdout.setEncoding('utf8')
-  child.stdout.on('data', (chunk: string) => {
-    helper.buffer += chunk
-    if (helper.buffer.length > MAX_REPLY_BYTES) {
+  child.stdout.on('data', (chunk: Buffer) => {
+    helper.chunks.push(chunk)
+    helper.bufferedBytes += chunk.length
+    if (helper.bufferedBytes > MAX_REPLY_BYTES) {
       stopHelper(helper)
       return
     }
@@ -274,12 +381,12 @@ function request(helper: Helper, hash: string): Promise<string | null> {
         resolve(null)
         return
       }
-      const marker = `${MARKER_PREFIX}${hash}\u001f`
+      const marker = Buffer.from(`${MARKER_PREFIX}${hash}\u001f`, 'utf8')
       // Everything before this request's first marker is a duplicate reply or a
       // reply nobody is waiting for any more: the request's own reply starts at
       // its marker, so the prefix can go before more bytes arrive.
-      const start = helper.buffer.indexOf(marker)
-      if (start > 0) helper.buffer = helper.buffer.slice(start)
+      const start = findMarkerInChunks(helper.chunks, helper.bufferedBytes, marker, 0)
+      if (start > 0) dropLeadingBytes(helper, start)
       const timer = setTimeout(() => {
         if (helper.pending?.hash !== hash) return
         stopHelper(helper)
@@ -288,6 +395,8 @@ function request(helper: Helper, hash: string): Promise<string | null> {
       helper.pending = {
         hash,
         marker,
+        firstOffset: start >= 0 ? 0 : -1,
+        scannedBytes: start >= 0 ? marker.length : helper.bufferedBytes,
         timer,
         resolve: (reply) => {
           if (reply === null) replyFallbacks += 1

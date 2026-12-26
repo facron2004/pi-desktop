@@ -11,7 +11,7 @@ import {
   type SideChatStagePromptInput,
   type SideChatTurnMetaPayload
 } from '@shared/types'
-import { readFileDiff, readStatus } from '../git'
+import { findGitWorktreeRoot, readFileDiff, readStatus } from '../git'
 import { decodeBoundedTextBuffer } from '../text-decode'
 import { openWorkspaceFile } from '../workspace-files'
 import { resolveSessionRoots } from '../sessions'
@@ -420,18 +420,9 @@ export class SideChatBridgeServer {
       return { text: 'No workspace directory is bound to this conversation.', details: { scope, files: [] } }
     }
 
-    const [snapshot, gitStatus] = await Promise.all([
-      this.mirror.getSnapshotMeta(parentKey, this.getSessionRoots()),
-      readStatus(cwd)
-    ])
-
-    const sessionRelSet = new Set<string>()
-    for (const raw of snapshot.sessionChangedFiles) {
-      const rel = normalizeRelativeFile(cwd, raw)
-      if (rel) sessionRelSet.add(rel)
-    }
-
-    // Specific file diff or preview
+    // Specific file diff or preview: skip full-repo `readStatus(cwd)` (which
+    // spawns both `git status` and `git diff --numstat`) and probe repository
+    // membership on disk instead (~0.2 ms vs ~350–450 ms).
     if (params.file) {
       const relPath = normalizeRelativeFile(cwd, params.file)
       if (!relPath) {
@@ -441,8 +432,20 @@ export class SideChatBridgeServer {
         }
       }
 
+      const [snapshot, isRepo] = await Promise.all([
+        this.mirror.getSnapshotMeta(parentKey, this.getSessionRoots()),
+        process.env.GIT_DIR || process.env.GIT_WORK_TREE
+          ? readStatus(cwd, { counts: false }).then((status) => status.isRepo)
+          : findGitWorktreeRoot(cwd).then((root) => root !== undefined)
+      ])
+      const sessionRelSet = new Set<string>()
+      for (const raw of snapshot.sessionChangedFiles) {
+        const rel = normalizeRelativeFile(cwd, raw)
+        if (rel) sessionRelSet.add(rel)
+      }
+
       const offset = Math.max(0, Math.trunc(params.offsetLines ?? 0))
-      if (gitStatus.isRepo) {
+      if (isRepo) {
         const diff = await readFileDiff(cwd, relPath)
         if (diff.error) {
           return { text: `Could not read diff for ${relPath}: ${diff.error}`, details: { file: relPath, error: diff.error } }
@@ -502,14 +505,68 @@ export class SideChatBridgeServer {
       })
     }
 
-    // List summary mode
+    // Session-only scope: answer strictly from the main conversation mirror
+    // without spawning git (`git status` + `git diff --numstat`).
+    if (scope === 'session') {
+      const [snapshot, isRepo] = await Promise.all([
+        this.mirror.getSnapshotMeta(parentKey, this.getSessionRoots()),
+        process.env.GIT_DIR || process.env.GIT_WORK_TREE
+          ? readStatus(cwd, { counts: false }).then((status) => status.isRepo)
+          : findGitWorktreeRoot(cwd).then((root) => root !== undefined)
+      ])
+      const sessionRelSet = new Set<string>()
+      for (const raw of snapshot.sessionChangedFiles) {
+        const rel = normalizeRelativeFile(cwd, raw)
+        if (rel) sessionRelSet.add(rel)
+      }
+      const sorted = [...sessionRelSet].sort((a, b) => a.localeCompare(b))
+      if (sorted.length === 0) {
+        const repoNote = isRepo ? 'Git repository (no session edits recorded)' : 'Not a git repository'
+        return {
+          text: `No changed files found for scope "${scope}". ${repoNote}.`,
+          details: { scope, isRepo, count: 0 }
+        }
+      }
+      const lines: string[] = [
+        `Changed files (scope=${scope}, total=${sorted.length}${isRepo ? '' : ', non-git'}):`
+      ]
+      for (const rel of sorted) {
+        lines.push(`- [session] edited ${rel}`)
+      }
+      lines.push('\nPass `file: "<path>"` to inspect the unified diff for any file.')
+      return {
+        text: lines.join('\n').slice(0, MAX_INSPECT_OUTPUT_CHARS),
+        details: {
+          scope,
+          isRepo,
+          count: sorted.length,
+          sessionCount: sessionRelSet.size,
+          worktreeCount: 0
+        }
+      }
+    }
+
+    const [snapshot, gitStatus] = await Promise.all([
+      this.mirror.getSnapshotMeta(parentKey, this.getSessionRoots()),
+      readStatus(cwd)
+    ])
+
+    const sessionRelSet = new Set<string>()
+    for (const raw of snapshot.sessionChangedFiles) {
+      const rel = normalizeRelativeFile(cwd, raw)
+      if (rel) sessionRelSet.add(rel)
+    }
+
+    // List summary mode (`worktree` or `all`)
     const worktreeByPath = new Map(
       gitStatus.files
         .filter((f) => (params.staged === true ? f.staged : true))
         .map((f) => [f.path.replace(/\\/g, '/'), f])
     )
     const allPaths = new Set<string>()
-    if (scope === 'session' || scope === 'all') {
+    // The `session` scope returned above, so only the combined scope still
+    // takes the conversation's own files alongside the worktree's.
+    if (scope === 'all') {
       for (const rel of sessionRelSet) allPaths.add(rel)
     }
     if (scope === 'worktree' || scope === 'all') {

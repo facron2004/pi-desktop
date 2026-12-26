@@ -45,6 +45,7 @@ import type {
   MemoryState,
   PickFilesOptions,
   PickedFile,
+  PiCommand,
   PiEvent,
   PiCatalogQuery,
   PiCliUpgradeProgress,
@@ -110,11 +111,16 @@ import {
   removePiCliOverlaySite
 } from './pi/cli-overlay'
 import { spawn } from './pi/spawn'
-import { discoverSkillCommands, invalidateSkillCommandsCache } from './pi/command-catalog'
+import {
+  configureSkillCommandsCache,
+  discoverSkillCommands,
+  invalidateSkillCommandsCache,
+  seedSkillCommandsCache
+} from './pi/command-catalog'
 import { effectiveTrust } from './project-trust'
 import { getModelThinkingLevels } from './pi/model-catalog'
 import { readTraceHint } from './pi/trace'
-import type { SessionSupervisor } from './pi/supervisor'
+import type { SessionSupervisor, StandbyBootOptions } from './pi/supervisor'
 import { describeRunCompletion, showDesktopNotification } from './desktop-notification'
 import { shouldNotifyShellEnd, shellEndNotice } from './background-notice'
 import { checkMcpStatus, readMcpConfig, removeMcpServer, setMcpServerEnabled } from './mcp'
@@ -179,6 +185,7 @@ import {
 } from './pull-request'
 import { SettingsStore } from './settings'
 import {
+  createDeniedExternalChecker,
   isBlockedWindowsExternalPath,
   isDeniedExternalFile,
   isPathWithin,
@@ -188,6 +195,7 @@ import {
   resolveWorkspaceLocation,
   resolveWorkspacePath,
   withoutWindowsNamespacePrefix,
+  type DeniedExternalChecker,
   type OpenedFile
 } from './workspace-files'
 
@@ -805,6 +813,53 @@ function matchPreverifiedStandbyCwd(
   return runtimeCwdStillRegistered(context, resolved, settingsSnapshot) ? resolved : null
 }
 
+const STANDBY_AFFECTING_SETTINGS = [
+  'piPath',
+  'trustProject',
+  'projectTrust',
+  'externalChatFolder',
+  'computerUse',
+  'browserUse',
+  'skillContext',
+  'imageOutputDir',
+  'subagentModel',
+  'subagentProvider',
+  'subagentThinking',
+  'defaultPlanMode',
+  'model',
+  'thinkingLevel',
+  'customInstructions',
+  'activeWorkspaceId',
+  'workspaces'
+] as const
+
+async function buildStandbyBootOptions(
+  context: Pick<IpcContext, 'settings' | 'supervisor' | 'memory'>
+): Promise<StandbyBootOptions | null> {
+  if (process.env.PI_DESKTOP_STANDBY === '0') return null
+  if (process.env.PI_DESKTOP_SESSION || process.env.PI_DESKTOP_SETTINGS || process.env.PI_DESKTOP_EXPORT) {
+    return null
+  }
+  const current = context.settings.get()
+  const active = current.workspaces.find((workspace) => workspace.id === current.activeWorkspaceId)
+  const target = current.activeWorkspaceId === null ? undefined : (active ?? current.workspaces[0])
+  const requestedCwd = target?.path ?? ''
+  const resolvedCwd = await resolveRuntimeCwd(context as IpcContext, requestedCwd)
+  if (!resolvedCwd || !runtimeCwdStillRegistered(context as IpcContext, resolvedCwd)) return null
+  const cwd = resolvedCwd.cwd
+  const latest = context.settings.get()
+  return {
+    cwd,
+    requestedCwd,
+    cwdRegistration: resolvedCwd.registration,
+    model: latest.model,
+    thinkingLevel: latest.thinkingLevel,
+    defaultAgentMode: latest.defaultPlanMode === true ? 'plan' : 'default',
+    customInstructions: runtimeInstructions(context as IpcContext, cwd),
+    configFingerprint: standbyConfigFingerprint(latest, cwd)
+  }
+}
+
 /**
  * Start a standby Pi process for the startup conversation while the Electron
  * window and renderer bundle are loading.
@@ -816,28 +871,9 @@ function matchPreverifiedStandbyCwd(
 export async function prebootStartupConversation(
   context: Pick<IpcContext, 'settings' | 'supervisor' | 'memory'>
 ): Promise<boolean> {
-  if (process.env.PI_DESKTOP_STANDBY === '0') return false
-  if (process.env.PI_DESKTOP_SESSION || process.env.PI_DESKTOP_SETTINGS || process.env.PI_DESKTOP_EXPORT) {
-    return false
-  }
-  const current = context.settings.get()
-  const active = current.workspaces.find((workspace) => workspace.id === current.activeWorkspaceId)
-  const target = current.activeWorkspaceId === null ? undefined : (active ?? current.workspaces[0])
-  const requestedCwd = target?.path ?? ''
-  const resolvedCwd = await resolveRuntimeCwd(context as IpcContext, requestedCwd)
-  if (!resolvedCwd || !runtimeCwdStillRegistered(context as IpcContext, resolvedCwd)) return false
-  const cwd = resolvedCwd.cwd
-  const latest = context.settings.get()
-  return context.supervisor.prebootStandby({
-    cwd,
-    requestedCwd,
-    cwdRegistration: resolvedCwd.registration,
-    model: latest.model,
-    thinkingLevel: latest.thinkingLevel,
-    defaultAgentMode: latest.defaultPlanMode === true ? 'plan' : 'default',
-    customInstructions: runtimeInstructions(context as IpcContext, cwd),
-    configFingerprint: standbyConfigFingerprint(latest, cwd)
-  })
+  const options = await buildStandbyBootOptions(context)
+  if (!options) return false
+  return context.supervisor.prebootStandby(options)
 }
 
 /** An explicit directory belongs to the original hand-off, even after a view change. */
@@ -1284,7 +1320,8 @@ async function searchFileText(
   remainingHits: number,
   remainingBytes: number,
   preResolvedRoot: string | undefined,
-  superseded: () => boolean
+  superseded: () => boolean,
+  deniedChecker?: DeniedExternalChecker
 ): Promise<{ hits: TextSearchHit[]; bytesRead: number; budgetExceeded: boolean; incomplete: boolean }> {
   const perFile = Math.min(remainingHits, MAX_TEXT_HITS_PER_FILE)
   if (perFile <= 0 || remainingBytes <= 0) {
@@ -1300,7 +1337,10 @@ async function searchFileText(
     // the viewer's rule: a project that is itself an agent or app-data folder
     // must not expose the credential stores (or the app's own copies of them)
     // in its result previews. The caller reports the skip as incomplete.
-    if (await isDeniedExternalFile(opened.target, opened.stats, appSecretFiles())) {
+    const denied = deniedChecker
+      ? deniedChecker.isDenied(opened.target, opened.stats)
+      : await isDeniedExternalFile(opened.target, opened.stats, appSecretFiles())
+    if (denied) {
       return { hits: [], bytesRead: 0, budgetExceeded: false, incomplete: true }
     }
     const stats = opened.stats
@@ -1900,6 +1940,13 @@ export function registerIpc(context: IpcContext): void {
   // npm's own answer about a package (licence, README, the `pi` manifest) is
   // fetched when its details sheet opens and kept beside the catalog pages.
   configureNpmDetailsCache(path.join(app.getPath('userData'), 'marketplace-details.json'))
+  // Stat-validated skill commands survive restarts so `/` and `+` skip cold CLI spawns.
+  configureSkillCommandsCache(path.join(app.getPath('userData'), 'skill-catalog-cache.json'))
+  // Keep one fresh standby Pi process warm for subsequent new conversations,
+  // subject to the supervisor's free-memory and idle-runtime guards.
+  supervisor.configureStandbyReplenisher?.({
+    buildOptions: () => buildStandbyBootOptions(context)
+  })
   // Session timing samples are measured in the renderer and kept there in
   // `localStorage`, which Chromium scopes by page origin — the Vite dev server
   // and the built (`file://`) app cannot see each other's records. This file is
@@ -2625,6 +2672,17 @@ export function registerIpc(context: IpcContext): void {
     }
     if ('trayPersistent' in patch || 'language' in patch || 'theme' in patch) context.syncTray?.()
     if ('language' in patch) context.syncMenu?.()
+    if (patch && typeof patch === 'object') {
+      if ('piPath' in patch || 'trustProject' in patch || 'projectTrust' in patch) {
+        invalidateSkillCommandsCache()
+      }
+      if (STANDBY_AFFECTING_SETTINGS.some((key) => key in patch)) {
+        // Retire any standby baked with old settings or workspace immediately,
+        // and schedule a fresh standby for the new configuration.
+        void supervisor.discardStandby?.()
+        supervisor.scheduleStandbyReplenish?.()
+      }
+    }
     // Other saves can finish while this request is waiting for Pi's settings.
     return 'thinkingLevel' in patch ? settings.get() : next
   })
@@ -3128,6 +3186,7 @@ export function registerIpc(context: IpcContext): void {
         const hydrated = truncateHydratedToolOutputs(result.messages)
         return {
           messages: hydrated.messages,
+          ...(result.originalSession ? { originalSession: true as const } : {}),
           historyTruncated: result.historyTruncated,
           ...(result.taskMode ? { taskMode: result.taskMode } : {}),
           ...(hydrated.truncated.length > 0 ? { toolOutputsTruncated: hydrated.truncated } : {})
@@ -3625,7 +3684,10 @@ export function registerIpc(context: IpcContext): void {
     const requestedLimit = Number.isFinite(limit) ? Math.trunc(limit as number) : MAX_SEARCH_RESULTS
     const ceiling = Math.min(Math.max(requestedLimit, 1), MAX_SEARCH_RESULTS)
     const base = path.resolve(root)
-    const realRoot = await realpath(root).catch(() => undefined)
+    const [realRoot, deniedChecker] = await Promise.all([
+      realpath(root).catch(() => undefined),
+      createDeniedExternalChecker(appSecretFiles())
+    ])
     const hits: TextSearchHit[] = []
     let scannedBytes = 0
     let truncated = false
@@ -3654,7 +3716,7 @@ export function registerIpc(context: IpcContext): void {
         ))
         const results = await Promise.all(
           batch.slice(offset, offset + width).map(file =>
-            searchFileText(root, file, needle, remainingHits, remainingBytes, realRoot, superseded)
+            searchFileText(root, file, needle, remainingHits, remainingBytes, realRoot, superseded, deniedChecker)
           )
         )
         offset += width
@@ -4106,7 +4168,9 @@ export function registerIpc(context: IpcContext): void {
   ipcMain.handle('runtime:skill-commands', () => {
     const current = settings.get()
     const root = workspaceRoot(context) || projectlessRoot()
-    return discoverSkillCommands(root, current.piPath, effectiveTrust(current, root))
+    return discoverSkillCommands(root, current.piPath, effectiveTrust(current, root), {
+      queryLiveCommands: () => supervisor.queryReadyRuntimeCommands?.(root) ?? Promise.resolve(undefined)
+    })
   })
 
   ipcMain.handle('runtime:stop', async (_event, sessionKey: unknown) => {
@@ -4190,7 +4254,18 @@ export function registerIpc(context: IpcContext): void {
           context.flushInlineCommand?.(id)
         }
       }
-      return supervisor.request(key, command, safePayload, timeoutMs, hint)
+      const result = await supervisor.request(key, command, safePayload, timeoutMs, hint)
+      if (command === 'get_commands') {
+        const commands = (result as { commands?: PiCommand[] } | undefined)?.commands
+        if (Array.isArray(commands)) {
+          const info = supervisor.sessionInfo?.(key)
+          if (info?.cwd) {
+            const current = settings.get()
+            seedSkillCommandsCache(info.cwd, current.piPath, effectiveTrust(current, info.cwd), commands)
+          }
+        }
+      }
+      return result
     }
   )
 

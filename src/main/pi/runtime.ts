@@ -35,7 +35,7 @@ import { taskModesExtension } from './task-modes'
 import { subagentExtension } from './subagent'
 import { swarmExtension, swarmWorkerContextExtension } from './swarm'
 import type { AgentPreset } from './agents'
-import { computerUseExtension } from './computer-use'
+import { computerUseCacheDir, computerUseExtension } from './computer-use'
 import { browserUseExtension } from './browser-use'
 import { imageToolExtension } from './image-tool'
 import { normaliseImageOutputDir } from '../image-generation'
@@ -432,6 +432,8 @@ export class PiRuntime extends EventEmitter {
       // The generated hooks extension reads the settings page's file at event
       // time; the page and the extension share this path, not a second copy.
       PI_DESKTOP_HOOKS_FILE: path.join(userData, HOOKS_FILE_NAME),
+      // Cached precompiled Computer Use helper binary inside Electron's userData.
+      PI_DESKTOP_COMPUTER_CACHE_DIR: computerUseCacheDir(userData),
       // Browser Use's static extension reads these when the tool is called. A
       // process started before the browser exists still gets the endpoint; the
       // bridge is app-wide, so there is no per-process registration.

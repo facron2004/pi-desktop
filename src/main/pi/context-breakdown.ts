@@ -14,6 +14,8 @@ const TOOL_KEYS = new Set(["tools", "toolconfig", "tool_config", "tool_definitio
 const MESSAGE_KEYS = new Set(["messages", "contents", "input", "prompt", "conversation"]);
 const MEDIA_KEYS = new Set(["data", "url", "uri", "bytes", "base64", "inline_data", "inlinedata", "image_url", "imageurl"]);
 
+const MEDIA_RE = /image|audio|video/i;
+
 function keyName(value) {
   return String(value).toLowerCase().replace(/[^a-z_]/g, "");
 }
@@ -21,14 +23,21 @@ function keyName(value) {
 function measure(value, key = "", insideMedia = false) {
   if (typeof value === "string") return value.length;
   if (typeof value === "number" || typeof value === "boolean") return String(value).length;
-  if (Array.isArray(value)) return value.reduce((sum, item) => sum + measure(item, key, insideMedia), 0);
+  if (Array.isArray(value)) {
+    let sum = 0;
+    for (let i = 0; i < value.length; i += 1) sum += measure(value[i], key, insideMedia);
+    return sum;
+  }
   if (!value || typeof value !== "object") return 0;
-  const media = insideMedia || /image|audio|video/i.test(key) || /image|audio|video/i.test(String(value.type || value.mimeType || value.mime_type || ""));
+  const rawKind = value.type || value.mimeType || value.mime_type;
+  const media = insideMedia ||
+    (key !== "" && MEDIA_RE.test(key)) ||
+    (rawKind !== undefined && rawKind !== null && MEDIA_RE.test(String(rawKind)));
   let chars = 0;
-  for (const [name, child] of Object.entries(value)) {
-    const normalized = keyName(name);
-    if (media && MEDIA_KEYS.has(normalized)) continue;
-    chars += name.length + measure(child, name, media);
+  for (const name in value) {
+    if (!Object.prototype.hasOwnProperty.call(value, name)) continue;
+    if (media && MEDIA_KEYS.has(keyName(name))) continue;
+    chars += name.length + measure(value[name], name, media);
   }
   return chars;
 }
@@ -37,17 +46,18 @@ function estimate(chars) {
   return chars > 0 ? Math.ceil(chars / 4) : 0;
 }
 
-function collect(payload) {
+function collect(payload, skipMessageBodies = false) {
   const parts = { system: 0, tools: 0, messages: 0, hasSystem: false, hasTools: false, hasMessages: false };
 
   function addMessage(message) {
-    const role = String(message?.role || message?.type || "").toLowerCase();
+    const rawRole = message && (message.role || message.type);
+    const role = typeof rawRole === "string" ? rawRole.toLowerCase() : "";
     if (role === "system" || role === "developer") {
       parts.hasSystem = true;
       parts.system += measure(message.content ?? message.parts ?? message.text ?? message);
     } else {
       parts.hasMessages = true;
-      parts.messages += measure(message);
+      if (!skipMessageBodies) parts.messages += measure(message);
     }
   }
 
@@ -65,14 +75,19 @@ function collect(payload) {
     }
     if (MESSAGE_KEYS.has(name)) {
       parts.hasMessages = true;
-      if (Array.isArray(value)) value.forEach(addMessage);
-      else parts.messages += measure(value, key);
+      if (Array.isArray(value)) {
+        for (let i = 0; i < value.length; i += 1) addMessage(value[i]);
+      } else if (!skipMessageBodies) {
+        parts.messages += measure(value, key);
+      }
       return;
     }
     if (Array.isArray(value)) {
-      value.forEach((item) => visit(item));
+      for (let i = 0; i < value.length; i += 1) visit(value[i]);
     } else if (value && typeof value === "object") {
-      for (const [childKey, child] of Object.entries(value)) visit(child, childKey);
+      for (const childKey in value) {
+        if (Object.prototype.hasOwnProperty.call(value, childKey)) visit(value[childKey], childKey);
+      }
     }
   }
 
@@ -83,10 +98,13 @@ function collect(payload) {
 export default function registerContextBreakdown(pi) {
   pi.on("before_provider_request", (event, ctx) => {
     try {
-      const parts = collect(event.payload);
-      if (!parts.hasSystem && !parts.hasTools && !parts.hasMessages) return;
       const usage = ctx.getContextUsage();
       const total = typeof usage?.tokens === "number" && usage.tokens > 0 ? usage.tokens : null;
+      // When Pi already knows total context tokens (every turn after the first),
+      // conversationMessages is derived as \`total - systemPrompt - toolDefinitions\`,
+      // so walking the full messages array would be discarded work.
+      const parts = collect(event.payload, total !== null);
+      if (!parts.hasSystem && !parts.hasTools && !parts.hasMessages) return;
       let systemPrompt = parts.hasSystem ? estimate(parts.system) : null;
       let toolDefinitions = parts.hasTools ? estimate(parts.tools) : null;
       const known = (systemPrompt ?? 0) + (toolDefinitions ?? 0);

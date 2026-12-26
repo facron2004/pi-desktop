@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
-import { findGitWorktreeRoot } from './git'
+import { gitDirectoryFor, type GitDirs } from './git'
 import type {
   GitPullRequest,
   GitPullRequestReading,
@@ -205,11 +205,14 @@ export async function readPullRequest(
   if (!root) return { status: 'unavailable', reason: 'not-github', readAt: Date.now() }
   // The branch never reaches `gh` — it asks the checkout which branch is
   // current — it only keeps a probe for the branch that was left from being
-  // handed to the branch that replaced it within the same repository. A lean
-  // read and a counts read are different questions (the chip never asks for the
-  // lines the card prints), so they never share a probe.
-  const key = `${process.platform === 'win32' ? root.toLowerCase() : root}\u0000${branch}\u0000${options.counts ? 'c' : ''}`
-  const existing = inFlight.get(key)
+  // handed to the branch that replaced it within the same repository. A counts
+  // probe (`GH_PR_COUNT_ARGS`) is a strict superset of a lean probe, so a lean
+  // caller can join an already in-flight counts probe instead of starting a
+  // duplicate `gh` process for the same `(root, branch)`.
+  const baseKey = `${process.platform === 'win32' ? root.toLowerCase() : root}\u0000${branch}`
+  const countsKey = `${baseKey}\u0000c`
+  const key = options.counts ? countsKey : `${baseKey}\u0000`
+  const existing = inFlight.get(key) ?? (!options.counts ? inFlight.get(countsKey) : undefined)
   if (existing) return existing
 
   const task = probe(root, branch, runGh, options).finally(() => {
@@ -218,6 +221,49 @@ export async function readPullRequest(
 
   inFlight.set(key, task)
   return task
+}
+
+export type CheckoutPrPrecheck =
+  | { eligible: true; dirs: GitDirs; branch?: string }
+  | { eligible: false; status: 'unavailable'; reason: 'not-github' }
+  | { eligible: false; status: 'none' }
+
+/**
+ * Rule out checkouts `gh pr view` cannot answer before starting a subprocess.
+ *
+ * On Windows even a fast local failure (`not a git repository`, `no git remotes
+ * found`, detached HEAD) spends 400–850 ms starting `gh`. Checking `.git`,
+ * `.git/HEAD` and `.git/config` directly answers in <0.3 ms with zero spawns
+ * and zero stale negative caching (adding a remote or running `git init` is
+ * seen immediately on the next call). `GIT_DIR` / `GIT_WORK_TREE` and config
+ * `[include]` / `[includeIf]` directives always fall back to `gh`.
+ */
+export async function precheckCheckoutForPr(root: string): Promise<CheckoutPrPrecheck> {
+  const dirs = await gitDirectoryFor(root)
+  if (!dirs) return { eligible: false, status: 'unavailable', reason: 'not-github' }
+  const [headRaw, configRaw] = await Promise.all([
+    readFile(path.join(dirs.gitDir, 'HEAD'), 'utf8').catch(() => undefined),
+    readFile(path.join(dirs.commonDir, 'config'), 'utf8').catch(() => undefined)
+  ])
+  let branch: string | undefined
+  if (typeof headRaw === 'string') {
+    const trimmed = headRaw.trim()
+    const symbolic = /^ref:\s+refs\/heads\/(\S+)$/.exec(trimmed)
+    if (symbolic) {
+      branch = symbolic[1]
+    } else if (/^[0-9a-f]{40,64}$/i.test(trimmed)) {
+      // Detached HEAD has no current branch for `gh pr view` without arguments.
+      return { eligible: false, status: 'none' }
+    }
+  }
+  if (typeof configRaw === 'string') {
+    const hasInclude = /^\s*\[include(?:if\b[^\]]*)?\]/im.test(configRaw)
+    const hasWorktreeConfig = /^\s*worktreeConfig\s*=\s*true\b/im.test(configRaw)
+    if (!hasInclude && !hasWorktreeConfig && !/^\s*\[remote\s+"/im.test(configRaw)) {
+      return { eligible: false, status: 'unavailable', reason: 'not-github' }
+    }
+  }
+  return { eligible: true, dirs, branch }
 }
 
 async function probe(
@@ -241,6 +287,23 @@ async function probe(
   }
   const held = heldProbe(runGh, root)
   if (held) return held
+
+  // Only bypass spawning `gh` when using the real CLI and standard `.git`
+  // discovery; tests injecting a fake `runGh` still exercise runner behavior.
+  if (
+    runGh === defaultGhRunner &&
+    !process.env.GIT_DIR &&
+    !process.env.GIT_WORK_TREE &&
+    !process.env.GIT_CONFIG_PARAMETERS &&
+    !process.env.GIT_CONFIG_COUNT
+  ) {
+    const precheck = await precheckCheckoutForPr(root)
+    if (!precheck.eligible) {
+      return precheck.status === 'none'
+        ? { status: 'none', readAt: Date.now() }
+        : { status: 'unavailable', reason: precheck.reason, readAt: Date.now() }
+    }
+  }
 
   try {
     const { stdout } = await runGh(options.counts ? [...GH_PR_COUNT_ARGS] : [...GH_PR_ARGS], {
@@ -413,23 +476,14 @@ async function currentBranchOf(
  * pointer is resolved first. Anything this walk cannot describe answers
  * `undefined`, the same answer a failing process gives.
  */
-async function branchFromCheckout(root: string): Promise<string | undefined> {
+async function branchFromCheckout(root: string): Promise<{ isRepo: boolean; branch?: string }> {
   try {
-    const worktree = await findGitWorktreeRoot(root)
-    if (!worktree) return undefined
-    const marker = path.join(worktree, '.git')
-    let gitDir = marker
-    const markerStats = await stat(marker).catch(() => null)
-    if (markerStats && !markerStats.isDirectory()) {
-      const pointer = await readFile(marker, 'utf8')
-      const match = /^gitdir:\s*(.+)$/m.exec(pointer)
-      if (!match?.[1]) return undefined
-      gitDir = path.resolve(worktree, match[1].trim())
-    }
-    const head = (await readFile(path.join(gitDir, 'HEAD'), 'utf8')).trim()
-    return /^ref:\s+refs\/heads\/(\S+)$/.exec(head)?.[1]
+    const dirs = await gitDirectoryFor(root)
+    if (!dirs) return { isRepo: false }
+    const head = (await readFile(path.join(dirs.gitDir, 'HEAD'), 'utf8')).trim()
+    return { isRepo: true, branch: /^ref:\s+refs\/heads\/(\S+)$/.exec(head)?.[1] }
   } catch {
-    return undefined
+    return { isRepo: false }
   }
 }
 
@@ -484,9 +538,23 @@ function readOneSessionPullRequest(
   const task = (async (): Promise<GitSessionPullRequestReading> => {
     // The app reads the branch from the checkout's own HEAD (no process); a
     // caller that handed in its own runner (a test) gets that runner.
-    const branch = runGit === defaultBranchRunner
+    const checkout = runGit === defaultBranchRunner
       ? await branchFromCheckout(cwd)
-      : await currentBranchOf(cwd, runGit)
+      : { isRepo: true, branch: await currentBranchOf(cwd, runGit) }
+    const branch = checkout.branch
+    // When using the real CLI on a non-git folder or detached HEAD, skip
+    // spawning `gh` altogether.
+    if (
+      runGit === defaultBranchRunner &&
+      runGh === defaultGhRunner &&
+      !process.env.GIT_DIR &&
+      !process.env.GIT_WORK_TREE &&
+      !branch
+    ) {
+      return checkout.isRepo
+        ? { cwd, status: 'none' as const }
+        : { cwd, status: 'unavailable' as const, reason: 'not-github' as const }
+    }
     // The row's card prints the lines changed, so this read asks for them.
     const reading = await readPullRequest(cwd, branch ?? '', runGh, { counts: true })
     return {

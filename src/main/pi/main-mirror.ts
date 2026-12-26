@@ -94,9 +94,23 @@ interface MergedConversationView {
   toolById: Map<string, MirrorToolCall>
 }
 
+interface CachedColdProjection {
+  dev: bigint
+  ino: bigint
+  mtimeNs: bigint
+  size: bigint
+  turns: MirrorTurn[]
+  toolById: Map<string, MirrorToolCall>
+  todos: MirrorTodoItem[]
+  sessionChangedFiles: string[]
+  mode?: string
+  goal?: { text: string; status: string; summary?: string }
+}
+
 const TERMINAL_TOOL_STATUSES = new Set<MirrorToolStatus>(['ok', 'error', 'aborted'])
 const MAX_CACHED_TOOL_OUTPUT_CHARS = 128_000
 const MAX_LIVE_TURNS_KEPT = 60
+const MAX_COLD_PROJECTION_CACHE = 16
 
 function mirrorKey(sessionKey: string): string {
   return sessionKey.startsWith('draft:') ? sessionKey : canonicalSessionFile(sessionKey)
@@ -347,6 +361,7 @@ export class MainConversationMirror {
   private supervisor?: SessionSupervisor
   private readonly getSessionRoots: () => readonly string[]
   private readonly liveStates = new Map<string, LiveMainState>()
+  private readonly coldCache = new Map<string, CachedColdProjection>()
 
   constructor(options: { supervisor?: SessionSupervisor; getSessionRoots?: () => readonly string[] } = {}) {
     this.getSessionRoots = options.getSessionRoots ?? (() => resolveSessionRoots())
@@ -745,74 +760,62 @@ export class MainConversationMirror {
     let coldGoal: { text: string; status: string; summary?: string } | undefined
 
     if (parentKey && !parentKey.startsWith('draft:')) {
+      // Non-negotiable #8: always verify through openSessionFile before consulting
+      // or populating the cold projection cache.
       const opened = await openSessionFile(parentKey, sessionRoots)
       if (opened) {
         try {
-          const read = await readSessionConversation(opened.target, opened.handle)
-          const parsed = parseColdMessages(read.messages)
-          coldTurns = parsed.turns
-          coldTools = parsed.toolById
-          coldTodos = parsed.todos
-          coldChangedFiles = parsed.sessionChangedFiles
-          coldMode = read.taskMode?.mode
-          coldGoal = read.taskMode?.goal
+          const cacheKey = canonicalSessionFile(opened.target)
+          const stats = await opened.handle.stat({ bigint: true })
+          const cached = this.coldCache.get(cacheKey)
+          if (
+            cached &&
+            cached.dev === stats.dev &&
+            cached.ino === stats.ino &&
+            cached.mtimeNs === stats.mtimeNs &&
+            cached.size === stats.size
+          ) {
+            this.coldCache.delete(cacheKey)
+            this.coldCache.set(cacheKey, cached)
+            coldTurns = cached.turns
+            coldTools = cached.toolById
+            coldTodos = cached.todos
+            coldChangedFiles = cached.sessionChangedFiles
+            coldMode = cached.mode
+            coldGoal = cached.goal
+          } else {
+            const read = await readSessionConversation(opened.target, opened.handle)
+            const parsed = parseColdMessages(read.messages)
+            coldTurns = parsed.turns
+            coldTools = parsed.toolById
+            coldTodos = parsed.todos
+            coldChangedFiles = parsed.sessionChangedFiles
+            coldMode = read.taskMode?.mode
+            coldGoal = read.taskMode?.goal
+            const entry: CachedColdProjection = {
+              dev: stats.dev,
+              ino: stats.ino,
+              mtimeNs: stats.mtimeNs,
+              size: stats.size,
+              turns: coldTurns,
+              toolById: coldTools,
+              todos: coldTodos,
+              sessionChangedFiles: coldChangedFiles,
+              mode: coldMode,
+              goal: coldGoal
+            }
+            this.coldCache.delete(cacheKey)
+            this.coldCache.set(cacheKey, entry)
+            while (this.coldCache.size > MAX_COLD_PROJECTION_CACHE) {
+              const oldest = this.coldCache.keys().next()
+              if (oldest.done) break
+              this.coldCache.delete(oldest.value)
+            }
+          }
         } finally {
           await opened.handle.close().catch(() => {})
         }
       }
-    }
-
-    const turns: MirrorTurn[] = coldTurns.map((t) => ({ ...t, tools: [...t.tools] }))
-    const toolById = new Map<string, MirrorToolCall>(coldTools)
-    const changedSet = new Set<string>(coldChangedFiles)
-
-    if (live) {
-      for (const file of live.sessionChangedFiles) changedSet.add(file)
-      for (const [id, tool] of live.toolById) {
-        toolById.set(id, tool)
-      }
-      // Merge live turns without duplicating turns already flushed to disk
-      for (const liveTurn of live.turns) {
-        // A turn that is still streaming carries its text in the live blocks,
-        // so it is joined here rather than on every delta.
-        const liveText = this.textOf(live, liveTurn)
-        const matchingCold = turns.find(
-          (cold) =>
-            cold.userText &&
-            liveTurn.userText &&
-            cold.userText === liveTurn.userText &&
-            Math.abs(cold.timestamp - liveTurn.timestamp) < 120_000
-        )
-        if (matchingCold) {
-          // If live turn is still streaming or richer than flushed copy, upgrade it in place
-          if (liveTurn.streaming || liveText.length > matchingCold.assistantText.length) {
-            matchingCold.assistantText = liveText || matchingCold.assistantText
-            matchingCold.streaming = liveTurn.streaming
-            matchingCold.errorMessage = liveTurn.errorMessage ?? matchingCold.errorMessage
-            const existingIds = new Set(matchingCold.tools.map((t) => t.toolCallId))
-            for (const lt of liveTurn.tools) {
-              if (!existingIds.has(lt.toolCallId)) {
-                matchingCold.tools.push(lt)
-              } else {
-                const idx = matchingCold.tools.findIndex((t) => t.toolCallId === lt.toolCallId)
-                if (idx >= 0) matchingCold.tools[idx] = lt
-              }
-            }
-          }
-        } else {
-          turns.push({
-            ...liveTurn,
-            assistantText: liveText,
-            ordinal: turns.length + 1,
-            tools: [...liveTurn.tools]
-          })
-        }
-      }
-    }
-
-    // Re-number ordinals cleanly 1..N
-    for (let i = 0; i < turns.length; i += 1) {
-      turns[i]!.ordinal = i + 1
     }
 
     const supInfo = this.supervisor?.sessionInfo(parentKey)
@@ -820,14 +823,111 @@ export class MainConversationMirror {
       supInfo?.running || (live && (live.phase === 'running' || live.phase === 'starting' || live.phase === 'settling'))
     )
 
+    // Fast path: no live turns or tool overlays — reuse cached cold structures
+    // without deep-cloning every turn and tool map.
+    if (!live || (live.turns.length === 0 && live.toolById.size === 0 && live.sessionChangedFiles.size === 0)) {
+      return {
+        running,
+        mode: live?.mode ?? coldMode ?? 'default',
+        goal: live?.goal ?? coldGoal,
+        todos: live && live.todos.length > 0 ? live.todos : coldTodos,
+        pendingUiTitle: live?.pendingUiTitle,
+        lastError: live?.lastError,
+        lastNotice: live?.lastNotice,
+        sessionChangedFiles: coldChangedFiles,
+        turns: coldTurns,
+        toolById: coldTools
+      }
+    }
+
+    // Copy-on-write over cached cold turns so cached entries are never mutated.
+    const turns: MirrorTurn[] = coldTurns.slice()
+    const clonedTurnIndices = new Set<number>()
+    const coldIndexByUserText = new Map<string, number[]>()
+    for (let i = 0; i < turns.length; i += 1) {
+      const userText = turns[i]!.userText
+      if (!userText) continue
+      const list = coldIndexByUserText.get(userText)
+      if (list) list.push(i)
+      else coldIndexByUserText.set(userText, [i])
+    }
+    const toolById = new Map<string, MirrorToolCall>(coldTools)
+    const changedSet = new Set<string>(coldChangedFiles)
+
+    for (const file of live.sessionChangedFiles) changedSet.add(file)
+    for (const [id, tool] of live.toolById) {
+      toolById.set(id, tool)
+    }
+    // Merge live turns without duplicating turns already flushed to disk (O(N) via Map)
+    for (const liveTurn of live.turns) {
+      // A turn that is still streaming carries its text in the live blocks,
+      // so it is joined here rather than on every delta.
+      const liveText = this.textOf(live, liveTurn)
+      let matchIdx = -1
+      if (liveTurn.userText) {
+        const candidates = coldIndexByUserText.get(liveTurn.userText)
+        if (candidates) {
+          for (const idx of candidates) {
+            if (Math.abs(turns[idx]!.timestamp - liveTurn.timestamp) < 120_000) {
+              matchIdx = idx
+              break
+            }
+          }
+        }
+      }
+      if (matchIdx >= 0) {
+        const existing = turns[matchIdx]!
+        // If live turn is still streaming or richer than flushed copy, upgrade it in place
+        if (liveTurn.streaming || liveText.length > existing.assistantText.length) {
+          const upgraded = clonedTurnIndices.has(matchIdx)
+            ? existing
+            : { ...existing, tools: existing.tools.slice() }
+          if (!clonedTurnIndices.has(matchIdx)) {
+            turns[matchIdx] = upgraded
+            clonedTurnIndices.add(matchIdx)
+          }
+          upgraded.assistantText = liveText || upgraded.assistantText
+          upgraded.streaming = liveTurn.streaming
+          upgraded.errorMessage = liveTurn.errorMessage ?? upgraded.errorMessage
+          const toolIndexById = new Map<string, number>()
+          for (let i = 0; i < upgraded.tools.length; i += 1) {
+            toolIndexById.set(upgraded.tools[i]!.toolCallId, i)
+          }
+          for (const lt of liveTurn.tools) {
+            const idx = toolIndexById.get(lt.toolCallId)
+            if (idx === undefined) {
+              toolIndexById.set(lt.toolCallId, upgraded.tools.length)
+              upgraded.tools.push(lt)
+            } else {
+              upgraded.tools[idx] = lt
+            }
+          }
+        }
+      } else {
+        const nextOrdinal = turns.length + 1
+        const appendedIndex = turns.length
+        turns.push({
+          ...liveTurn,
+          assistantText: liveText,
+          ordinal: nextOrdinal,
+          tools: liveTurn.tools.slice()
+        })
+        if (liveTurn.userText) {
+          const list = coldIndexByUserText.get(liveTurn.userText)
+          if (list) list.push(appendedIndex)
+          else coldIndexByUserText.set(liveTurn.userText, [appendedIndex])
+        }
+      }
+    }
+
     return {
       running,
-      mode: live?.mode ?? coldMode ?? 'default',
-      goal: live?.goal ?? coldGoal,
-      todos: live && live.todos.length > 0 ? live.todos : coldTodos,
-      pendingUiTitle: live?.pendingUiTitle,
-      lastError: live?.lastError,
-      lastNotice: live?.lastNotice,
+      mode: live.mode ?? coldMode ?? 'default',
+      goal: live.goal ?? coldGoal,
+      todos: live.todos.length > 0 ? live.todos : coldTodos,
+      pendingUiTitle: live.pendingUiTitle,
+      lastError: live.lastError,
+      lastNotice: live.lastNotice,
       sessionChangedFiles: [...changedSet],
       turns,
       toolById

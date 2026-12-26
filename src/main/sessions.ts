@@ -3,7 +3,7 @@ import { savedContextMessages } from './session-context'
 import { createHash, randomBytes } from 'node:crypto'
 import { constants, createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
 import { chmod, lstat, mkdir, open, readFile, readdir, realpath, rename, stat, unlink, writeFile, type FileHandle } from 'node:fs/promises'
-import type { Stats } from 'node:fs'
+import type { Dirent, Stats } from 'node:fs'
 import { performance } from 'node:perf_hooks'
 import { StringDecoder } from 'node:string_decoder'
 import os from 'node:os'
@@ -171,6 +171,13 @@ interface SessionHeader {
   id: string
   timestamp?: string
   cwd?: string
+}
+
+// A clone/fork carries the original's tool outputs. Never infer ownership
+// from those, from a renamed copy, or from a tail missing its header.
+function originalSession(file: string, header: BaseEntry | null | undefined): boolean {
+  return header?.type === 'session' && typeof header.id === 'string' && !!header.id &&
+    !('parentSession' in header) && path.basename(file).endsWith('_' + header.id + '.jsonl')
 }
 
 interface BaseEntry {
@@ -438,6 +445,8 @@ export function configureUsageIndex(file: string | null): void {
   usageIndexFile = file && file.trim() ? path.resolve(file.trim()) : null
   usageIndexLoad = null
   usageIndex = new Map()
+  aggregatedUsageCache = null
+  sessionInvalidationVersion += 1
   if (usageIndexTimer) {
     clearTimeout(usageIndexTimer)
     usageIndexTimer = undefined
@@ -885,6 +894,8 @@ export async function pruneSessionSearchIndexFiles(
 export function configureSessionSearchIndex(dir: string | null): void {
   searchIndexDir = dir && dir.trim() ? path.resolve(dir.trim()) : null
   clearSearchIndexCache()
+  searchCandidatesCache = null
+  sessionInvalidationVersion += 1
   for (const build of inFlightSearchIndexes.values()) build.cancellation.cancelled = true
   inFlightSearchIndexes.clear()
   searchIndexWarmGeneration += 1
@@ -1719,8 +1730,20 @@ async function findPreviousNewline(
   return null
 }
 
+/** Monotonic counter bumped unconditionally on every `clearSessionCache` / `invalidateSessionCache`. */
+let sessionInvalidationVersion = 0
+
 export function clearSessionCache(): void {
+  sessionInvalidationVersion += 1
   sessionListSnapshot = null
+  folderListingCache.clear()
+  aggregatedUsageCache = null
+  searchCandidatesCache = null
+  sessionListDirFastHits = 0
+  aggregatedUsageCacheHits = 0
+  aggregatedUsageCacheMisses = 0
+  searchCandidatesCacheHits = 0
+  searchCandidatesCacheMisses = 0
   sessionMetaCache.clear()
   sessionMetaCacheBytes = 0
   sessionMetaRevision += 1
@@ -1743,9 +1766,17 @@ export function clearSessionCache(): void {
 }
 
 export function invalidateSessionCache(file?: string): void {
+  sessionInvalidationVersion += 1
+  folderListingCache.clear()
+  aggregatedUsageCache = null
+  searchCandidatesCache = null
   if (file) {
     const key = canonicalSessionFile(file)
     sessionListSnapshot?.entries.delete(key)
+    if (sessionListSnapshot) {
+      sessionListSnapshot.dirStamps = undefined
+      sessionListSnapshot.sorted = undefined
+    }
     forgetSessionMeta(key)
     forgetAppendState(key)
     deleteCachedSessionMessages(key)
@@ -2863,6 +2894,7 @@ function hasLocalToolCall(entries: BaseEntry[]): boolean {
  */
 export interface SessionConversationRead {
   messages: AgentMessage[]
+  originalSession?: true
   externalContext: boolean
   contextChecked: boolean
   taskMode?: SessionTaskMode
@@ -3025,6 +3057,7 @@ async function appendConversation(
   const { contextUnknown, ...reading } = appendedState
   const conversation: SessionConversationRead = {
     messages: projection.messages,
+    ...(cached.originalSession ? { originalSession: true } : {}),
     ...reading,
     ...(cached.historyTruncated ? { historyTruncated: true } : {})
   }
@@ -3064,6 +3097,7 @@ export async function readSessionConversation(
     return {
       messages: cached.messages,
       externalContext: cached.externalContext,
+      ...(cached.originalSession ? { originalSession: true as const } : {}),
       contextChecked: cached.contextChecked,
       ...(cached.taskMode ? { taskMode: cached.taskMode } : {}),
       historyTruncated: Boolean(cached.historyTruncated) || fileStats.size > MAX_SESSION_BYTES
@@ -3179,6 +3213,8 @@ export async function readSessionConversation(
   const historyTruncated = windowStart > 0 || resolved.historyTruncated
   const conversation = {
     messages,
+    ...(windowStart === 0 && originalSession(file, parseSessionTreeEntry(lines[0]))
+      ? { originalSession: true as const } : {}),
     externalContext,
     contextChecked,
     ...(taskMode ? { taskMode } : {}),
@@ -3862,6 +3898,7 @@ export async function parseSession(
         {
           messages: projection.messages,
           externalContext,
+          ...(originalSession(file, header) ? { originalSession: true } : {}),
           contextChecked,
           ...(taskMode ? { taskMode } : {}),
           ...(truncatedByCorruption ? { historyTruncated: true } : {})
@@ -4071,6 +4108,154 @@ function listedFiles(dir: string, entries: readonly SessionDirectoryEntry[]): Li
     .map((entry) => ({ file: path.join(dir, entry.name), link: entry.isSymbolicLink() }))
 }
 
+/** A directory's stat stamp, used to detect adds/deletes/renames without readdir. */
+interface DirStatStamp {
+  path: string
+  mtimeNs: bigint
+  ctimeNs: bigint
+  ino: bigint
+}
+
+/**
+ * A file modified recently enough that an in-place append could still be
+ * happening without changing its parent directory's mtime.
+ */
+interface RecentFileStamp {
+  file: string
+  root: string
+  dirVerified: boolean
+  identity: string
+  mtime: number
+  size: number
+}
+
+/**
+ * Guard against writes landing within the same filesystem timestamp tick right
+ * after a directory was enumerated (Windows NTFS timer quantum is ~15.6 ms).
+ */
+const DIR_STAT_RACY_MS = 25
+/** Re-stat files modified within this window on validated aggregate/search cache hits. */
+const RECENT_FILE_RECHECK_WINDOW_MS = 60_000
+/** Maximum number of directories kept in `folderListingCache`. */
+const MAX_FOLDER_LISTING_CACHE = 2_000
+
+async function statDirStamp(dirPath: string): Promise<DirStatStamp | null> {
+  try {
+    const s = await stat(dirPath, { bigint: true })
+    if (!s.isDirectory()) return null
+    return { path: dirPath, mtimeNs: s.mtimeNs, ctimeNs: s.ctimeNs, ino: s.ino }
+  } catch {
+    return null
+  }
+}
+
+function isDirStampRacy(stamp: DirStatStamp, nowMs: number): boolean {
+  const mtimeMs = Number(stamp.mtimeNs / 1_000_000n)
+  return nowMs - mtimeMs < DIR_STAT_RACY_MS
+}
+
+async function areDirStampsCurrent(stamps: readonly DirStatStamp[]): Promise<boolean> {
+  if (stamps.length === 0) return true
+  const checks = await Promise.all(
+    stamps.map(async (expected) => {
+      try {
+        const s = await stat(expected.path, { bigint: true })
+        return (
+          s.isDirectory() &&
+          s.mtimeNs === expected.mtimeNs &&
+          s.ctimeNs === expected.ctimeNs &&
+          s.ino === expected.ino
+        )
+      } catch {
+        return false
+      }
+    })
+  )
+  return checks.every(Boolean)
+}
+
+async function areRecentFilesCurrent(files: readonly RecentFileStamp[]): Promise<boolean> {
+  if (files.length === 0) return true
+  let next = 0
+  let valid = true
+  const worker = async () => {
+    while (valid && next < files.length) {
+      const entry = files[next++]!
+      const s = await statCachedSessionFile(entry.file, entry.root, entry.dirVerified)
+      if (!s || fileIdentity(s) !== entry.identity || s.mtimeMs !== entry.mtime || s.size !== entry.size) {
+        valid = false
+        return
+      }
+    }
+  }
+  const workers = Math.min(16, files.length)
+  await Promise.all(Array.from({ length: workers }, () => worker()))
+  return valid
+}
+
+interface CachedFolderListing {
+  stamp: DirStatStamp
+  files: ListedFile[]
+}
+
+const folderListingCache = new Map<string, CachedFolderListing>()
+
+async function readListedFilesCached(dirPath: string): Promise<ListedFile[]> {
+  const stamp = await statDirStamp(dirPath)
+  const cached = stamp ? folderListingCache.get(dirPath) : undefined
+  if (
+    stamp &&
+    cached &&
+    cached.stamp.mtimeNs === stamp.mtimeNs &&
+    cached.stamp.ctimeNs === stamp.ctimeNs &&
+    cached.stamp.ino === stamp.ino
+  ) {
+    folderListingCache.delete(dirPath)
+    folderListingCache.set(dirPath, cached)
+    return cached.files
+  }
+  const entries = await readdir(dirPath, { withFileTypes: true })
+  const files = listedFiles(dirPath, entries)
+  const hasLinks = files.some((entry) => entry.link)
+  if (stamp && !hasLinks && !isDirStampRacy(stamp, Date.now())) {
+    folderListingCache.delete(dirPath)
+    if (folderListingCache.size >= MAX_FOLDER_LISTING_CACHE) {
+      const oldest = folderListingCache.keys().next().value
+      if (oldest !== undefined) folderListingCache.delete(oldest)
+    }
+    folderListingCache.set(dirPath, { stamp, files })
+  } else {
+    folderListingCache.delete(dirPath)
+  }
+  return files
+}
+
+/** Origin proof for a conversation stored in `SessionListSnapshot`. */
+interface SessionListEntryOrigin {
+  root: string
+  realRoot: string
+  dirVerified: boolean
+}
+
+/** Per-walk metadata captured during a global listing to enable stat-validated delta refreshes. */
+interface GlobalWalkMetadata {
+  dirStamps: DirStatStamp[]
+  hasRacyDir: boolean
+  entryOrigins: Map<string, SessionListEntryOrigin>
+}
+
+function listScratchKey(hideScratch: boolean, scratchKeep: readonly string[]): string {
+  if (!hideScratch) return '0'
+  if (scratchKeep.length === 0) return '1'
+  const normalized = scratchKeep
+    .map((keep) => {
+      const resolved = path.resolve(keep)
+      return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+    })
+    .sort()
+  return `1\0${normalized.join('\0')}`
+}
+
 /**
  * What a listing keeps between refreshes.
  *
@@ -4078,7 +4263,8 @@ function listedFiles(dir: string, entries: readonly SessionDirectoryEntry[]): Li
  * full walk is one `lstat` a conversation: 0.69 s on a library of 6 000. The
  * answer only changes for the conversations that changed, so the last listing
  * is kept and a refresh that **says which file changed** re-reads that one and
- * the directory names, and returns every other row as it was. A full walk still
+ * verifies the directory stat stamps (falling back to a full folder enumeration
+ * whenever any folder changed, was racy, or held symlinks). A full walk still
  * happens: at the launch, whenever the caller does not say what changed (a
  * rename, a delete, a project switch), and on a timer below so a conversation
  * another Pi process appended to cannot stay stale for long.
@@ -4086,9 +4272,21 @@ function listedFiles(dir: string, entries: readonly SessionDirectoryEntry[]): Li
 interface SessionListSnapshot {
   /** The roots the snapshot describes; a different root set always lists fully. */
   rootsKey: string
+  /** Scratch-filter signature so a different filter forces a re-walk. */
+  scratchKey: string
   /** When the last full walk happened — the staleness bound below is measured from it. */
   sweptAt: number
   entries: Map<string, SessionMeta>
+  /** Directory stat stamps collected during the walk; undefined disables the stat-only shortcut. */
+  dirStamps?: DirStatStamp[]
+  /** True if any directory was modified within the racy guard, a root was missing, or links existed. */
+  hasRacyDir?: boolean
+  /** Verified origin of each entry so a fast-path refresh can re-read only changed files. */
+  entryOrigins?: Map<string, SessionListEntryOrigin>
+  /** Exact path -> canonical key index so changed hints avoid redundant canonicalization. */
+  fileToKey?: Map<string, string>
+  /** Entries cached in descending `updatedAt` order for non-delta incremental callers. */
+  sorted?: SessionMeta[]
 }
 /** How long a kept listing may serve unchanged conversations before a full walk. */
 const SESSION_LIST_FULL_SWEEP_MS = 60_000
@@ -4098,6 +4296,8 @@ let sessionListMetaChecks = 0
 let sessionListReused = 0
 /** Folder enumerations a listing ran, for the instruments and the gate. */
 let sessionListScans = 0
+/** How many incremental refreshes validated directories by stat without re-reading every folder. */
+let sessionListDirFastHits = 0
 /**
  * Session folders whose canonical path had to be resolved with a `realpath`.
  *
@@ -4116,6 +4316,7 @@ export function getSessionListStats(): {
   reused: number
   scans: number
   folderRealpaths: number
+  dirFastHits: number
 } {
   return {
     entries: sessionListSnapshot?.entries.size ?? 0,
@@ -4123,7 +4324,8 @@ export function getSessionListStats(): {
     metaChecks: sessionListMetaChecks,
     reused: sessionListReused,
     scans: sessionListScans,
-    folderRealpaths: sessionListFolderRealpaths
+    folderRealpaths: sessionListFolderRealpaths,
+    dirFastHits: sessionListDirFastHits
   }
 }
 
@@ -4218,19 +4420,136 @@ export async function listSessions(
   const roots = resolveSessionRoots(customRoot)
   const rootsKey = roots.join('\0')
   const global = cwd === undefined || cwd.trim() === ''
+  const hideScratch = options.hideScratch === true
+  const scratchKeep = options.scratchKeep ?? []
+  const scratchKey = listScratchKey(hideScratch, scratchKeep)
   const snapshot = sessionListSnapshot
   const incremental =
     ((global && options.changed !== undefined) || options.reuse === true) &&
     snapshot !== null &&
     snapshot.rootsKey === rootsKey &&
     Date.now() - snapshot.sweptAt < SESSION_LIST_FULL_SWEEP_MS
+  const wantDelta = options.delta === true
+
+  // Fast path for a settled turn's global incremental refresh: verify every
+  // root and workspace directory's `(mtimeNs, ctimeNs, ino)` in parallel. When
+  // no directory gained, lost, or renamed a file, only the hinted `changed`
+  // files are re-read — avoiding `readdir`, a 6 000-entry Map copy, and a full
+  // sort on every turn.
+  if (
+    incremental &&
+    global &&
+    snapshot &&
+    snapshot.scratchKey === scratchKey &&
+    !snapshot.hasRacyDir &&
+    snapshot.dirStamps !== undefined &&
+    snapshot.entryOrigins !== undefined &&
+    snapshot.fileToKey !== undefined
+  ) {
+    const rawChanged = (options.changed ?? []).filter(
+      (file): file is string => typeof file === 'string' && path.isAbsolute(file)
+    )
+    const fastKeys: string[] = []
+    const fastKeySet = new Set<string>()
+    let canUseFastPath = true
+    for (const file of rawChanged) {
+      const lookup =
+        snapshot.fileToKey.get(file) ??
+        snapshot.fileToKey.get(path.resolve(file)) ??
+        canonicalSessionFile(file)
+      if (!snapshot.entries.has(lookup) || !snapshot.entryOrigins.has(lookup)) {
+        canUseFastPath = false
+        break
+      }
+      if (!fastKeySet.has(lookup)) {
+        fastKeySet.add(lookup)
+        fastKeys.push(lookup)
+      }
+    }
+    if (canUseFastPath && (await areDirStampsCurrent(snapshot.dirStamps))) {
+      const fastFresh = new Map<string, SessionMeta>()
+      let fastOk = true
+      for (const key of fastKeys) {
+        const existing = snapshot.entries.get(key)
+        const origin = snapshot.entryOrigins.get(key)
+        if (!existing || !origin) {
+          fastOk = false
+          break
+        }
+        sessionListMetaChecks += 1
+        const meta = await getSessionMeta(
+          existing.file,
+          origin.root,
+          origin.realRoot,
+          origin.dirVerified,
+          origin.dirVerified ? key : undefined
+        )
+        if (
+          meta === null ||
+          isSideSessionKey(meta.file) ||
+          (hideScratch &&
+            isScratchSessionCwd(meta.cwd) &&
+            !scratchKeep.some((keep) => pathsEqual(keep, meta.cwd)))
+        ) {
+          fastOk = false
+          break
+        }
+        fastFresh.set(key, meta)
+      }
+      if (fastOk) {
+        sessionListScans += 1
+        sessionListDirFastHits += 1
+        const current = sessionListSnapshot
+        const activeSnapshot = current && current.rootsKey === rootsKey ? current : snapshot
+        const fastChanged: SessionMeta[] = []
+        for (const [key, meta] of fastFresh) {
+          const fresher = activeSnapshot.entries.get(key)
+          const chosen = fresher && fresher.updatedAt > meta.updatedAt ? fresher : meta
+          fastChanged.push(chosen)
+          activeSnapshot.entries.set(key, chosen)
+          if (activeSnapshot.fileToKey) {
+            activeSnapshot.fileToKey.set(chosen.file, key)
+            activeSnapshot.fileToKey.set(path.resolve(chosen.file), key)
+          }
+          if (activeSnapshot.sorted) {
+            const idx = activeSnapshot.sorted.findIndex((row) => row.file === chosen.file)
+            if (idx !== -1) activeSnapshot.sorted.splice(idx, 1)
+            let insertAt = 0
+            while (
+              insertAt < activeSnapshot.sorted.length &&
+              activeSnapshot.sorted[insertAt]!.updatedAt > chosen.updatedAt
+            ) {
+              insertAt += 1
+            }
+            activeSnapshot.sorted.splice(insertAt, 0, chosen)
+          }
+        }
+        sessionListReused += Math.max(0, activeSnapshot.entries.size - fastKeys.length)
+        scheduleSessionIndexSnapshotSave()
+        if (wantDelta) {
+          return {
+            changed: fastChanged,
+            removed: [],
+            total: activeSnapshot.entries.size
+          }
+        }
+        if (!activeSnapshot.sorted) {
+          activeSnapshot.sorted = [...activeSnapshot.entries.values()].sort(
+            (a, b) => b.updatedAt - a.updatedAt
+          )
+        }
+        return [...activeSnapshot.sorted]
+      }
+    }
+  }
+
   const reuse: SessionListReuse | undefined = incremental && snapshot
     ? {
         entries: snapshot.entries,
         dirty: new Set(
           (options.changed ?? [])
             .filter((file): file is string => typeof file === 'string' && path.isAbsolute(file))
-            .map((file) => canonicalSessionFile(file))
+            .map((file) => snapshot.fileToKey?.get(file) ?? snapshot.fileToKey?.get(path.resolve(file)) ?? canonicalSessionFile(file))
         ),
         seen: new Set<string>()
       }
@@ -4239,10 +4558,12 @@ export async function listSessions(
   const sessions = new Map<string, SessionMeta>()
   // A delta answer is built while the walk runs: the rows it read again are the
   // changed ones, and the rows the merge drops are the removed ones.
-  const wantDelta = options.delta === true
   const fresh = new Map<string, SessionMeta>()
   const onFresh = wantDelta ? (meta: SessionMeta) => fresh.set(canonicalSessionFile(meta.file), meta) : undefined
   const removed: string[] = []
+  const walkMeta: GlobalWalkMetadata | undefined = global
+    ? { dirStamps: [], hasRacyDir: false, entryOrigins: new Map() }
+    : undefined
   sessionListScans += 1
   for (const root of roots) {
     for (const session of await listSessionsInRoot(
@@ -4250,11 +4571,21 @@ export async function listSessions(
       root,
       reuse,
       onFresh,
-      options.hideScratch === true,
-      options.scratchKeep ?? []
+      hideScratch,
+      scratchKeep,
+      walkMeta
     )) {
       sessions.set(session.key, session.meta)
     }
+  }
+  const buildFileToKey = (map: Map<string, SessionMeta>): Map<string, string> => {
+    const lookup = new Map<string, string>()
+    for (const [key, meta] of map) {
+      lookup.set(meta.file, key)
+      const resolved = path.resolve(meta.file)
+      if (resolved !== meta.file) lookup.set(resolved, key)
+    }
+    return lookup
   }
   if (global) {
     if (reuse && snapshot) {
@@ -4275,14 +4606,31 @@ export async function listSessions(
           const fresher = current.entries.get(key)
           entries.set(key, fresher && fresher.updatedAt > meta.updatedAt ? fresher : meta)
         }
-        sessionListSnapshot = { rootsKey, sweptAt: current.sweptAt, entries }
+        sessionListSnapshot = {
+          rootsKey,
+          scratchKey,
+          sweptAt: current.sweptAt,
+          entries,
+          dirStamps: walkMeta?.dirStamps,
+          hasRacyDir: walkMeta?.hasRacyDir,
+          entryOrigins: walkMeta?.entryOrigins,
+          fileToKey: buildFileToKey(entries)
+        }
       }
     } else {
-      sessionListSnapshot = { rootsKey, sweptAt: Date.now(), entries: new Map(sessions) }
+      const entries = new Map(sessions)
+      sessionListSnapshot = {
+        rootsKey,
+        scratchKey,
+        sweptAt: Date.now(),
+        entries,
+        dirStamps: walkMeta?.dirStamps,
+        hasRacyDir: walkMeta?.hasRacyDir,
+        entryOrigins: walkMeta?.entryOrigins,
+        fileToKey: buildFileToKey(entries)
+      }
     }
   }
-  const results = [...sessions.values()]
-  results.sort((a, b) => b.updatedAt - a.updatedAt)
   scheduleSessionIndexSnapshotSave()
   // A delta describes the global listing a caller already holds; a project
   // listing with `reuse` still answers the whole project.
@@ -4290,8 +4638,13 @@ export async function listSessions(
     return {
       changed: [...fresh.values()],
       removed,
-      total: results.length
+      total: sessions.size
     }
+  }
+  const results = [...sessions.values()]
+  results.sort((a, b) => b.updatedAt - a.updatedAt)
+  if (global && sessionListSnapshot && sessionListSnapshot.rootsKey === rootsKey) {
+    sessionListSnapshot.sorted = [...results]
   }
   return results
 }
@@ -4413,11 +4766,11 @@ async function listProjectsInRoot(
       const targetDir = await findWorkspaceSessionDir(root, cwd)
       if (targetDir) {
         try {
-          const [entries, identity] = await Promise.all([
-            readdir(targetDir, { withFileTypes: true }),
-            sessionFolderIdentity(realRoot, targetDir, realDirs)
-          ])
-          const files = listedFiles(targetDir, entries)
+          const identity = await sessionFolderIdentity(realRoot, targetDir, realDirs)
+          const files =
+            reuse && identity.verified
+              ? await readListedFilesCached(targetDir)
+              : listedFiles(targetDir, await readdir(targetDir, { withFileTypes: true }))
           if (files.length > 0) {
             listed.push(
               ...(await readListedMetas(files, {
@@ -4625,25 +4978,41 @@ async function listSessionsInRoot(
   reuse?: SessionListReuse,
   onFresh?: (meta: SessionMeta) => void,
   skipScratch = false,
-  scratchKeep: readonly string[] = []
+  scratchKeep: readonly string[] = [],
+  walkMeta?: GlobalWalkMetadata
 ): Promise<ListedSession[]> {
   let realRoot: string
   try {
-    const rootStat = await stat(root)
-    if (!rootStat.isDirectory()) return []
+    const rootStat = await stat(root, { bigint: true })
+    if (!rootStat.isDirectory()) {
+      if (walkMeta) walkMeta.hasRacyDir = true
+      return []
+    }
+    if (walkMeta) {
+      const rootStamp: DirStatStamp = {
+        path: root,
+        mtimeNs: rootStat.mtimeNs,
+        ctimeNs: rootStat.ctimeNs,
+        ino: rootStat.ino
+      }
+      walkMeta.dirStamps.push(rootStamp)
+      if (isDirStampRacy(rootStamp, Date.now())) walkMeta.hasRacyDir = true
+    }
     realRoot = await realpath(root)
   } catch {
+    if (walkMeta) walkMeta.hasRacyDir = true
     return []
   }
 
   const results: ListedSession[] = []
-  const readMetas = (
+  const readMetas = async (
     files: readonly ListedFile[],
     expectedCwd?: string,
     dirVerified = false,
     realDir?: string
-  ): Promise<ListedSession[]> =>
-    readListedMetas(files, {
+  ): Promise<ListedSession[]> => {
+    if (walkMeta && files.some((entry) => entry.link)) walkMeta.hasRacyDir = true
+    const metas = await readListedMetas(files, {
       root,
       realRoot,
       expectedCwd,
@@ -4654,6 +5023,13 @@ async function listSessionsInRoot(
       skipScratch,
       scratchKeep
     })
+    if (walkMeta) {
+      for (const item of metas) {
+        walkMeta.entryOrigins.set(item.key, { root, realRoot, dirVerified })
+      }
+    }
+    return metas
+  }
 
   if (cwd && cwd.trim()) {
     // Targeted workspace directory resolution (R3), plus direct `.jsonl` files
@@ -4681,11 +5057,13 @@ async function listSessionsInRoot(
       let dirVerified = false
       let dirReal: string | undefined
       try {
-        const entries = await readdir(targetDir, { withFileTypes: true })
         const identity = await sessionFolderIdentity(realRoot, targetDir, realDirs)
         dirVerified = identity.verified
         dirReal = identity.verified ? identity.real : undefined
-        files = listedFiles(targetDir, entries)
+        files =
+          reuse && dirVerified
+            ? await readListedFilesCached(targetDir)
+            : listedFiles(targetDir, await readdir(targetDir, { withFileTypes: true }))
       } catch {
         files = []
       }
@@ -4706,11 +5084,13 @@ async function listSessionsInRoot(
     let directFiles: ListedFile[]
     try {
       const entries = await readdir(root, { withFileTypes: true })
+      if (walkMeta && entries.some((e) => e.isSymbolicLink())) walkMeta.hasRacyDir = true
       workspaceDirs = entries
         .filter((e) => e.isDirectory() && e.name !== SIDE_CHAT_DIR_NAME)
         .map((e) => e.name)
       directFiles = listedFiles(root, entries.filter((e) => e.isFile() || e.isSymbolicLink()))
     } catch {
+      if (walkMeta) walkMeta.hasRacyDir = true
       return []
     }
 
@@ -4718,6 +5098,15 @@ async function listSessionsInRoot(
       const dirPath = path.join(root, dir)
       let files: ListedFile[]
       try {
+        if (walkMeta) {
+          const stamp = await statDirStamp(dirPath)
+          if (stamp) {
+            walkMeta.dirStamps.push(stamp)
+            if (isDirStampRacy(stamp, Date.now())) walkMeta.hasRacyDir = true
+          } else {
+            walkMeta.hasRacyDir = true
+          }
+        }
         // The name came from the root's own `readdir` and its dirent said
         // `isDirectory()` — a link is not one — so the folder is a real
         // directory below the root by construction: it is enumerated without a
@@ -4726,6 +5115,7 @@ async function listSessionsInRoot(
         // per project.)
         files = listedFiles(dirPath, await readdir(dirPath, { withFileTypes: true }))
       } catch {
+        if (walkMeta) walkMeta.hasRacyDir = true
         return []
       }
       return await readMetas(files, undefined, true, path.join(realRoot, dir))
@@ -4754,6 +5144,56 @@ async function listSessionsInRoot(
   return results
 }
 
+interface SearchCandidate {
+  file: string
+  key: string
+  mtime: number
+  size: number
+  identity: string
+  target: string
+  root: string
+  realRoot: string
+}
+
+interface SearchCandidatesCacheEntry {
+  rootsKey: string
+  metaRevision: number
+  invalidationVersion: number
+  cachedAt: number
+  dirs: DirStatStamp[]
+  recentFiles: RecentFileStamp[]
+  candidates: SearchCandidate[]
+}
+
+/**
+ * Validated candidate list reused across rapid search keystrokes.
+ *
+ * Every hit still verifies `sourceIsCurrent()` before being returned, and the
+ * candidate list is only reused when every directory's `(mtimeNs, ctimeNs, ino)`
+ * and every recently modified file's `(identity, mtime, size)` are unchanged.
+ */
+const SEARCH_CANDIDATES_CACHE_TTL_MS = 15_000
+let searchCandidatesCache: SearchCandidatesCacheEntry | null = null
+let searchCandidatesCacheHits = 0
+let searchCandidatesCacheMisses = 0
+
+export function getSearchCandidatesCacheStats(): { hits: number; misses: number; entries: number } {
+  return {
+    hits: searchCandidatesCacheHits,
+    misses: searchCandidatesCacheMisses,
+    entries: searchCandidatesCache?.candidates.length ?? 0
+  }
+}
+
+/**
+ * Child key matching `searchTextKey(path.join(realFolder, name))` without
+ * running `path.resolve` on every file inside an already-resolved folder.
+ */
+function searchChildKey(folderKey: string, name: string): string {
+  const child = process.platform === 'win32' ? name.toLowerCase() : name
+  return folderKey.endsWith(path.sep) ? `${folderKey}${child}` : `${folderKey}${path.sep}${child}`
+}
+
 /**
  * Search the text of every conversation on disk.
  *
@@ -4780,119 +5220,217 @@ export async function searchSessions(
   const budget = Math.max(0, options.budgetBytes ?? MAX_SEARCH_TOTAL_BYTES)
   const shouldStop = () => options.shouldStop?.() === true
   if (shouldStop()) return []
-  type Candidate = { file: string; key: string; mtime: number; size: number; identity: string; target: string; root: string; realRoot: string }
-  type Folder = { folder: string; realFolder: string; names: string[] }
-  const candidatesByFile = new Map<string, Candidate>()
-  for (const root of options.sessionRoots ?? resolveSessionRoots()) {
+  type Candidate = SearchCandidate
+  type Folder = { folder: string; realFolder: string; folderKey: string; names: string[] }
+  const roots = options.sessionRoots ?? resolveSessionRoots()
+  const rootsKey = roots.join('\0')
+  let candidates: Candidate[] | undefined
+
+  const cachedCandidates = searchCandidatesCache
+  if (
+    cachedCandidates !== null &&
+    cachedCandidates.rootsKey === rootsKey &&
+    cachedCandidates.metaRevision === sessionMetaRevision &&
+    cachedCandidates.invalidationVersion === sessionInvalidationVersion &&
+    Date.now() - cachedCandidates.cachedAt < SEARCH_CANDIDATES_CACHE_TTL_MS
+  ) {
+    const [dirsOk, recentOk] = await Promise.all([
+      areDirStampsCurrent(cachedCandidates.dirs),
+      areRecentFilesCurrent(cachedCandidates.recentFiles)
+    ])
     if (shouldStop()) return []
-    let realRoot: string
-    try {
-      const rootStat = await stat(root)
-      if (!rootStat.isDirectory()) continue
-      realRoot = await realpath(root)
-    } catch {
-      continue
-    }
-
-    let workspaceDirs: string[]
-    let directFiles: string[]
-    try {
-      const entries = await readdir(root, { withFileTypes: true })
-      workspaceDirs = entries
-        .filter((entry) => entry.isDirectory() && entry.name !== SIDE_CHAT_DIR_NAME)
-        .map((entry) => entry.name)
-      directFiles = entries
-        .filter((entry) => (entry.isFile() || entry.isSymbolicLink()) && entry.name.endsWith('.jsonl'))
-        .map((entry) => entry.name)
-    } catch {
-      continue
-    }
-
-    const collectCandidates = async (folders: Folder[]): Promise<boolean> => {
-      // Share one pool across small projects. Reserve result positions before
-      // awaiting I/O so ties and aliases follow enumeration order.
-      const results: (Candidate | undefined)[] = []
-      let nextFolder = 0
-      let nextFile = 0
-      const indexCandidates = async () => {
-        while (nextFolder < folders.length && !shouldStop()) {
-          const { folder, realFolder, names } = folders[nextFolder]
-          const name = names[nextFile++]
-          if (name === undefined) {
-            nextFolder += 1
-            nextFile = 0
-            continue
-          }
-          if (!name.endsWith('.jsonl')) continue
-          const file = path.join(folder, name)
-          if (isSideSessionKey(file)) continue
-          if (options.includeFile && !options.includeFile(file)) continue
-          const position = results.length
-          results.push(undefined)
-          let metadata: { mtime: number; size: number; identity: string } | undefined
-          let target = path.join(realFolder, name)
-          try {
-            // Ranking needs metadata only. The selected file is reopened and
-            // fully verified through openSessionFile before any content read.
-            const entry = await lstat(file)
-            let details = entry
-            if (entry.isSymbolicLink()) {
-              const resolvedTarget = await realpath(file)
-              if (!isBelowDirectory(realRoot, resolvedTarget) || path.extname(resolvedTarget).toLowerCase() !== '.jsonl') continue
-              target = resolvedTarget
-              details = await stat(resolvedTarget)
-            }
-            if (!details.isFile() || details.nlink > 1 || details.size === 0) continue
-            // The identity is what tells the kept text apart from another file
-            // that took its place, so it is read here rather than after the
-            // open that the cache may make unnecessary.
-            metadata = { mtime: details.mtimeMs, size: details.size, identity: fileIdentity(details) }
-          } catch {
-            /* a file that vanished is not a search result */
-            continue
-          }
-          if (!metadata) continue
-          const canonical = searchTextKey(target)
-          results[position] = { file, key: canonical, ...metadata, root, realRoot, target }
-        }
-      }
-      const count = folders.reduce((sum, entry) => sum + entry.names.length, 0)
-      const workers = Math.min(MAX_CONCURRENT_SEARCH_CANDIDATE_READS, count)
-      await Promise.all(Array.from({ length: workers }, () => indexCandidates()))
-      if (shouldStop()) return false
-      for (const candidate of results) {
-        if (candidate) candidatesByFile.set(candidate.key, candidate)
-      }
-      return true
-    }
-
-    if (directFiles.length > 0 && !(await collectCandidates([{ folder: root, realFolder: realRoot, names: directFiles }]))) {
-      return []
-    }
-
-    // Resolve independent folders together, then visit their files in the
-    // original order. This keeps the metadata worker limit global and preserves
-    // which path wins when two folders name the same conversation.
-    const readFolder = async (dir: string) => {
-      const folder = path.join(root, dir)
-      try {
-        const realFolder = await realpath(folder)
-        if (shouldStop() || !isBelowDirectory(realRoot, realFolder)) return
-        return { folder, realFolder, names: await readdir(folder) }
-      } catch {
-        return
-      }
-    }
-    const batchSize = MAX_CONCURRENT_SEARCH_CANDIDATE_READS
-    for (let start = 0; start < workspaceDirs.length; start += batchSize) {
-      if (shouldStop()) return []
-      const folders = await Promise.all(workspaceDirs.slice(start, start + batchSize).map(readFolder))
-      if (!(await collectCandidates(folders.filter((entry) => entry !== undefined)))) return []
+    if (
+      dirsOk &&
+      recentOk &&
+      cachedCandidates.invalidationVersion === sessionInvalidationVersion
+    ) {
+      searchCandidatesCacheHits += 1
+      candidates = options.includeFile
+        ? cachedCandidates.candidates.filter((candidate) => options.includeFile!(candidate.file))
+        : cachedCandidates.candidates
     }
   }
-  const candidates = [...candidatesByFile.values()]
-  if (shouldStop()) return []
-  candidates.sort((a, b) => b.mtime - a.mtime)
+
+  if (!candidates) {
+    searchCandidatesCacheMisses += 1
+    const startMetaRev = sessionMetaRevision
+    const startInvalidationVer = sessionInvalidationVersion
+    const walkDirs: DirStatStamp[] = []
+    const walkRecentFiles: RecentFileStamp[] = []
+    let hasRacyDir = false
+    let hasLinks = false
+    let hadMissingRoot = false
+    const nowMs = Date.now()
+    const candidatesByFile = new Map<string, Candidate>()
+    for (const root of roots) {
+      if (shouldStop()) return []
+      let realRoot: string
+      try {
+        const rootStat = await stat(root, { bigint: true })
+        if (!rootStat.isDirectory()) {
+          hadMissingRoot = true
+          continue
+        }
+        const rootStamp: DirStatStamp = {
+          path: root,
+          mtimeNs: rootStat.mtimeNs,
+          ctimeNs: rootStat.ctimeNs,
+          ino: rootStat.ino
+        }
+        walkDirs.push(rootStamp)
+        if (isDirStampRacy(rootStamp, nowMs)) hasRacyDir = true
+        realRoot = await realpath(root)
+      } catch {
+        hadMissingRoot = true
+        continue
+      }
+
+      let workspaceDirs: string[]
+      let directFiles: string[]
+      try {
+        const entries = await readdir(root, { withFileTypes: true })
+        if (entries.some((entry) => entry.isSymbolicLink())) hasLinks = true
+        workspaceDirs = entries
+          .filter((entry) => entry.isDirectory() && entry.name !== SIDE_CHAT_DIR_NAME)
+          .map((entry) => entry.name)
+        directFiles = entries
+          .filter((entry) => (entry.isFile() || entry.isSymbolicLink()) && entry.name.endsWith('.jsonl'))
+          .map((entry) => entry.name)
+      } catch {
+        hasRacyDir = true
+        continue
+      }
+
+      const collectCandidates = async (folders: Folder[]): Promise<boolean> => {
+        // Share one pool across small projects. Reserve result positions before
+        // awaiting I/O so ties and aliases follow enumeration order.
+        const results: (Candidate | undefined)[] = []
+        let nextFolder = 0
+        let nextFile = 0
+        const indexCandidates = async () => {
+          while (nextFolder < folders.length && !shouldStop()) {
+            const { folder, realFolder, folderKey, names } = folders[nextFolder]
+            const name = names[nextFile++]
+            if (name === undefined) {
+              nextFolder += 1
+              nextFile = 0
+              continue
+            }
+            if (!name.endsWith('.jsonl')) continue
+            const file = path.join(folder, name)
+            if (isSideSessionKey(file)) continue
+            if (options.includeFile && !options.includeFile(file)) continue
+            const position = results.length
+            results.push(undefined)
+            let metadata: { mtime: number; size: number; identity: string } | undefined
+            let target = path.join(realFolder, name)
+            let isLink = false
+            try {
+              // Ranking needs metadata only. The selected file is reopened and
+              // fully verified through openSessionFile before any content read.
+              const entry = await lstat(file)
+              let details = entry
+              if (entry.isSymbolicLink()) {
+                isLink = true
+                hasLinks = true
+                const resolvedTarget = await realpath(file)
+                if (!isBelowDirectory(realRoot, resolvedTarget) || path.extname(resolvedTarget).toLowerCase() !== '.jsonl') continue
+                target = resolvedTarget
+                details = await stat(resolvedTarget)
+              }
+              if (!details.isFile() || details.nlink > 1 || details.size === 0) continue
+              // The identity is what tells the kept text apart from another file
+              // that took its place, so it is read here rather than after the
+              // open that the cache may make unnecessary.
+              metadata = { mtime: details.mtimeMs, size: details.size, identity: fileIdentity(details) }
+              if (!isLink && nowMs - details.mtimeMs < RECENT_FILE_RECHECK_WINDOW_MS) {
+                walkRecentFiles.push({
+                  file,
+                  root,
+                  dirVerified: true,
+                  identity: metadata.identity,
+                  mtime: metadata.mtime,
+                  size: metadata.size
+                })
+              }
+            } catch {
+              /* a file that vanished is not a search result */
+              continue
+            }
+            if (!metadata) continue
+            const canonical = isLink ? searchTextKey(target) : searchChildKey(folderKey, name)
+            results[position] = { file, key: canonical, ...metadata, root, realRoot, target }
+          }
+        }
+        const count = folders.reduce((sum, entry) => sum + entry.names.length, 0)
+        const workers = Math.min(MAX_CONCURRENT_SEARCH_CANDIDATE_READS, count)
+        await Promise.all(Array.from({ length: workers }, () => indexCandidates()))
+        if (shouldStop()) return false
+        for (const candidate of results) {
+          if (candidate) candidatesByFile.set(candidate.key, candidate)
+        }
+        return true
+      }
+
+      if (
+        directFiles.length > 0 &&
+        !(await collectCandidates([
+          { folder: root, realFolder: realRoot, folderKey: searchTextKey(realRoot), names: directFiles }
+        ]))
+      ) {
+        return []
+      }
+
+      // Workspace names came from the root's own `readdir` with `isDirectory()`
+      // (a link is not one), so each folder is a real directory below `realRoot`
+      // without a per-folder `realpath`.
+      const readFolder = async (dir: string) => {
+        const folder = path.join(root, dir)
+        const realFolder = path.join(realRoot, dir)
+        try {
+          const stamp = await statDirStamp(folder)
+          if (stamp) {
+            walkDirs.push(stamp)
+            if (isDirStampRacy(stamp, nowMs)) hasRacyDir = true
+          } else {
+            hasRacyDir = true
+          }
+          if (shouldStop()) return
+          return { folder, realFolder, folderKey: searchTextKey(realFolder), names: await readdir(folder) }
+        } catch {
+          hasRacyDir = true
+          return
+        }
+      }
+      const batchSize = MAX_CONCURRENT_SEARCH_CANDIDATE_READS
+      for (let start = 0; start < workspaceDirs.length; start += batchSize) {
+        if (shouldStop()) return []
+        const folders = await Promise.all(workspaceDirs.slice(start, start + batchSize).map(readFolder))
+        if (!(await collectCandidates(folders.filter((entry) => entry !== undefined)))) return []
+      }
+    }
+    candidates = [...candidatesByFile.values()]
+    if (shouldStop()) return []
+    candidates.sort((a, b) => b.mtime - a.mtime)
+    if (
+      !options.includeFile &&
+      !hasRacyDir &&
+      !hasLinks &&
+      !hadMissingRoot &&
+      sessionMetaRevision === startMetaRev &&
+      sessionInvalidationVersion === startInvalidationVer
+    ) {
+      searchCandidatesCache = {
+        rootsKey,
+        metaRevision: startMetaRev,
+        invalidationVersion: startInvalidationVer,
+        cachedAt: Date.now(),
+        dirs: walkDirs,
+        recentFiles: walkRecentFiles,
+        candidates
+      }
+    }
+  }
   // Building a sidecar costs a full parse, and the folder keeps a bounded
   // number of them. A library with more indexable conversations than the
   // folder holds would rebuild the same ones on every query — the scan is the
@@ -5224,8 +5762,6 @@ let searchTextCacheBytes = 0
 let searchTextReads = 0
 /** How many conversations the launch's warm has read into that cache. */
 let searchTextWarmReads = 0
-/** How many conversations the search keeps the text of. */
-const MAX_CACHED_SEARCH_TEXT_FILES = 512
 /** How much searchable text the search keeps, counting the text and its lower-case copy. */
 const MAX_CACHED_SEARCH_TEXT_BYTES = 64 * 1024 * 1024
 /** A warm has no walk order to evict by: the oldest entry goes first. */
@@ -5290,8 +5826,8 @@ function cacheSearchText(key: string, entry: CachedSearchText, order: Map<string
   dropCachedSearchText(key)
   if (entry.bytes > MAX_CACHED_SEARCH_TEXT_BYTES) return
   while (
-    searchTextCache.size >= MAX_CACHED_SEARCH_TEXT_FILES ||
-    searchTextCacheBytes + entry.bytes > MAX_CACHED_SEARCH_TEXT_BYTES
+    searchTextCacheBytes + entry.bytes > MAX_CACHED_SEARCH_TEXT_BYTES &&
+    searchTextCache.size > 0
   ) {
     const victim = searchTextVictim(order)
     if (victim === undefined) break
@@ -5396,6 +5932,25 @@ function matchCachedSearchText(
 }
 
 /**
+ * Anchored prefix guard that skips large non-searchable `toolResult` /
+ * `bashExecution` JSONL lines before `JSON.parse`.
+ *
+ * Only runs on lines longer than 512 bytes whose prefix has no `\u` escape.
+ * Because `toolResult` payloads routinely contain the literal strings `"user"`
+ * or `"assistant"` inside source code or logs, checking the anchored top-level
+ * record envelope avoids parsing megabytes of unsearchable tool output.
+ */
+const FAST_SKIPPABLE_TOOL_MESSAGE_PREFIX =
+  /^\s*\{\s*"type"\s*:\s*"message"\s*,\s*(?:"(?:id|parentId|timestamp)"\s*:\s*(?:"[^"\\]*"|null|\d+)\s*,\s*)*"message"\s*:\s*\{\s*"role"\s*:\s*"(?:toolResult|bashExecution)"\s*[,}]/
+
+function isLargeSkippableToolMessage(raw: string): boolean {
+  if (raw.length <= 512) return false
+  const head = raw.slice(0, 512)
+  if (head.includes('\\u')) return false
+  return FAST_SKIPPABLE_TOOL_MESSAGE_PREFIX.test(head)
+}
+
+/**
  * Read one session file and collect the matching messages of any branch.
  *
  * The searchable text of the messages comes back when the file was read whole,
@@ -5449,6 +6004,7 @@ async function searchSessionFile(
       readWholeFile = false
       break
     }
+    if (isLargeSkippableToolMessage(raw)) continue
     const line = raw.trim()
     if (!line) continue
     if (hits.length >= maxHits) {
@@ -5540,6 +6096,7 @@ async function searchSessionFile(
     let headPreview = ''
     for await (const raw of readJsonlLines(file, headBytes, 0, false, handle)) {
       if (shouldStop()) break
+      if (isLargeSkippableToolMessage(raw)) continue
       const line = raw.trim()
       if (!line) continue
       if (
@@ -5615,6 +6172,7 @@ function scanIndexRecord(
   endOffset: number,
   knownIds?: Set<string>
 ): void {
+  if (isLargeSkippableToolMessage(raw)) return
   const line = raw.trim()
   if (!line) return
   let record: Record<string, unknown>
@@ -6357,6 +6915,34 @@ function emptyPeriod(period: 'today' | 'week' | 'month' | 'allTime'): PeriodUsag
   }
 }
 
+interface AggregatedUsageCacheEntry {
+  rootsKey: string
+  dayKey: string
+  metaRevision: number
+  invalidationVersion: number
+  usageRevision: number
+  cachedAt: number
+  dirs: DirStatStamp[]
+  recentFiles: RecentFileStamp[]
+  result: AggregatedUsageStats
+}
+
+/** How long a validated Usage page aggregate may be served without re-statting settled files. */
+const AGGREGATED_USAGE_CACHE_TTL_MS = 30_000
+/** Parallel `lstat` workers for warm usage validation; cold JSONL parses still use `withMetaParseSlot`. */
+const MAX_CONCURRENT_USAGE_STAT_WORKERS = 16
+let aggregatedUsageCache: AggregatedUsageCacheEntry | null = null
+let aggregatedUsageCacheHits = 0
+let aggregatedUsageCacheMisses = 0
+
+export function getAggregatedUsageCacheStats(): { hits: number; misses: number; cached: boolean } {
+  return {
+    hits: aggregatedUsageCacheHits,
+    misses: aggregatedUsageCacheMisses,
+    cached: aggregatedUsageCache !== null
+  }
+}
+
 /**
  * Aggregate token usage and conversation records across all sessions on disk
  * for Today, This Week, This Month, and All-Time.
@@ -6366,6 +6952,43 @@ export async function getAggregatedUsage(customRoot?: string): Promise<Aggregate
   // whole library again; it is awaited here so the walk below starts with it.
   await awaitUsageIndex()
   const now = new Date()
+  const nowMs = now.getTime()
+  const dayKey = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`
+  const roots = resolveSessionRoots(customRoot)
+  const rootsKey = roots.join('\0')
+
+  const cachedAggregate = aggregatedUsageCache
+  if (
+    cachedAggregate !== null &&
+    cachedAggregate.rootsKey === rootsKey &&
+    cachedAggregate.dayKey === dayKey &&
+    cachedAggregate.metaRevision === sessionMetaRevision &&
+    cachedAggregate.invalidationVersion === sessionInvalidationVersion &&
+    cachedAggregate.usageRevision === usageIndexRevision &&
+    nowMs - cachedAggregate.cachedAt < AGGREGATED_USAGE_CACHE_TTL_MS
+  ) {
+    const [dirsOk, recentOk] = await Promise.all([
+      areDirStampsCurrent(cachedAggregate.dirs),
+      areRecentFilesCurrent(cachedAggregate.recentFiles)
+    ])
+    if (
+      dirsOk &&
+      recentOk &&
+      cachedAggregate.invalidationVersion === sessionInvalidationVersion
+    ) {
+      aggregatedUsageCacheHits += 1
+      return { ...cachedAggregate.result, updatedAt: Date.now() }
+    }
+  }
+  aggregatedUsageCacheMisses += 1
+  const startMetaRev = sessionMetaRevision
+  const startInvalidationVer = sessionInvalidationVersion
+  const walkDirs: DirStatStamp[] = []
+  const walkRecentFiles: RecentFileStamp[] = []
+  let hasRacyDir = false
+  let hasLinks = false
+  let hadMissingRoot = false
+
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
   const day = now.getDay()
   const diffToMonday = day === 0 ? 6 : day - 1
@@ -6535,26 +7158,41 @@ export async function getAggregatedUsage(customRoot?: string): Promise<Aggregate
     key: string
   }> = []
 
-  for (const root of resolveSessionRoots(customRoot)) {
+  for (const root of roots) {
     let realRoot: string
     try {
-      const rootStat = await stat(root)
-      if (!rootStat.isDirectory()) continue
+      const rootStat = await stat(root, { bigint: true })
+      if (!rootStat.isDirectory()) {
+        hadMissingRoot = true
+        continue
+      }
+      const rootStamp: DirStatStamp = {
+        path: root,
+        mtimeNs: rootStat.mtimeNs,
+        ctimeNs: rootStat.ctimeNs,
+        ino: rootStat.ino
+      }
+      walkDirs.push(rootStamp)
+      if (isDirStampRacy(rootStamp, nowMs)) hasRacyDir = true
       realRoot = await realpath(root)
     } catch {
+      hadMissingRoot = true
       continue
     }
-    walkedRootPrefixes.push(`${canonicalKnownPath(realRoot)}/`)
+    const canonicalRoot = canonicalKnownPath(realRoot)
+    walkedRootPrefixes.push(`${canonicalRoot}/`)
 
     let workspaceDirs: string[] = []
     let directFiles: Array<{ name: string; link: boolean }>
     try {
       const entries = await readdir(root, { withFileTypes: true })
+      if (entries.some((entry) => entry.isSymbolicLink())) hasLinks = true
       workspaceDirs = entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name)
       directFiles = entries
         .filter((entry) => (entry.isFile() || entry.isSymbolicLink()) && entry.name.endsWith('.jsonl'))
         .map((entry) => ({ name: entry.name, link: entry.isSymbolicLink() }))
     } catch {
+      hasRacyDir = true
       workspaceDirs = []
       directFiles = []
     }
@@ -6563,22 +7201,24 @@ export async function getAggregatedUsage(customRoot?: string): Promise<Aggregate
      * Queue one conversation.
      *
      * The folder was already resolved and checked below the root, so the key is
-     * its real path plus the name — the same spelling `canonicalSessionFile`
-     * would produce, without a synchronous `lstat`+`realpath` per file. A link
-     * (a file the walk does not vouch for) falls back to the resolving form.
+     * built from the folder's cached canonical form plus the child name — the
+     * same spelling `canonicalSessionFile` would produce, without per-file
+     * `lstat`/`realpath` or path re-normalization. A link falls back to the
+     * full resolving gate.
      */
     const pushUsageFile = (
       dirPath: string,
-      realDir: string | undefined,
+      canonicalDir: string | undefined,
       file: string,
       dirVerified: boolean,
       link = false
     ) => {
       if (!file.endsWith('.jsonl')) return
       const fullPath = path.join(dirPath, file)
+      const verifiedFile = dirVerified && !link
       const key =
-        dirVerified && realDir !== undefined && !link
-          ? canonicalKnownPath(path.join(realDir, path.basename(file)))
+        verifiedFile && canonicalDir !== undefined
+          ? canonicalChildPath(canonicalDir, file)
           : canonicalSessionFile(fullPath)
       if (seenUsageFiles.has(key)) return
       seenUsageFiles.add(key)
@@ -6587,42 +7227,95 @@ export async function getAggregatedUsage(customRoot?: string): Promise<Aggregate
         fullPath,
         root,
         realRoot,
-        dirVerified,
+        dirVerified: verifiedFile,
         key
       })
     }
 
-    for (const file of directFiles) pushUsageFile(root, realRoot, file.name, true, file.link)
+    const queueDirEntries = (
+      dirPath: string,
+      canonicalDir: string | undefined,
+      entries: readonly { name: string; isFile(): boolean; isSymbolicLink(): boolean }[],
+      dirVerified: boolean
+    ) => {
+      const regulars: string[] = []
+      const links: string[] = []
+      for (const entry of entries) {
+        if (!entry.name.endsWith('.jsonl')) continue
+        if (entry.isSymbolicLink()) {
+          hasLinks = true
+          links.push(entry.name)
+        } else if (entry.isFile()) {
+          regulars.push(entry.name)
+        }
+      }
+      for (const name of regulars) pushUsageFile(dirPath, canonicalDir, name, dirVerified, false)
+      for (const name of links) pushUsageFile(dirPath, canonicalDir, name, false, true)
+    }
+
+    const orderedDirect = directFiles.some((entry) => entry.link)
+      ? [...directFiles.filter((entry) => !entry.link), ...directFiles.filter((entry) => entry.link)]
+      : directFiles
+    for (const file of orderedDirect) pushUsageFile(root, canonicalRoot, file.name, true, file.link)
 
     let nextWorkspaceDir = 0
     const dirWorker = async () => {
       while (nextWorkspaceDir < workspaceDirs.length) {
         const dir = workspaceDirs[nextWorkspaceDir++]!
         const dirPath = path.join(root, dir)
-        let names: string[]
-        let dirReal: string | undefined
+        // `workspaceDirs` came from `root`'s `readdir({ withFileTypes: true })`
+        // with `entry.isDirectory()` (which is false for symlinks), so `dirPath`
+        // is already proven to be a real directory directly below `realRoot`.
+        const dirReal = path.join(realRoot, dir)
+        let dirEntries: Dirent[]
         try {
-          const [dirNames, resolvedDir] = await Promise.all([readdir(dirPath), realpath(dirPath)])
-          names = dirNames
-          dirReal = resolvedDir
+          const stamp = await statDirStamp(dirPath)
+          if (stamp) {
+            walkDirs.push(stamp)
+            if (isDirStampRacy(stamp, nowMs)) hasRacyDir = true
+          } else {
+            hasRacyDir = true
+          }
+          dirEntries = await readdir(dirPath, { withFileTypes: true })
         } catch {
+          hasRacyDir = true
           continue
         }
-        const dirVerified = isBelowDirectory(realRoot, dirReal)
         if (dir === SIDE_CHAT_DIR_NAME) {
-          for (const subDir of names) {
-            const subPath = path.join(dirPath, subDir)
+          for (const subEntry of dirEntries) {
+            const subPath = path.join(dirPath, subEntry.name)
             try {
-              const [subFiles, subReal] = await Promise.all([readdir(subPath), realpath(subPath)])
-              const subVerified = isBelowDirectory(realRoot, subReal)
-              for (const file of subFiles) pushUsageFile(subPath, subReal, file, subVerified)
+              if (subEntry.isDirectory()) {
+                const subStamp = await statDirStamp(subPath)
+                if (subStamp) {
+                  walkDirs.push(subStamp)
+                  if (isDirStampRacy(subStamp, nowMs)) hasRacyDir = true
+                } else {
+                  hasRacyDir = true
+                }
+                const subReal = path.join(dirReal, subEntry.name)
+                const subCanonical = canonicalKnownPath(subReal)
+                const subEntries = await readdir(subPath, { withFileTypes: true })
+                queueDirEntries(subPath, subCanonical, subEntries, true)
+              } else if (subEntry.isSymbolicLink()) {
+                hasLinks = true
+                const [subEntries, subReal] = await Promise.all([
+                  readdir(subPath, { withFileTypes: true }),
+                  realpath(subPath)
+                ])
+                const subVerified = isBelowDirectory(realRoot, subReal)
+                const subCanonical = subVerified ? canonicalKnownPath(subReal) : undefined
+                queueDirEntries(subPath, subCanonical, subEntries, subVerified)
+              }
             } catch {
+              hasRacyDir = true
               continue
             }
           }
           continue
         }
-        for (const file of names) pushUsageFile(dirPath, dirReal, file, dirVerified)
+        const canonicalDir = canonicalKnownPath(dirReal)
+        queueDirEntries(dirPath, canonicalDir, dirEntries, true)
       }
     }
     const dirWorkers = Math.min(MAX_CONCURRENT_WORKSPACE_DIRECTORIES, workspaceDirs.length)
@@ -6681,6 +7374,16 @@ export async function getAggregatedUsage(customRoot?: string): Promise<Aggregate
             usageCache.delete(key)
             usageCache.set(key, cached)
           }
+          if (dirVerified && nowMs - fastStats.mtimeMs < RECENT_FILE_RECHECK_WINDOW_MS) {
+            walkRecentFiles.push({
+              file: fullPath,
+              root,
+              dirVerified: true,
+              identity: cached.identity,
+              mtime: fastStats.mtimeMs,
+              size: fastStats.size
+            })
+          }
           applyUsageData(key, cached)
           continue
         }
@@ -6688,202 +7391,216 @@ export async function getAggregatedUsage(customRoot?: string): Promise<Aggregate
 
       // The walk proved the folder it read, so a regular file inside it takes
       // the same fast gate the listing uses; a link still goes through the
-      // full one.
-      const opened = dirVerified
-        ? await openVerifiedSessionFile(fullPath, root, realRoot)
-        : await openSessionFile(fullPath, root, false, realRoot)
-      if (!opened) continue
-      // The walk's own key is the canonical one for a regular file it
-      // enumerated; only a link has to be resolved to name its target.
-      const linked = 'linked' in opened && opened.linked === true
-      const targetKey = dirVerified && !linked ? key : canonicalSessionFile(opened.target)
-      visitedUsageKeys.add(targetKey)
-      if (targetKey !== key) usageParents.set(key, targetKey)
-      if (targetKey !== key && seenUsageFiles.has(targetKey)) {
-        await opened.handle.close().catch(() => {})
-        continue
-      }
-      seenUsageFiles.add(targetKey)
-
-      let usageData = usageCache.get(targetKey) ?? (targetKey === key ? cached : undefined)
-      try {
-        const s = await opened.handle.stat()
-        if (!s.isFile()) {
-          deleteCachedUsage(targetKey)
-          continue
+      // full one. Bound cold file opens/parses to `withMetaParseSlot` while
+      // letting warm `lstat` checks run at full `MAX_CONCURRENT_USAGE_STAT_WORKERS`.
+      await withMetaParseSlot(async () => {
+        const opened = dirVerified
+          ? await openVerifiedSessionFile(fullPath, root, realRoot)
+          : await openSessionFile(fullPath, root, false, realRoot)
+        if (!opened) return
+        // The walk's own key is the canonical one for a regular file it
+        // enumerated; only a link has to be resolved to name its target.
+        const linked = 'linked' in opened && opened.linked === true
+        if (linked) hasLinks = true
+        const targetKey = dirVerified && !linked ? key : canonicalSessionFile(opened.target)
+        visitedUsageKeys.add(targetKey)
+        if (targetKey !== key) usageParents.set(key, targetKey)
+        if (targetKey !== key && seenUsageFiles.has(targetKey)) {
+          await opened.handle.close().catch(() => {})
+          return
         }
+        seenUsageFiles.add(targetKey)
 
-        const identity = fileIdentity(s)
-        const cacheable = s.size <= MAX_USAGE_CACHE_SOURCE_BYTES
-        if (
-          cacheable &&
-          usageData?.identity === identity &&
-          usageData.mtime === s.mtimeMs &&
-          usageData.size === s.size
-        ) {
-          usageCache.delete(targetKey)
-          usageCache.set(targetKey, usageData)
-        } else {
-          deleteCachedUsage(targetKey)
-          usageData = undefined
-          // Collected for any size of file, because the reading is what is
-          // kept — but bounded, so a pathological conversation cannot turn one
-          // entry into the whole index. Past a cap the rest is aggregated in
-          // place and the file is simply not kept.
-          const timestamps: number[] = []
-          const metrics: CachedFileUsage['metrics'] = []
-          let complete = true
-          const collectTimestamp = (timestamp: number) => {
-            if (timestamps.length < MAX_USAGE_INDEX_TIMESTAMPS_PER_FILE) timestamps.push(timestamp)
-            else {
-              complete = false
-              recordActivity(sessionId, timestamp)
-            }
-          }
-          const collectUsageMetric = (metric: UsageMetric) => {
-            if (metrics.length < MAX_USAGE_INDEX_METRICS_PER_FILE) metrics.push(metric)
-            else {
-              complete = false
-              collectMetric(targetKey, sessionId, metric)
-            }
-          }
-          let scannedLines = 0
-          let parentSessionKey: string | undefined
-          let sessionId = `file:${targetKey}`
-
-          for await (const raw of readJsonlLines(opened.target, s.size, 0, false, opened.handle)) {
-            if (++scannedLines % 256 === 0) await yieldToEventLoop()
-            const mayBeSessionHeader = scannedLines === 1 && raw.length <= MAX_META_HEAD_BYTES
-            const mayBeMessage = raw.includes('"message"')
-            if (!mayBeSessionHeader && !mayBeMessage && !raw.includes('"usage"')) continue
-            if (!mayBeSessionHeader && mayBeMessage && raw.length > 2048 && !raw.includes('"usage"')) {
-              const fastTs = tryExtractMessageTimestampFast(raw)
-              if (fastTs !== undefined) {
-                collectTimestamp(fastTs)
-                continue
-              }
-            }
-            try {
-              const record = JSON.parse(mayBeSessionHeader ? raw.trim() : raw) as {
-                type?: string
-                id?: string
-                parentSession?: string
-                timestamp?: string
-                usage?: RecordedUsage
-                model?: string
-                message?: {
-                  role?: string
-                  timestamp?: string | number
-                  model?: string
-                  responseModel?: string
-                  usage?: RecordedUsage
-                }
-              }
-
-              if (mayBeSessionHeader && record.type === 'session') {
-                if (typeof record.id === 'string' && record.id) sessionId = `session:${record.id}`
-                const parent = record.parentSession
-                if (typeof parent === 'string' && path.isAbsolute(parent) && path.extname(parent).toLowerCase() === '.jsonl') {
-                  // A parent path is only a comparison key, even if it is no
-                  // longer present in the configured session folders.
-                  parentSessionKey = canonicalSessionFile(parent)
-                  usageParents.set(targetKey, parentSessionKey)
-                }
-                continue
-              }
-
-              // Pi also reports usage for tools and summaries, and can write
-              // standalone records for background work such as cache warming.
-              const msg = record.type === 'message' ? record.message : undefined
-              const isAssistant = msg?.role === 'assistant'
-              const isSummary = record.type === 'compaction' || record.type === 'branch_summary'
-              const u = record.type === 'usage' || isSummary
-                ? record.usage
-                : isAssistant || msg?.role === 'toolResult' ? msg?.usage : undefined
-              if (!msg && !u) continue
-              const ts =
-                Date.parse(record.timestamp ?? '') ||
-                (typeof msg?.timestamp === 'number'
-                  ? msg.timestamp
-                  : Date.parse(String(msg?.timestamp ?? ''))) ||
-                0
-
-              if (ts > 0) collectTimestamp(ts)
-
-              if (u && typeof u === 'object' && !Array.isArray(u)) {
-                // A truncated or hand-edited record can carry a negative, a
-                // fraction or Infinity; one such value used to poison every
-                // total on the Usage page (and stays cached per file).
-                const amount = (value: unknown): number =>
-                  typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
-                const input = amount(u.input)
-                const output = amount(u.output)
-                const cacheRead = amount(u.cacheRead)
-                const cacheWrite = amount(u.cacheWrite)
-                const reportedTotal = amount(u.totalTokens)
-                const total = reportedTotal > 0 ? reportedTotal : input + output + cacheRead + cacheWrite
-                const cost =
-                  typeof u.cost === 'number'
-                    ? amount(u.cost)
-                    : amount(u.cost?.total)
-                const recordedModel = isAssistant
-                  ? msg.responseModel ?? msg.model
-                  : record.type === 'usage' ? record.model : 'Tools/summaries'
-                const model = typeof recordedModel === 'string' && recordedModel ? recordedModel : 'Unknown'
-                const entryKey = typeof record.id === 'string' && record.id && ts > 0
-                  ? JSON.stringify([record.id, ts, record.type, msg?.role, model, input, output, cacheRead, cacheWrite, total, cost])
-                  : undefined
-
-                collectUsageMetric({
-                  entryKey,
-                  ts,
-                  model,
-                  input,
-                  output,
-                  cacheRead,
-                  cacheWrite,
-                  total,
-                  cost,
-                  messageCount: isAssistant ? 1 : 0
-                })
-              }
-            } catch {
-              // ignore malformed line
-            }
+        let usageData = usageCache.get(targetKey) ?? (targetKey === key ? cached : undefined)
+        try {
+          const s = await opened.handle.stat()
+          if (!s.isFile()) {
+            deleteCachedUsage(targetKey)
+            return
           }
 
-          if (complete) {
-            const reading: CachedFileUsage = {
+          const identity = fileIdentity(s)
+          if (dirVerified && !linked && nowMs - s.mtimeMs < RECENT_FILE_RECHECK_WINDOW_MS) {
+            walkRecentFiles.push({
+              file: fullPath,
+              root,
+              dirVerified: true,
               identity,
               mtime: s.mtimeMs,
-              size: s.size,
-              sessionId,
-              ...(parentSessionKey ? { parentSessionKey } : {}),
-              timestamps,
-              metrics
-            }
-            if (cacheable) cacheUsage(targetKey, reading)
-            rememberPersistedUsage(targetKey, reading)
-            usageData = reading
-          } else {
-            // The reading is incomplete, so it must not be kept: what the cap
-            // cut off was aggregated as it was read.
-            for (const timestamp of timestamps) recordActivity(sessionId, timestamp)
-            for (const metric of metrics) collectMetric(targetKey, sessionId, metric)
-            usageSessionIds.set(targetKey, sessionId)
-            activeInAllTime.add(sessionId)
+              size: s.size
+            })
           }
-        }
-      } catch {
-        continue
-      } finally {
-        await opened.handle.close().catch(() => {})
-      }
+          const cacheable = s.size <= MAX_USAGE_CACHE_SOURCE_BYTES
+          if (
+            cacheable &&
+            usageData?.identity === identity &&
+            usageData.mtime === s.mtimeMs &&
+            usageData.size === s.size
+          ) {
+            usageCache.delete(targetKey)
+            usageCache.set(targetKey, usageData)
+          } else {
+            deleteCachedUsage(targetKey)
+            usageData = undefined
+            // Collected for any size of file, because the reading is what is
+            // kept — but bounded, so a pathological conversation cannot turn one
+            // entry into the whole index. Past a cap the rest is aggregated in
+            // place and the file is simply not kept.
+            const timestamps: number[] = []
+            const metrics: CachedFileUsage['metrics'] = []
+            let complete = true
+            const collectTimestamp = (timestamp: number) => {
+              if (timestamps.length < MAX_USAGE_INDEX_TIMESTAMPS_PER_FILE) timestamps.push(timestamp)
+              else {
+                complete = false
+                recordActivity(sessionId, timestamp)
+              }
+            }
+            const collectUsageMetric = (metric: UsageMetric) => {
+              if (metrics.length < MAX_USAGE_INDEX_METRICS_PER_FILE) metrics.push(metric)
+              else {
+                complete = false
+                collectMetric(targetKey, sessionId, metric)
+              }
+            }
+            let scannedLines = 0
+            let parentSessionKey: string | undefined
+            let sessionId = `file:${targetKey}`
 
-      if (usageData) applyUsageData(targetKey, usageData)
+            for await (const raw of readJsonlLines(opened.target, s.size, 0, false, opened.handle)) {
+              if (++scannedLines % 256 === 0) await yieldToEventLoop()
+              const mayBeSessionHeader = scannedLines === 1 && raw.length <= MAX_META_HEAD_BYTES
+              const mayBeMessage = raw.includes('"message"')
+              if (!mayBeSessionHeader && !mayBeMessage && !raw.includes('"usage"')) continue
+              if (!mayBeSessionHeader && mayBeMessage && raw.length > 2048 && !raw.includes('"usage"')) {
+                const fastTs = tryExtractMessageTimestampFast(raw)
+                if (fastTs !== undefined) {
+                  collectTimestamp(fastTs)
+                  continue
+                }
+              }
+              try {
+                const record = JSON.parse(mayBeSessionHeader ? raw.trim() : raw) as {
+                  type?: string
+                  id?: string
+                  parentSession?: string
+                  timestamp?: string
+                  usage?: RecordedUsage
+                  model?: string
+                  message?: {
+                    role?: string
+                    timestamp?: string | number
+                    model?: string
+                    responseModel?: string
+                    usage?: RecordedUsage
+                  }
+                }
+
+                if (mayBeSessionHeader && record.type === 'session') {
+                  if (typeof record.id === 'string' && record.id) sessionId = `session:${record.id}`
+                  const parent = record.parentSession
+                  if (typeof parent === 'string' && path.isAbsolute(parent) && path.extname(parent).toLowerCase() === '.jsonl') {
+                    // A parent path is only a comparison key, even if it is no
+                    // longer present in the configured session folders.
+                    parentSessionKey = canonicalSessionFile(parent)
+                    usageParents.set(targetKey, parentSessionKey)
+                  }
+                  continue
+                }
+
+                // Pi also reports usage for tools and summaries, and can write
+                // standalone records for background work such as cache warming.
+                const msg = record.type === 'message' ? record.message : undefined
+                const isAssistant = msg?.role === 'assistant'
+                const isSummary = record.type === 'compaction' || record.type === 'branch_summary'
+                const u = record.type === 'usage' || isSummary
+                  ? record.usage
+                  : isAssistant || msg?.role === 'toolResult' ? msg?.usage : undefined
+                if (!msg && !u) continue
+                const ts =
+                  Date.parse(record.timestamp ?? '') ||
+                  (typeof msg?.timestamp === 'number'
+                    ? msg.timestamp
+                    : Date.parse(String(msg?.timestamp ?? ''))) ||
+                  0
+
+                if (ts > 0) collectTimestamp(ts)
+
+                if (u && typeof u === 'object' && !Array.isArray(u)) {
+                  // A truncated or hand-edited record can carry a negative, a
+                  // fraction or Infinity; one such value used to poison every
+                  // total on the Usage page (and stays cached per file).
+                  const amount = (value: unknown): number =>
+                    typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
+                  const input = amount(u.input)
+                  const output = amount(u.output)
+                  const cacheRead = amount(u.cacheRead)
+                  const cacheWrite = amount(u.cacheWrite)
+                  const reportedTotal = amount(u.totalTokens)
+                  const total = reportedTotal > 0 ? reportedTotal : input + output + cacheRead + cacheWrite
+                  const cost =
+                    typeof u.cost === 'number'
+                      ? amount(u.cost)
+                      : amount(u.cost?.total)
+                  const recordedModel = isAssistant
+                    ? msg.responseModel ?? msg.model
+                    : record.type === 'usage' ? record.model : 'Tools/summaries'
+                  const model = typeof recordedModel === 'string' && recordedModel ? recordedModel : 'Unknown'
+                  const entryKey = typeof record.id === 'string' && record.id && ts > 0
+                    ? JSON.stringify([record.id, ts, record.type, msg?.role, model, input, output, cacheRead, cacheWrite, total, cost])
+                    : undefined
+
+                  collectUsageMetric({
+                    entryKey,
+                    ts,
+                    model,
+                    input,
+                    output,
+                    cacheRead,
+                    cacheWrite,
+                    total,
+                    cost,
+                    messageCount: isAssistant ? 1 : 0
+                  })
+                }
+              } catch {
+                // ignore malformed line
+              }
+            }
+
+            if (complete) {
+              const reading: CachedFileUsage = {
+                identity,
+                mtime: s.mtimeMs,
+                size: s.size,
+                sessionId,
+                ...(parentSessionKey ? { parentSessionKey } : {}),
+                timestamps,
+                metrics
+              }
+              if (cacheable) cacheUsage(targetKey, reading)
+              rememberPersistedUsage(targetKey, reading)
+              usageData = reading
+            } else {
+              // The reading is incomplete, so it must not be kept: what the cap
+              // cut off was aggregated as it was read.
+              for (const timestamp of timestamps) recordActivity(sessionId, timestamp)
+              for (const metric of metrics) collectMetric(targetKey, sessionId, metric)
+              usageSessionIds.set(targetKey, sessionId)
+              activeInAllTime.add(sessionId)
+            }
+          }
+        } catch {
+          return
+        } finally {
+          await opened.handle.close().catch(() => {})
+        }
+
+        if (usageData) applyUsageData(targetKey, usageData)
+      })
     }
   }
-  const usageWorkers = Math.min(MAX_CONCURRENT_SESSION_META_READS, usageTasks.length)
+  const usageWorkers = Math.min(MAX_CONCURRENT_USAGE_STAT_WORKERS, usageTasks.length)
   await Promise.all(Array.from({ length: usageWorkers }, () => usageWorker()))
 
   // The walk read every conversation under the roots it resolved, so an index
@@ -6933,7 +7650,7 @@ export async function getAggregatedUsage(customRoot?: string): Promise<Aggregate
   allTime.conversationsCount = activeInAllTime.size
 
   const byModel = Array.from(modelStats.values()).sort((a, b) => b.totalTokens - a.totalTokens)
-  return {
+  const result: AggregatedUsageStats = {
     today,
     week,
     month,
@@ -6943,6 +7660,26 @@ export async function getAggregatedUsage(customRoot?: string): Promise<Aggregate
     heatmapDays: toDailyStats(heatmapDaysMap),
     updatedAt: Date.now()
   }
+  if (
+    !hasRacyDir &&
+    !hasLinks &&
+    !hadMissingRoot &&
+    sessionMetaRevision === startMetaRev &&
+    sessionInvalidationVersion === startInvalidationVer
+  ) {
+    aggregatedUsageCache = {
+      rootsKey,
+      dayKey,
+      metaRevision: startMetaRev,
+      invalidationVersion: startInvalidationVer,
+      usageRevision: usageIndexRevision,
+      cachedAt: Date.now(),
+      dirs: walkDirs,
+      recentFiles: walkRecentFiles,
+      result
+    }
+  }
+  return result
 }
 
 /**

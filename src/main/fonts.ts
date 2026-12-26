@@ -1,10 +1,154 @@
+import { app } from 'electron'
 import { exec, execFile } from 'node:child_process'
 import { readdirSync } from 'node:fs'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
+const FONT_CACHE_FILE_NAME = 'system-fonts-cache.json'
+const FONT_CACHE_VERSION = 1
+const MAX_FONT_CACHE_BYTES = 2 * 1024 * 1024
+/** Serve cached fonts immediately while directory mtimes match; revalidate in background after 24h. */
+const FONT_CACHE_REVALIDATE_MS = 24 * 60 * 60 * 1000
+const FONT_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
+
+interface PersistedFontsCache {
+  version: 1
+  platform: NodeJS.Platform
+  signature: string
+  cachedAt: number
+  fonts: string[]
+}
+
 let fontsRequest: Promise<string[]> | null = null
+let configuredCacheDir: string | null | undefined
+let fontDiskHits = 0
+let fontOsScans = 0
+let fontWriteChain: Promise<void> = Promise.resolve()
+
+/** Override where the persistent system-fonts cache is stored (tests/benchmarks); null disables it. */
+export function configureSystemFontsCache(dir: string | null | undefined): void {
+  configuredCacheDir = dir === undefined ? undefined : dir ? path.resolve(dir) : null
+}
+
+/** Reset in-memory font cache and counters (tests and benchmarks). */
+export function resetSystemFontsCacheForTests(): void {
+  fontsRequest = null
+  fontDiskHits = 0
+  fontOsScans = 0
+}
+
+/** Wait for any pending background font cache write (tests and benchmarks). */
+export function flushSystemFontsCacheForTests(): Promise<void> {
+  return fontWriteChain
+}
+
+/** Counters for diagnostics and performance gates. */
+export function getSystemFontsStats(): { diskHits: number; osScans: number } {
+  return { diskHits: fontDiskHits, osScans: fontOsScans }
+}
+
+function resolveFontsCacheFile(): string | null {
+  if (configuredCacheDir === null) return null
+  if (typeof configuredCacheDir === 'string') return path.join(configuredCacheDir, FONT_CACHE_FILE_NAME)
+  const fromEnv = process.env.PI_DESKTOP_USER_DATA?.trim()
+  if (fromEnv) return path.join(path.resolve(fromEnv), FONT_CACHE_FILE_NAME)
+  try {
+    const userData = app?.getPath?.('userData')
+    if (typeof userData === 'string' && userData.trim()) {
+      return path.join(path.resolve(userData), FONT_CACHE_FILE_NAME)
+    }
+  } catch {
+    /* Electron app path unavailable */
+  }
+  return null
+}
+
+function watchedFontDirectories(): string[] {
+  if (process.platform === 'win32') {
+    const sysRoot = process.env.SystemRoot?.trim() || 'C:\\Windows'
+    const dirs = [path.win32.join(sysRoot, 'Fonts')]
+    const localAppData = process.env.LOCALAPPDATA?.trim()
+    if (localAppData) dirs.push(path.win32.join(localAppData, 'Microsoft', 'Windows', 'Fonts'))
+    return dirs
+  }
+  if (process.platform === 'darwin') {
+    return ['/System/Library/Fonts', '/Library/Fonts', path.join(os.homedir(), 'Library', 'Fonts')]
+  }
+  const home = os.homedir()
+  return [
+    '/usr/share/fonts',
+    '/usr/local/share/fonts',
+    path.join(home, '.local', 'share', 'fonts'),
+    path.join(home, '.fonts')
+  ]
+}
+
+async function fontDirectoriesSignature(): Promise<string> {
+  const dirs = watchedFontDirectories()
+  const stamps = await Promise.all(
+    dirs.map(async (dir) => {
+      try {
+        const info = await stat(dir)
+        return info.isDirectory() ? `${dir}@${info.mtimeMs}` : `${dir}@missing`
+      } catch {
+        return `${dir}@missing`
+      }
+    })
+  )
+  return stamps.join('|')
+}
+
+async function readFontsDiskCache(
+  file: string,
+  expectedSignature: string
+): Promise<{ fonts: string[]; stale: boolean } | null> {
+  try {
+    const info = await stat(file)
+    if (!info.isFile() || info.size <= 0 || info.size > MAX_FONT_CACHE_BYTES) return null
+    const parsed = JSON.parse(await readFile(file, 'utf8')) as Partial<PersistedFontsCache>
+    if (
+      parsed?.version !== FONT_CACHE_VERSION ||
+      parsed.platform !== process.platform ||
+      parsed.signature !== expectedSignature ||
+      typeof parsed.cachedAt !== 'number' ||
+      !Number.isFinite(parsed.cachedAt) ||
+      !Array.isArray(parsed.fonts) ||
+      parsed.fonts.length === 0
+    ) {
+      return null
+    }
+    const age = Date.now() - parsed.cachedAt
+    if (age < 0 || age > FONT_CACHE_MAX_AGE_MS) return null
+    const fonts = parsed.fonts.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    if (fonts.length === 0) return null
+    return { fonts, stale: age > FONT_CACHE_REVALIDATE_MS }
+  } catch {
+    return null
+  }
+}
+
+function writeFontsDiskCache(file: string, signature: string, fonts: string[]): void {
+  const payload = JSON.stringify({
+    version: FONT_CACHE_VERSION,
+    platform: process.platform,
+    signature,
+    cachedAt: Date.now(),
+    fonts
+  } satisfies PersistedFontsCache)
+  fontWriteChain = fontWriteChain
+    .then(async () => {
+      const temp = `${file}.${process.pid}.${Date.now()}.tmp`
+      try {
+        await mkdir(path.dirname(file), { recursive: true })
+        await writeFile(temp, payload, 'utf8')
+        await rename(temp, file)
+      } catch {
+        await unlink(temp).catch(() => {})
+      }
+    })
+    .catch(() => {})
+}
 
 const FALLBACK_FONTS = [
   'Arial',
@@ -178,18 +322,47 @@ export function querySystemFonts(): Promise<string[]> {
   return fontsRequest
 }
 
+async function scanOsFonts(): Promise<string[]> {
+  fontOsScans += 1
+  if (process.platform === 'win32') return await queryWindowsFonts()
+  if (process.platform === 'darwin') return await queryMacFonts()
+  if (process.platform === 'linux') return await queryLinuxFonts()
+  return []
+}
+
 async function loadSystemFonts(): Promise<string[]> {
-  let fonts: string[] = []
-  try {
-    if (process.platform === 'win32') {
-      fonts = await queryWindowsFonts()
-    } else if (process.platform === 'darwin') {
-      fonts = await queryMacFonts()
-    } else if (process.platform === 'linux') {
-      fonts = await queryLinuxFonts()
+  const cacheFile = resolveFontsCacheFile()
+  let signature = ''
+  if (cacheFile) {
+    signature = await fontDirectoriesSignature()
+    const cached = await readFontsDiskCache(cacheFile, signature)
+    if (cached) {
+      fontDiskHits += 1
+      if (cached.stale) {
+        // Stale-while-revalidate: serve immediately and refresh in background
+        // so rare shortcut-installed fonts outside font directories stay fresh.
+        void scanOsFonts()
+          .then((fresh) => {
+            if (fresh.length > 0) {
+              fontsRequest = Promise.resolve(fresh)
+              writeFontsDiskCache(cacheFile, signature, fresh)
+            }
+          })
+          .catch(() => {})
+      }
+      return cached.fonts
     }
+  }
+
+  let fonts: string[]
+  try {
+    fonts = await scanOsFonts()
   } catch {
     fonts = []
+  }
+
+  if (fonts.length > 0 && cacheFile && signature) {
+    writeFontsDiskCache(cacheFile, signature, fonts)
   }
 
   if (fonts.length === 0) {

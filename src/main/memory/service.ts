@@ -14,7 +14,7 @@ import { canonicalKnownPath, canonicalSessionFile } from '../pi/session-file'
 import { getSessionMeta, listSessions, openSessionFile } from '../sessions'
 import { extractFromSession, type ExtractionDeps, type ExtractionOutcome } from './extract'
 import { quotePromptData } from './prompt'
-import { sanitizeMemoryError, type MemorySessionRevision, type MemoryStore } from './store'
+import { sanitizeMemoryError, type MemorySessionRecord, type MemorySessionRevision, type MemoryStore } from './store'
 
 const DEFAULT_SETTLE_DELAY_MS = 20_000
 /** How many listed conversations are filtered between two yields. */
@@ -434,11 +434,35 @@ export class MemoryService extends EventEmitter {
     }
     if (automaticBatchCancelled()) return { ok: true, added: 0, skipped: 'Automatic memory generation was cancelled' }
     const ledger = this.store.readLedger()
+    const ledgerEntries = Object.entries(ledger.sessions)
+    const hasLedgerEntries = ledgerEntries.length > 0
+    // Pre-index ledger keys by their formatted canonical form so legacy or
+    // differently-slashed keys match in O(1) without touching disk.
+    let ledgerByKnownKey: Map<string, MemorySessionRecord> | undefined
+    if (hasLedgerEntries) {
+      ledgerByKnownKey = new Map<string, MemorySessionRecord>()
+      for (const [ledgerKey, entry] of ledgerEntries) {
+        const normalized = canonicalKnownPath(ledgerKey)
+        if (!ledgerByKnownKey.has(normalized)) ledgerByKnownKey.set(normalized, entry)
+      }
+    }
+    // `listSessions` already returns rows newest-first; ensure descending order
+    // (preserving ties stably) so we can stop scanning the moment `limit`
+    // unlearned candidates are found instead of scanning thousands of older rows.
+    let isDescending = true
+    for (let index = 1; index < listed.length; index += 1) {
+      if (listed[index]!.updatedAt > listed[index - 1]!.updatedAt) {
+        isDescending = false
+        break
+      }
+    }
+    const ordered = isDescending ? listed : [...listed].sort((a, b) => b.updatedAt - a.updatedAt)
     const sessions: SessionMeta[] = []
-    // Keep only the newest candidates without allocating and sorting the full
-    // history. Most unprocessed sessions need no additional filesystem stat.
     let scannedRows = 0
-    for (const session of listed) {
+    for (const session of ordered) {
+      if (sessions.length >= limit && session.updatedAt <= sessions[limit - 1]!.updatedAt) {
+        break
+      }
       // The listing can hold thousands of rows. Yielding between pages keeps
       // the window responsive while they are filtered, and it is a real chance
       // for the reader to clear memories or turn learning off — so the batch's
@@ -454,27 +478,26 @@ export class MemoryService extends EventEmitter {
       }
       scannedRows += 1
       if (session.messageCount < 2 || session.file.startsWith('draft:')) continue
-      // The listing enumerated this file through a folder it already resolved,
-      // so its canonical key is formatting, not disk work: `canonicalSessionFile`
-      // costs an `lstatSync` plus a `realpathSync` per row. The slow spelling is
-      // only consulted when the formatted key has no record (a ledger written
-      // through a link or an older path form).
-      const knownKey = canonicalKnownPath(session.file)
-      const record =
-        ledger.sessions[knownKey] ??
-        ledger.sessions[canonicalSessionFile(session.file)] ??
-        ledger.sessions[session.file]
+      // When the ledger is empty, no session can be skipped — avoid per-file
+      // path normalization and synchronous `canonicalSessionFile` disk lookups.
+      // When non-empty, check formatted/raw/pre-indexed keys first and only
+      // fall back to `canonicalSessionFile` for the bounded top candidates
+      // (preserving symlink/alias deduplication without an O(N) disk storm).
+      let record: MemorySessionRecord | undefined
+      if (hasLedgerEntries) {
+        const knownKey = canonicalKnownPath(session.file)
+        record =
+          ledger.sessions[knownKey] ??
+          ledger.sessions[session.file] ??
+          ledgerByKnownKey?.get(knownKey) ??
+          ledger.sessions[canonicalSessionFile(session.file)]
+      }
       if (ledgerRecordSkipsLearning(record, {
         processed: Boolean(record) && this.store.wasProcessed(session.file, undefined, record),
         skipExternalContext: this.getSettings().memorySkipExternalContext !== false
       })) continue
-      const insertion = sessions.findIndex((candidate) => session.updatedAt > candidate.updatedAt)
-      if (insertion < 0) {
-        if (sessions.length < limit) sessions.push(session)
-      } else {
-        sessions.splice(insertion, 0, session)
-        if (sessions.length > limit) sessions.pop()
-      }
+      sessions.push(session)
+      if (sessions.length >= limit) break
     }
     if (!sessions.length) {
       return { ok: true, added: 0, skipped: 'All recent conversations are already learned' }

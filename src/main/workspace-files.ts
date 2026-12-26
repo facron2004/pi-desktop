@@ -115,6 +115,7 @@ const DENIED_APP_FILES = ['im-channels.json', 'remote-access.json']
  */
 const AGENT_STORE_NAME = /^(?:auth|models|models\.desktop|mcp)\.json(?:\..+)?$/i
 const APP_STORE_NAME = /^(?:im-channels|remote-access)\.json(?:\..+)?$/i
+const ANY_STORE_NAME = /^(?:auth|models|models\.desktop|mcp|im-channels|remote-access)\.json(?:\..+)?$/i
 
 /** A folder spelling to compare by, with the same case rule as `workspacePathKey`. */
 function pathKey(target: string): string {
@@ -255,6 +256,7 @@ function endsWithFolderSegments(directory: string, segments: readonly string[]):
 }
 
 interface DeniedStoreDirectory {
+  dir: string
   key: string
   name: RegExp
 }
@@ -268,7 +270,7 @@ function deniedStoreDirectories(extraDeniedFiles: readonly string[]): DeniedStor
     const id = `${key}\u0000${name.source}`
     if (seen.has(id)) return
     seen.add(id)
-    directories.push({ key, name })
+    directories.push({ dir: path.resolve(dir), key, name })
   }
   for (const dir of agentDirectories()) add(dir, AGENT_STORE_NAME)
   const configuredUserData = process.env.PI_DESKTOP_USER_DATA?.trim()
@@ -306,6 +308,7 @@ function defaultDeniedExternalFiles(): string[] {
 export function isDeniedStorePath(target: string, extraDeniedFiles: readonly string[] = []): boolean {
   if (!path.isAbsolute(target)) return false
   const name = path.basename(target)
+  if (!ANY_STORE_NAME.test(name)) return false
   const directory = path.dirname(target)
   const directoryKey = pathKey(directory)
   for (const entry of deniedStoreDirectories(extraDeniedFiles)) {
@@ -313,6 +316,78 @@ export function isDeniedStorePath(target: string, extraDeniedFiles: readonly str
   }
   const relative = relativeAgentDirectorySegments()
   return Boolean(relative && AGENT_STORE_NAME.test(name) && endsWithFolderSegments(directory, relative))
+}
+
+/**
+ * Precomputed secret-store matcher for multi-file scans (such as workspace text
+ * search), avoiding per-file `stat` storms and repeated path normalization.
+ */
+export interface DeniedExternalChecker {
+  isDenied(targetPath: string, stats?: { dev: bigint; ino: bigint }): boolean
+}
+
+/**
+ * Snapshot the credential-store directories and file identities once for a
+ * batch scan. Every call to `checker.isDenied` is synchronous with zero disk I/O.
+ */
+export async function createDeniedExternalChecker(
+  extraDeniedFiles: readonly string[] = []
+): Promise<DeniedExternalChecker> {
+  const storeDirs = deniedStoreDirectories(extraDeniedFiles)
+  const relative = relativeAgentDirectorySegments()
+  const directoryMatchers = new Map<string, RegExp[]>()
+  const addMatcher = (key: string, pattern: RegExp): void => {
+    const existing = directoryMatchers.get(key)
+    if (!existing) {
+      directoryMatchers.set(key, [pattern])
+      return
+    }
+    if (!existing.includes(pattern)) existing.push(pattern)
+  }
+  for (const entry of storeDirs) addMatcher(entry.key, entry.name)
+
+  // Also resolve realpaths of unique store directories once so symlinked/junctioned
+  // agent or app-data directories match `realpath`-resolved target paths.
+  const uniqueDirs = [...new Set(storeDirs.map((entry) => entry.dir))]
+  const candidates = [...new Set([...defaultDeniedExternalFiles(), ...extraDeniedFiles].filter(Boolean))]
+  const deniedIdentities = new Set<string>()
+
+  await Promise.all([
+    ...uniqueDirs.map(async (dir) => {
+      try {
+        const realDir = await realpath(dir)
+        const realKey = pathKey(realDir)
+        for (const entry of storeDirs) {
+          if (entry.dir === dir) addMatcher(realKey, entry.name)
+        }
+      } catch {
+        /* a missing store directory simply has no realpath alias */
+      }
+    }),
+    ...candidates.map(async (candidate) => {
+      try {
+        const denied = await stat(candidate, { bigint: true })
+        deniedIdentities.add(`${denied.dev}:${denied.ino}`)
+      } catch {
+        /* a missing secret store is not a denial */
+      }
+    })
+  ])
+
+  return {
+    isDenied(targetPath: string, stats?: { dev: bigint; ino: bigint }): boolean {
+      if (stats && deniedIdentities.size > 0 && deniedIdentities.has(`${stats.dev}:${stats.ino}`)) {
+        return true
+      }
+      if (!targetPath || !path.isAbsolute(targetPath)) return false
+      const name = path.basename(targetPath)
+      if (!ANY_STORE_NAME.test(name)) return false
+      const directory = path.dirname(targetPath)
+      const patterns = directoryMatchers.get(pathKey(directory))
+      if (patterns && patterns.some((pattern) => pattern.test(name))) return true
+      return Boolean(relative && AGENT_STORE_NAME.test(name) && endsWithFolderSegments(directory, relative))
+    }
+  }
 }
 
 /**
@@ -329,16 +404,12 @@ export async function isDeniedExternalHandle(
   opened: BigIntStats,
   extraDeniedFiles: readonly string[] = []
 ): Promise<boolean> {
-  for (const candidate of [...defaultDeniedExternalFiles(), ...extraDeniedFiles]) {
-    if (!candidate) continue
-    try {
-      const denied = await stat(candidate, { bigint: true })
-      if (denied.dev === opened.dev && denied.ino === opened.ino) return true
-    } catch {
-      /* a missing secret store is not a denial */
-    }
-  }
-  return false
+  const candidates = [...new Set([...defaultDeniedExternalFiles(), ...extraDeniedFiles].filter(Boolean))]
+  if (candidates.length === 0) return false
+  const results = await Promise.all(
+    candidates.map((candidate) => stat(candidate, { bigint: true }).catch(() => null))
+  )
+  return results.some((denied) => denied !== null && denied.dev === opened.dev && denied.ino === opened.ino)
 }
 
 /**

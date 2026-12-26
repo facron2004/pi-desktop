@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events'
 import { Buffer } from 'node:buffer'
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import type { FileHandle } from 'node:fs/promises'
 import {
@@ -10,6 +11,7 @@ import {
   type ClearedQueuePrompt,
   type ClearedRuntimeQueue,
   type ExtensionUiResponse,
+  type PiCommand,
   type PiEvent,
   type PiState,
   type RpcTraceHint,
@@ -39,6 +41,12 @@ export class SessionFileLockError extends Error {}
 const WARM_MS = 10 * 60 * 1000
 /** How long an unclaimed startup standby stays warm before retiring on its own. */
 const STANDBY_TTL_MS = 30 * 1000
+/** Debounce after a claim or workspace switch before warming a replacement standby. */
+export const REPLENISH_STANDBY_DELAY_MS = 1_500
+/** Idle lifetime of a replenished standby before it retires automatically. */
+export const REPLENISH_STANDBY_TTL_MS = 90 * 1000
+/** Minimum free system memory required before warming a replacement standby. */
+export const REPLENISH_MIN_FREE_MEM_BYTES = Math.round(1.5 * 1024 * 1024 * 1024)
 /** Max startup status notices buffered on an unclaimed standby runtime. */
 const MAX_STANDBY_BUFFERED_EVENTS = 32
 /** Grace after Pi's own dialog timeout before the approval stops holding its session. */
@@ -142,6 +150,17 @@ export interface StandbyCwdHint {
   cwd: string
   requestedCwd?: string
   cwdRegistration?: unknown
+}
+
+export interface StandbyReplenishConfig {
+  /** Build standby options for the current active workspace, or null to skip. */
+  buildOptions: () => Promise<StandbyBootOptions | null> | StandbyBootOptions | null
+  /** Debounce delay before warming the replacement standby (defaults to 1500 ms). */
+  delayMs?: number
+  /** Idle TTL for replenished standbys (defaults to 90 s). */
+  ttlMs?: number
+  /** Optional free-memory reader (defaults to `os.freemem`). */
+  getFreeMemoryBytes?: () => number
 }
 
 interface StandbySlot {
@@ -251,6 +270,9 @@ export class SessionSupervisor extends EventEmitter {
   private standby?: StandbySlot
   /** Retired standby shutdowns still draining, awaited by full shutdown / stopCwd / CLI upgrade. */
   private readonly discardingStandbys = new Set<{ cwd: string; done: Promise<void> }>()
+  private standbyReplenisher: StandbyReplenishConfig | null = null
+  private standbyReplenishTimer?: ReturnType<typeof setTimeout>
+  private standbyReplenishEpoch = 0
   private shuttingDown = false
   private cliUpgradeInProgress = false
   private accessClock = 0
@@ -379,6 +401,125 @@ export class SessionSupervisor extends EventEmitter {
       requestedCwd: slot.requestedCwd,
       cwdRegistration: slot.cwdRegistration
     }
+  }
+
+  /**
+   * Read `get_commands` from an already-ready main runtime or ready standby
+   * matching `cwd`, avoiding a cold Pi CLI spawn for skill discovery.
+   */
+  async queryReadyRuntimeCommands(cwd: string): Promise<PiCommand[] | undefined> {
+    if (!cwd || this.shuttingDown || this.cliUpgradeInProgress) return undefined
+    let candidate: ManagedSessionRuntime | undefined
+    for (const runtime of this.runtimes.values()) {
+      const activity = this.activity.get(runtime)
+      if (
+        !runtime.isRunning ||
+        runtime.currentStatus.phase !== 'ready' ||
+        !activity ||
+        activity.role !== 'main' ||
+        activity.stopping ||
+        activity.changingSession
+      ) {
+        continue
+      }
+      if (sameWorkingDirectory(activity.cwd, cwd)) {
+        candidate = runtime
+        break
+      }
+    }
+    if (!candidate) {
+      const slot = this.standby
+      if (slot && slot.phase === 'ready' && slot.runtime.isRunning && sameWorkingDirectory(slot.cwd, cwd)) {
+        candidate = slot.runtime
+      }
+    }
+    if (!candidate) return undefined
+    try {
+      const data = await candidate.request<{ commands?: PiCommand[] }>(
+        'get_commands',
+        {},
+        5_000,
+        { sourceAction: 'skill-catalog' }
+      )
+      return Array.isArray(data?.commands) ? data.commands : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * Configure automatic debounced standby replenishment after a standby is
+   * claimed or the active workspace changes, guarded by free memory and the
+   * idle runtime cap (`MAX_IDLE_RUNTIMES`).
+   */
+  configureStandbyReplenisher(config: StandbyReplenishConfig | null): void {
+    this.cancelStandbyReplenish()
+    this.standbyReplenisher = config
+  }
+
+  /** Cancel any scheduled or in-flight standby replenishment. */
+  cancelStandbyReplenish(): void {
+    this.standbyReplenishEpoch += 1
+    if (this.standbyReplenishTimer !== undefined) {
+      clearTimeout(this.standbyReplenishTimer)
+      this.standbyReplenishTimer = undefined
+    }
+  }
+
+  /** Schedule a debounced standby preboot if replenishment is configured. */
+  scheduleStandbyReplenish(delayOverrideMs?: number): void {
+    const config = this.standbyReplenisher
+    if (!config || this.shuttingDown || this.cliUpgradeInProgress) return
+    if (process.env.PI_DESKTOP_STANDBY === '0') return
+    if (this.standbyReplenishTimer !== undefined) {
+      clearTimeout(this.standbyReplenishTimer)
+      this.standbyReplenishTimer = undefined
+    }
+    const epoch = ++this.standbyReplenishEpoch
+    const delayMs = Math.max(0, delayOverrideMs ?? config.delayMs ?? REPLENISH_STANDBY_DELAY_MS)
+    this.standbyReplenishTimer = setTimeout(() => {
+      this.standbyReplenishTimer = undefined
+      void this.runStandbyReplenish(epoch)
+    }, delayMs)
+    this.standbyReplenishTimer.unref?.()
+  }
+
+  private idleRuntimeCount(): number {
+    let count = 0
+    const seen = new Set<ManagedSessionRuntime>()
+    for (const [id, runtime] of this.runtimes) {
+      if (seen.has(runtime)) continue
+      seen.add(runtime)
+      if (this.isRuntimeIdle(id, runtime)) count += 1
+    }
+    return count
+  }
+
+  private async runStandbyReplenish(epoch: number): Promise<void> {
+    const config = this.standbyReplenisher
+    if (!config || epoch !== this.standbyReplenishEpoch) return
+    if (this.shuttingDown || this.cliUpgradeInProgress) return
+    if (process.env.PI_DESKTOP_STANDBY === '0') return
+    if (this.hasStandby()) return
+    if (this.idleRuntimeCount() >= MAX_IDLE_RUNTIMES) return
+    const freeMem = (config.getFreeMemoryBytes ?? os.freemem)()
+    if (freeMem < REPLENISH_MIN_FREE_MEM_BYTES) return
+
+    let options: StandbyBootOptions | null
+    try {
+      options = await config.buildOptions()
+    } catch {
+      return
+    }
+    if (!options || epoch !== this.standbyReplenishEpoch) return
+    if (this.shuttingDown || this.cliUpgradeInProgress) return
+    if (process.env.PI_DESKTOP_STANDBY === '0') return
+    if (this.hasStandby()) return
+    if (this.idleRuntimeCount() >= MAX_IDLE_RUNTIMES) return
+    this.prebootStandby({
+      ...options,
+      ttlMs: options.ttlMs ?? config.ttlMs ?? REPLENISH_STANDBY_TTL_MS
+    })
   }
 
   /** Wait for the current standby boot to finish (diagnostic / test helper). */
@@ -620,6 +761,7 @@ export class SessionSupervisor extends EventEmitter {
     ) return false
 
     this.cliUpgradeInProgress = true
+    this.cancelStandbyReplenish()
     try {
       const stopped = await Promise.allSettled([
         ...this.runningKeys().map((key) => this.stop(key)),
@@ -941,6 +1083,7 @@ export class SessionSupervisor extends EventEmitter {
     const elapsedMs = Math.round((performance.now() - ensureStartedAt) * 1000) / 1000
     markBoot('runtime-ready', { key: owner, ms: elapsedMs, prewarm: options.prewarm === true, standbyClaim: true })
     markBoot('ensure-claimed', { key: owner, ms: elapsedMs, prewarm: options.prewarm === true, standbyClaim: true })
+    this.scheduleStandbyReplenish()
     return { ok: true }
   }
 
@@ -1036,6 +1179,7 @@ export class SessionSupervisor extends EventEmitter {
         ms: Math.round((performance.now() - ensureStartedAt) * 100) / 100,
         prewarm: options.prewarm === true
       })
+      if (result.ok) this.scheduleStandbyReplenish()
       return result
     } finally {
       this.starting.delete(id)
@@ -1390,6 +1534,7 @@ export class SessionSupervisor extends EventEmitter {
       // Stopping every session is the app's shutdown path. The window can
       // still send IPC while other cleanup completes, so keep admission closed.
       this.shuttingDown = true
+      this.cancelStandbyReplenish()
       if (this.queueDrainTimer) {
         clearTimeout(this.queueDrainTimer)
         this.queueDrainTimer = undefined
@@ -1501,6 +1646,7 @@ export class SessionSupervisor extends EventEmitter {
   stopCwd<T>(cwd: string, afterStopped: () => T | Promise<T>): Promise<T>
   async stopCwd<T>(cwd: string, afterStopped?: () => T | Promise<T>): Promise<T | void> {
     const closing = CwdGate.key(cwd)
+    this.cancelStandbyReplenish()
     this.stoppingCwds.set(closing, (this.stoppingCwds.get(closing) ?? 0) + 1)
     try {
       const keys = new Set([...this.runtimes.keys()].filter((key) => {

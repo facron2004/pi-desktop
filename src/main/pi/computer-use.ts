@@ -1,13 +1,20 @@
+import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { TOOL_TYPES } from './tool-types'
 
 /**
  * Builds the Pi extension that adds the `computer` tool.
  *
  * The tool runs in the Pi process, not in Electron. It drives the desktop
- * through one PowerShell helper that stays warm for the life of the process:
- * the helper compiles its C# once, then answers newline-delimited JSON
- * requests on stdin. Action dispatch stays in the compiled helper to avoid
- * a PowerShell pipeline on each request.
+ * through one persistent Windows interop helper that answers newline-delimited
+ * JSON requests on stdin. On the first launch the C# interop class is compiled
+ * once with .NET Framework's `csc.exe` into a content-addressed standalone
+ * `win-desktop-<hash>.exe` (~190 ms startup vs ~1.9–7.5 s for PowerShell +
+ * `Add-Type`); while no cached binary exists yet (or if compilation is
+ * unavailable) it falls back seamlessly to the PowerShell `Add-Type` helper.
  *
  * Coordinates are pixels of the latest screenshot: the helper owns the
  * virtual-screen origin and the scale, and the model must not copy window
@@ -22,20 +29,117 @@ export function computerUseHelperScript(): string {
   return HELPER_SCRIPT
 }
 
+/** Where Electron stores the cached precompiled Computer Use helper binary. */
+export function computerUseCacheDir(userData: string): string {
+  return path.join(userData, 'computer-use')
+}
+
+function defaultComputerUseCacheDir(): string {
+  const fromEnv = process.env.PI_DESKTOP_COMPUTER_CACHE_DIR?.trim()
+  return fromEnv ? path.resolve(fromEnv) : path.join(os.tmpdir(), 'pi-desktop-computer-use')
+}
+
+function findCscCompiler(): string | undefined {
+  if (process.platform !== 'win32') return undefined
+  const windir = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows'
+  const candidates = [
+    path.join(windir, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
+    path.join(windir, 'Microsoft.NET', 'Framework', 'v4.0.30319', 'csc.exe')
+  ]
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate
+  }
+  return undefined
+}
+
+const precompileInFlight = new Map<string, Promise<string | null>>()
+
+/**
+ * Compile the standalone `win-desktop-<hash>.exe` helper into `cacheDir` once.
+ * Returns the cached executable path if present or compiled, or `null` when
+ * running off Windows or when `csc.exe` cannot compile it.
+ */
+export async function precompileComputerUseHelper(cacheDir?: string): Promise<string | null> {
+  if (process.platform !== 'win32') return null
+  const dir = cacheDir ? path.resolve(cacheDir) : defaultComputerUseCacheDir()
+  const exePath = path.join(dir, COMPUTER_HELPER_EXE_NAME)
+  if (existsSync(exePath)) return exePath
+
+  const existing = precompileInFlight.get(exePath)
+  if (existing) return existing
+
+  const task = new Promise<string | null>((resolve) => {
+    const csc = findCscCompiler()
+    if (!csc) {
+      resolve(null)
+      return
+    }
+    const stamp = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    const csFile = path.join(dir, `win-desktop-${stamp}.cs`)
+    const tmpExe = path.join(dir, `win-desktop-${stamp}.tmp.exe`)
+    try {
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(csFile, STANDALONE_CSHARP, 'utf8')
+    } catch {
+      resolve(null)
+      return
+    }
+    execFile(
+      csc,
+      [
+        '/nologo',
+        '/target:exe',
+        '/optimize+',
+        '/platform:anycpu',
+        '/r:System.Drawing.dll',
+        '/r:System.Web.dll',
+        '/r:System.Web.Extensions.dll',
+        '/r:System.Windows.Forms.dll',
+        `/out:${tmpExe}`,
+        csFile
+      ],
+      { windowsHide: true, timeout: 30_000 },
+      (error) => {
+        try { unlinkSync(csFile) } catch { /* best-effort cleanup */ }
+        if (error) {
+          try { unlinkSync(tmpExe) } catch { /* best-effort cleanup */ }
+          resolve(null)
+          return
+        }
+        try {
+          if (!existsSync(exePath)) renameSync(tmpExe, exePath)
+          else unlinkSync(tmpExe)
+          resolve(existsSync(exePath) ? exePath : null)
+        } catch {
+          try { unlinkSync(tmpExe) } catch { /* best-effort cleanup */ }
+          resolve(existsSync(exePath) ? exePath : null)
+        }
+      }
+    )
+  }).finally(() => {
+    precompileInFlight.delete(exePath)
+  })
+
+  precompileInFlight.set(exePath, task)
+  return task
+}
+
 export function computerUseExtension(): string {
-  return `import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+  return `import { execFile, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 ${TOOL_TYPES}
 
 const SCRIPT = ${JSON.stringify(HELPER_SCRIPT)};
+const STANDALONE_SOURCE = ${JSON.stringify(STANDALONE_CSHARP)};
+const HELPER_EXE_NAME = ${JSON.stringify(COMPUTER_HELPER_EXE_NAME)};
 const START_TIMEOUT_MS = 30000;
 const REQUEST_TIMEOUT_MS = 20000;
 const MAX_LINE_CHARS = 24 * 1024 * 1024;
 // A helper nobody has asked anything for five minutes is stopped; the next
 // agent start warms a new one while the model is still thinking. Without this
-// a conversation that used the desktop once would hold a PowerShell process
+// a conversation that used the desktop once would hold a helper process
 // for as long as it stays open.
 const IDLE_TIMEOUT_MS = 5 * 60 * 1000;
 
@@ -45,6 +149,76 @@ let tail = Promise.resolve();
 let requestSeq = 0;
 let generation = 0;
 let idleTimer;
+let exeBroken = false;
+let compileChild = null;
+
+function cachedExePath() {
+  if (process.platform !== 'win32') return null;
+  const envDir = process.env.PI_DESKTOP_COMPUTER_CACHE_DIR;
+  const cacheDir = envDir && envDir.trim() ? resolve(envDir.trim()) : join(tmpdir(), 'pi-desktop-computer-use');
+  return join(cacheDir, HELPER_EXE_NAME);
+}
+
+function findCscPath() {
+  const windir = process.env.SystemRoot || process.env.WINDIR || 'C:\\\\Windows';
+  const candidates = [
+    join(windir, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
+    join(windir, 'Microsoft.NET', 'Framework', 'v4.0.30319', 'csc.exe')
+  ];
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+function warmCompiledExe() {
+  if (compileChild || exeBroken || process.platform !== 'win32') return;
+  const exePath = cachedExePath();
+  if (!exePath || existsSync(exePath)) return;
+  const csc = findCscPath();
+  if (!csc) return;
+  const cacheDir = dirname(exePath);
+  const stamp = process.pid + '-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+  const csFile = join(cacheDir, 'win-desktop-' + stamp + '.cs');
+  const tmpExe = join(cacheDir, 'win-desktop-' + stamp + '.tmp.exe');
+  try {
+    mkdirSync(cacheDir, { recursive: true });
+    writeFileSync(csFile, STANDALONE_SOURCE, 'utf8');
+  } catch {
+    return;
+  }
+  const child = execFile(
+    csc,
+    [
+      '/nologo',
+      '/target:exe',
+      '/optimize+',
+      '/platform:anycpu',
+      '/r:System.Drawing.dll',
+      '/r:System.Web.dll',
+      '/r:System.Web.Extensions.dll',
+      '/r:System.Windows.Forms.dll',
+      '/out:' + tmpExe,
+      csFile
+    ],
+    { windowsHide: true, timeout: 30000 },
+    (error) => {
+      if (compileChild === child) compileChild = null;
+      try { unlinkSync(csFile); } catch {}
+      if (error) {
+        try { unlinkSync(tmpExe); } catch {}
+        return;
+      }
+      try {
+        if (!existsSync(exePath)) renameSync(tmpExe, exePath);
+        else unlinkSync(tmpExe);
+      } catch {
+        try { unlinkSync(tmpExe); } catch {}
+      }
+    }
+  );
+  compileChild = child;
+}
 
 function abortError() {
   return new Error('Computer Use was aborted');
@@ -65,6 +239,7 @@ function retireSession(current, error) {
 }
 
 function stopSession(current, error = new Error('Computer Use helper stopped')) {
+  current.stopped = true;
   if (session !== current) return;
   retireSession(current, error);
   try { current.child.kill(); } catch {}
@@ -90,6 +265,7 @@ function finishLine(current, line) {
       stopSession(current, error);
       return;
     }
+    current.readySeen = true;
     current.readyNow();
     armIdle();
     return;
@@ -117,25 +293,43 @@ function onOutput(current, chunk) {
   }
 }
 
-async function startHelper() {
-  if (session) return session.ready;
-  const dir = mkdtempSync(join(tmpdir(), 'pi-computer-'));
-  const file = join(dir, 'computer.ps1');
+function launchSession(exePath) {
+  let dir = null;
   let child;
   try {
-    writeFileSync(file, SCRIPT, 'utf8');
-    child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', file], {
-      windowsHide: true,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      env: process.env
-    });
+    if (exePath) {
+      child = spawn(exePath, [], {
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: process.env
+      });
+    } else {
+      dir = mkdtempSync(join(tmpdir(), 'pi-computer-'));
+      const file = join(dir, 'computer.ps1');
+      writeFileSync(file, SCRIPT, 'utf8');
+      child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', file], {
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: process.env
+      });
+    }
   } catch (error) {
-    try { rmSync(dir, { recursive: true, force: true }); } catch {}
+    if (dir) {
+      try { rmSync(dir, { recursive: true, force: true }); } catch {}
+    }
+    if (exePath) {
+      exeBroken = true;
+      try { unlinkSync(exePath); } catch {}
+      return launchSession(null);
+    }
     throw error;
   }
   const current = {
     child,
     dir,
+    exePath,
+    readySeen: false,
+    stopped: false,
     buffer: '',
     stderr: '',
     pending: new Map(),
@@ -162,25 +356,64 @@ async function startHelper() {
   current.ready.catch(() => {});
   const onExit = () => stopSession(current);
   process.once('exit', onExit);
+  const handleFailure = (error) => {
+    if (session === current && current.exePath && !current.readySeen && !current.stopped) {
+      // Cached binary failed before coming ready (e.g. corrupt or blocked):
+      // transparently fall back to PowerShell so this call still succeeds.
+      exeBroken = true;
+      const brokenExe = current.exePath;
+      current.exePath = null;
+      current.stopped = true;
+      session = undefined;
+      try { current.child.kill(); } catch {}
+      try { unlinkSync(brokenExe); } catch {}
+      try {
+        const fallback = launchSession(null);
+        fallback.ready.then(current.readyNow, current.failReady);
+      } catch (fallbackError) {
+        current.failReady(fallbackError);
+      }
+      return;
+    }
+    stopSession(current, error);
+  };
   child.stdout.setEncoding('utf8');
   child.stderr.setEncoding('utf8');
   child.stdout.on('data', (chunk) => onOutput(current, chunk));
   child.stderr.on('data', (chunk) => {
     current.stderr = (current.stderr + chunk).slice(-16000);
   });
-  child.stdin.on('error', (error) => stopSession(current, error));
-  child.on('error', (error) => stopSession(current, error));
+  child.stdin.on('error', (error) => handleFailure(error));
+  child.on('error', (error) => handleFailure(error));
   child.once('close', () => {
     process.removeListener('exit', onExit);
     const detail = current.stderr.trim();
-    retireSession(current, new Error(detail || 'Computer Use helper stopped'));
-    try { rmSync(current.dir, { recursive: true, force: true }); } catch {}
+    if (session === current && current.exePath && !current.readySeen && !current.stopped) {
+      handleFailure(new Error(detail || 'Computer Use helper stopped'));
+    } else {
+      retireSession(current, new Error(detail || 'Computer Use helper stopped'));
+    }
+    if (current.dir) {
+      try { rmSync(current.dir, { recursive: true, force: true }); } catch {}
+    }
   });
-  return current.ready;
+  return current;
+}
+
+async function startHelper() {
+  if (session) return session.ready;
+  const exePath = cachedExePath();
+  const useExe = !exeBroken && Boolean(exePath) && existsSync(exePath);
+  if (!useExe) warmCompiledExe();
+  return launchSession(useExe ? exePath : null).ready;
 }
 
 function shutdown() {
   generation += 1;
+  if (compileChild) {
+    try { compileChild.kill(); } catch {}
+    compileChild = null;
+  }
   if (session) stopSession(session);
 }
 
@@ -398,20 +631,14 @@ export default function (pi) {
 }
 
 /**
- * PowerShell hosts the Windows interop class. Its compiled request loop
- * reads and writes one line per message.
+ * The Windows interop C# class shared by the precompiled `win-desktop.exe`
+ * helper and the PowerShell `Add-Type` fallback.
  *
  * A screenshot is captured straight into a 32-bit DIB under the screen DC with
  * one `StretchBlt` (COLORONCOLOR), then encoded to JPEG from those pixels.
  * Quality 95 preserves text legibility while keeping the image small.
  */
-const HELPER_SCRIPT = `
-$ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-[Console]::InputEncoding = [System.Text.Encoding]::UTF8
-Add-Type -ReferencedAssemblies System.Drawing,System.Web,System.Web.Extensions,System.Windows.Forms -TypeDefinition @"
-using System;
+const HELPER_CSHARP = `using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
@@ -751,7 +978,29 @@ public class WinDesktop {
       }
     }
   }
+}`
+
+const STANDALONE_CSHARP = `${HELPER_CSHARP}
+public class WinDesktopProgram {
+  [STAThread]
+  public static void Main() {
+    Console.OutputEncoding = new UTF8Encoding(false);
+    Console.InputEncoding = new UTF8Encoding(false);
+    WinDesktop.Run();
+  }
 }
+`
+
+const COMPUTER_HELPER_HASH = createHash('sha256').update(STANDALONE_CSHARP).digest('hex').slice(0, 16)
+export const COMPUTER_HELPER_EXE_NAME = `win-desktop-${COMPUTER_HELPER_HASH}.exe`
+
+const HELPER_SCRIPT = `
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+[Console]::InputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -ReferencedAssemblies System.Drawing,System.Web,System.Web.Extensions,System.Windows.Forms -TypeDefinition @"
+${HELPER_CSHARP}
 "@
 [WinDesktop]::Run()
 `
