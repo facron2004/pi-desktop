@@ -27,8 +27,8 @@ async function probe() {
   const median = (samples) => samples.sort((a, b) => a - b)[Math.floor(samples.length / 2)]
   const results = []
   box.focus()
-  for (const lines of [1, 1000, 10000]) {
-    const text = '检查日志\n' + 'worker 12 | task finished in 35 ms\n'.repeat(lines - 1) + '请分析'
+  for (const lines of [2, 1001, 10001]) {
+    const text = '检查日志\n' + 'worker 12 | task finished in 35 ms\n'.repeat(lines - 2) + '请分析'
     replace(text)
     await frame()
     await frame()
@@ -49,7 +49,7 @@ async function probe() {
         if (box.value !== expected || draft()?.text !== expected) throw new Error('Lost edit in ' + op)
       }
     }
-    if (lines > 1 && (box.scrollHeight - box.clientHeight - box.scrollTop > 2 ||
+    if (lines > 5 && (box.scrollHeight - box.clientHeight - box.scrollTop > 2 ||
         box.clientHeight > Math.ceil(parseFloat(getComputedStyle(box).maxHeight)))) {
       throw new Error('Long draft no longer capped or caret scrolled out of view')
     }
@@ -59,6 +59,30 @@ async function probe() {
   await new Promise((resolve) => setTimeout(resolve, 600))
   const saved = JSON.parse(localStorage.getItem('pi-desktop.composer-drafts.v1'))
   if (saved?.drafts[key]?.text !== box.value) throw new Error('Saved draft is stale')
+  if (box.defaultValue.length) throw new Error('Typing copied the draft to defaultValue')
+  // A replacement inside a long draft must leave the caret at that edit.
+  box.setSelectionRange(1, 3)
+  document.execCommand('insertText', false, '中')
+  await frame()
+  if (box.selectionStart !== 2 || box.selectionEnd !== 2 || box.value !== draft()?.text ||
+      !box.value.startsWith('检中志')) throw new Error('Selection replacement moved the caret')
+  store.getState().clearDraft(key)
+  await frame()
+  if (box.value) throw new Error('Clearing a draft left stale text')
+  store.setState({ commands: [{ source: 'app', name: 'image' }] })
+  await frame()
+  replace('/image off')
+  await frame()
+  if (box.value || draft()?.text) throw new Error('An empty command left its token in the box')
+  store.getState().updateDraft(key, { text: '', history: ['历史草稿'] })
+  await frame()
+  box.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+  await frame()
+  if (box.value !== '历史草稿' || draft()?.text !== box.value) throw new Error('History did not restore')
+  const composingEnter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing: true })
+  box.dispatchEvent(composingEnter)
+  await frame()
+  if (box.value !== '历史草稿' || store.getState().isStreaming) throw new Error('IME Enter submitted the draft')
   replace('正文\n@"C:/test folder/文档.txt"\n结尾')
   await frame()
   await frame()
@@ -68,6 +92,14 @@ async function probe() {
   replace('短句')
   await frame()
   if (box.clientHeight >= results[2].height) throw new Error('Box failed to shrink')
+  const other = 'draft:input-check'
+  store.getState().updateDraft(other, { text: '另一条草稿' })
+  store.setState({ draftId: other })
+  await frame()
+  if (document.querySelector('.composer__input')?.value !== '另一条草稿') throw new Error('Draft switch failed')
+  store.setState({ draftId: key })
+  await frame()
+  if (document.querySelector('.composer__input')?.value !== '短句') throw new Error('Original draft lost')
   return results
 }
 

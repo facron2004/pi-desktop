@@ -79,6 +79,22 @@ under load, which is why the gate holds counts where a count exists.
 | first-conversation startup (`runtime:ensure` → live Pi `get_state`), cold vs startup standby | 613–883 ms (1 Pi spawn) | **0.20–0.23 ms** IPC / **0.09–0.12 ms** supervisor (**0 spawns**) | **2 981–4 062x** (IPC) / **5 026–7 708x** (supervisor) |
 | the same claim on a memory-rich machine (a 200-entry store, `memoriesEnabled`) | re-rendered the whole store into the first chat (**~1.0–1.2 ms** through IPC, `promptFor` alone 0.58 ms) | **0.21–0.39 ms (2,387–4,349×)** (the summary cache; the settings stat is off the claim path) | `first-chat-startup.mjs` (memory leg, gated) |
 | the storage page's measurement, a real profile (a 16 111-file Pi CLI tree) | 17.2–19.8 s | **4.8 s cold, 30–37 ms after the first reading** | 2–4x, then ~150x |
+| skill command discovery (`discoverSkillCommands`, 12-skill fixture) | 958.2 ms (1 Pi RPC spawn) | **24.0 ms** cold disk scan (0 spawns) / **0.38 ms** validated cache | **40x** / **2 513x** (`pi-git-fastpaths.mjs`) |
+| 2nd new chat startup (replenishable standby vs cold Pi CLI spawn) | 897.6 ms (1 Pi spawn) | **0.26 ms** (0 inline spawns, verified live `get_state`) | **3 408x** (`pi-git-fastpaths.mjs`) |
+| pull-request probe on non-git / zero-remote repo | 1 050.6 ms (`gh pr view`) | **3.76 ms** disk precheck (0 spawns) | **280x** (`pi-git-fastpaths.mjs`) |
+| `git-diff-tree` 4 MB chunked scan / patch open after metadata | 2 130.5 ms string concat | **14.98 ms** Buffer[] framing (**0** extra reads on patch open) | **142x** (`pi-git-fastpaths.mjs`) |
+| Side Chat `inspectChanges` (session scope) | 364.8 ms (`git status`) | **4.95 ms** from `mainMirror` (0 git spawns) | **74x** (`pi-git-fastpaths.mjs`) |
+| Computer Use cold helper boot (PowerShell `Add-Type` vs cached `win-desktop.exe`) | 1 591.3 ms | **208–525 ms** (`csc.exe` compiled once) | **3–7x** (`pi-git-fastpaths.mjs`) |
+| workspace text search secret-store check (2 400 files) | 232.5 ms conc-8 / 4.38 s serial | **4.65 ms** batch snapshot (0 per-file stats) | **50x** / **~940x** (`main-fastpaths.mjs`) |
+| `MemoryService.generate` candidate selection (600 sessions, `limit = 4`) | 403.8 ms (600 path resolutions) | **8.19 ms** end-to-end (**4** path misses) | **49x** (`main-fastpaths.mjs`) |
+| Windows editor launch resolution (`editorLaunchSpec`) & system fonts cache | 335 ms `where.exe` / 283–1 067 ms `reg.exe` | **0.28 ms** cached editor (0 spawns) / **11.3 ms** disk-cached fonts | **1 196x** / **25–87x** (`main-fastpaths.mjs`) |
+| `getAggregatedUsage` warm repeat (1 000 settled sessions) | 532.2 ms cold | **0.54 ms** stat-validated aggregate cache (0 opens) | **992x** (`main-fastpaths.mjs`) |
+| `searchSessions` repeat miss (>512 small files: 1 000 sessions) | 509.1 ms (re-read past 512 cap) | **3.98 ms**, 0 disk reads, 1 000 cached texts | **128x** (`main-fastpaths.mjs`) |
+| `sameJsonBounded` on 500 KB tool details (early diff / over-cap) | 2 232 µs double `JSON.stringify` | **0.29 µs** early diff / **21.5 µs** over-cap | **5 269–7 832x** / **110x** (`renderer-fastpaths.mjs`) |
+| in-thread code-block search highlight (15k segments × 500 matches) | 159.9 ms O(S·R) | **94.4 µs** O(R log S) binary search | **1 694–2 609x** (`renderer-fastpaths.mjs`) |
+| Sidebar attention signature & empty-archive filter (6 000 sessions) | 7 798 µs / 5 379 µs | **4.62 µs** (0 file reads) / **4.53 µs** | **1 401–1 861x** / **1 109–1 279x** (`renderer-fastpaths.mjs`) |
+| incremental `sessionMetrics` (400 turns / 1 600 items, live tool update) | 29.8 ms full scan | **20.6 µs** prefix snapshot + cached timing sums | **877–1 447x** (`renderer-fastpaths.mjs`) |
+| Launcher action assembly (6 000 sessions, 24 projects) & ANSI log (380 KB) | 4 044 µs / 13.9 ms | **45.8 µs** / **2.05 ms** parse (**1.42 ms** strip) | **88–115x** / **6.8–9.7x** (`renderer-fastpaths.mjs`) |
 
 The gate (`node scripts/perf/run.mjs`) holds each of these where a count exists;
 the sections below say what each one protects and why it was built.
@@ -2984,6 +3000,91 @@ was measured once, on an otherwise busy machine where noted.
   ~10 ms off the turn's path, at the cost of durability for a mark that only
   says "this revision was already considered".
 
+## Fast-path sweep: main process, Pi/git, and renderer
+
+A full-stack pass targeted fixed-overhead subprocess spawns, repeated full-library
+scans, quadratic buffer/DOM loops, and redundant selector passes across all three
+layers, backed by three new deterministic instruments in `npm run perf`.
+
+### Main process (`scripts/perf/main-fastpaths.mjs`)
+
+- **Batch secret-store snapshot (`src/main/workspace-files.ts`)**: `createDeniedExternalChecker`
+  snapshots credential-store directories (including realpaths) and `(dev, ino)`
+  identities once per search batch instead of stat-ing every store per file,
+  cutting 2 400-file checks from **232.5 ms** (conc-8, ~4.38 s serial) to
+  **4.65 ms** (**50×** / ~940×) while preserving Non-negotiable #9.
+- **Memory candidate early pruning (`src/main/memory/service.ts`)**: `generateInternal`
+  pre-indexes `ledger.sessions` by `canonicalKnownPath`, iterates in descending
+  `updatedAt` order, and stops at `limit` — resolving **4** paths instead of 600
+  (**403.8 ms → 8.19 ms**, **49×**, scaling linearly to >3 000× at 6 000 sessions).
+- **Zero-`where.exe` editor/icon resolution & persisted font cache (`editor-launch.ts`, `native-icons.ts`, `fonts.ts`)**:
+  `findWindowsCommandInPath` scans drive-qualified/UNC `PATH` directories directly
+  (dropping `.` and drive-root-relative `\bin` to preserve CWD-hijack defense)
+  with a stat-validated template cache (**335 ms `where.exe` → 4.11 ms cold / 0.28 ms warm**, **1 196×**);
+  `nativeAppIcons` persists resolved binaries and 24h-TTL negative entries (`0`
+  warm PATH scans / icon loads); `querySystemFonts` persists OS font queries keyed
+  by font-directory mtimes (**283–1 067 ms → 11.3–12.3 ms**, **25–87×**).
+- **Session usage, delta listing, and search caches (`src/main/sessions.ts`)**:
+  `getAggregatedUsage` eliminates per-folder `realpath`s via root-dirent proof,
+  keys regular files with `canonicalChildPath`, runs 16 warm `lstat` workers
+  (cold parses bounded by `withMetaParseSlot`), and serves a 30 s stat-validated
+  aggregate cache guarded by directory `(mtimeNs, ctimeNs, ino)`, 25 ms racy-mtime,
+  60 s `recentFiles` append recheck, local midnight `dayKey`, and an unconditional
+  `sessionInvalidationVersion` (**532.2 ms → 0.54 ms**, **992×**, 0 opens).
+  `listSessions` adds a stat-validated global delta fast path (**44.4 ms → 11.5 ms**
+  for 1 000 sessions; **15 ms** / `0` `knownPathCalls` for 6 300 in `session-list.mjs`).
+  `searchSessions` drops the 512-file `searchTextCache` count cap (keeping the
+  64 MB byte budget), caches validated candidates across keystrokes, and skips
+  large `toolResult`/`bashExecution` JSONL lines before `JSON.parse` via an
+  anchored prefix guard (**509.1 ms → 3.98 ms**, **128×**, 0 disk reads across
+  1 000 small conversations).
+
+### Pi runtime, git, and IPC (`scripts/perf/pi-git-fastpaths.mjs`)
+
+- **4-tier skill command catalog (`command-catalog.ts`, `supervisor.ts`, `ipc.ts`)**:
+  serves stat-validated in-memory/disk snapshots (`skill-catalog-cache.json`),
+  reuses ready runtimes/standbys, scans skills directly from disk matching Pi CLI
+  precedence/trust/gitignore rules (43/43 parity against bundled Pi CLI), and
+  falls back to RPC only when needed (**958.2 ms → 24.0 ms disk [40×] → 0.38 ms cache [2 513×]**, 0 spawns).
+- **Replenishable standby runtime (`supervisor.ts`, `ipc.ts`)**: debounced 1.5 s
+  standby replenishment (90 s TTL, 1.5 GiB free-memory guard, `MAX_IDLE_RUNTIMES`
+  cap, `settings:patch` invalidation) eliminates cold spawns on 2nd+ new chats
+  (**897.6 ms → 0.26 ms**, **3 408×**, 0 inline spawns).
+- **Git, PR, Computer Use, and mirror/context fast paths**: `pull-request.ts`
+  prechecks `.git` config/HEAD on disk (**1 050.6 ms → 3.76 ms**, **280×**, 0 `gh`
+  spawns on non-git/no-remote/detached checkouts); `computer-use.ts` compiles a
+  content-addressed `[STAThread]` `win-desktop.exe` once via `csc.exe` with
+  PowerShell fallback (**1 591.3 ms → 208–525 ms**, **3–7×**); `side-chat-bridge.ts`
+  answers `inspectChanges({ scope: 'session' })` from `mainMirror` (**364.8 ms → 4.95 ms**, **74×**, 0 git spawns);
+  `git-diff-tree.ts` switches to `Buffer[]` chunk framing (**2 130.5 ms → 14.98 ms**, **142×**, 0 extra reads on patch open);
+  `main-mirror.ts` caches cold session reads by `(dev, ino, mtimeNs, size)`; and
+  `context-breakdown.ts` skips per-message `measure()` when `ctx.getContextUsage().tokens`
+  is already known (**0.312 ms → 0.052 ms**, **6×**).
+
+### Renderer & remote UI (`scripts/perf/renderer-fastpaths.mjs`)
+
+- **Launcher & Sidebar selectors (`Launcher.tsx`, `Sidebar.tsx`, `live-sessions.ts`, `projects.ts`, `sidebar-view.ts`)**:
+  indexed `sessionByPath`/`sessionIndex` lookups, early-exit top-5 Launcher scan,
+  decoupled `overlayProjectsWithLiveSessions`, and empty-archive fast path cut
+  6 000-session Launcher assembly **4 044 µs → 45.8 µs** (**88–115×**), Sidebar
+  attention **7 798 µs → 4.62 µs** (**1 401–1 861×**, 0 warm file reads), and
+  empty-archive filtering **5 379 µs → 4.53 µs** (**1 109–1 279×**).
+- **Bounded JSON comparison & incremental metrics (`reuse-items.ts`, `session-metrics.ts`, `useAppStore.ts`, `CommandsPanel.tsx`)**:
+  `sameJsonBounded` replaces double `JSON.stringify` while preserving exact JSON
+  equivalence (**2 232 µs → 0.29 µs** early diff, **5 269–7 832×**; **21.5 µs**
+  over-cap, **110×**); splitting pure tool progress onto `activeToolProgressRevision`
+  stops waking 7 non-progress panels on bash chunks; and prefix-checkpointed
+  `summarizeItems` + cached timing aggregates cut 400-turn live updates
+  **29.8 ms → 20.6 µs** (**877–1 447×**).
+- **In-thread search, prompt fold containment, remote UI & ANSI (`code-search.ts`, `Markdown.tsx`, `Thread.tsx`, `user-prompt-fold.ts`, `ansi.ts`, `src/remote/`)**:
+  O(R log S) binary-search `collectSegmentHighlightSlices` preserves `.md mark`
+  document order (**159.9 ms → 94.4 µs**, **1 694–2 609×**); per-turn
+  `SearchContext` isolates non-matching turns; conservative `mayOverflowPromptFold`
+  + shared `ResizeObserver` protects `.turn { content-visibility: auto }`;
+  `ProjectView` / `ConversationDrawer` memoize workspace run maps and paginate
+  rows; and `indexOf(ESC)` `parseAnsi`/`stripAnsi` runs **6.7–9.7×** faster on
+  380 KB logs.
+
 ## Closed leads
 
 Each of these looked like a problem and was measured to be one. They are
@@ -3079,6 +3180,9 @@ times the measured headroom where only a number can be measured:
 | `hydrate-payload` | a reopened conversation carries a preview of every long tool output, and the full text is read back exactly | every long result previewed (20 of 20), at least 8x smaller (31x), and the fetched text is the recorded one |
 | `tool-output-batch` | the rows that open together read their conversation once, and every row is the recorded text | 1 request for 12 rows against 12 (6.4x, 2 physical passes against 15), every text exact, an unknown id absent |
 | `search-index-launch` | a launch's content search scans no conversation its sidecars already hold, the query after it opens no sidecar, and the warm makes the first query read none | 0 conversations scanned (44 ms against 200 ms while building), 0 sidecars opened by the next query (11 ms), a warm of 8 sidecars in 85 ms and a first query of 5 ms with 0 conversations read |
+| `main-fastpaths` | batch secret-store checking, O(limit) memory pruning, zero-`where.exe` editor/icon caches, disk-cached fonts, and stat-validated usage/delta/search caches | batch secret checker >= 10x (50x), memory `pathMisses <= 8` (4), 0 warm icon PATH scans/loads, 1 000 small sessions cached in `searchTextCache` with 0 repeat reads, usage cache >= 25x (992x) and search repeat >= 10x (128x) |
+| `pi-git-fastpaths` | 4-tier skill catalog, replenishable 2nd-chat standby, PR disk precheck, Buffer[] diff-tree framing, and known-total context breakdown skip | 0 spawns on disk/cache skill lookups and 2nd standby chat (>= 50x; baseline 3 408x), PR precheck <= 50 ms (3.76 ms), 0 extra reads on commit patch open, diff-tree 4 MB >= 10x (142x), context breakdown >= 2x (6x) |
+| `renderer-fastpaths` | Sidebar/Launcher indexed selectors, bounded structural `sameJsonBounded`, O(R log S) code highlight, incremental `sessionMetrics`, and ANSI scan | 0 warm file-field reads in sidebar attention (>= 50x; baseline 1 401–1 861x), archiveEmpty >= 50x (1 109–1 279x), `sameJson` early diff >= 100x (5 269–7 832x), code highlight >= 50x (1 694–2 609x), `sessionMetrics` >= 50x (877–1 447x), ANSI >= 2x (6.7–9.7x) |
 
 One more gate runs beside them, in the `ui` job that already builds the app:
 `scripts/perf/long-session.mjs` holds the transcript's **node counts** — the
@@ -3127,6 +3231,9 @@ node scripts/perf/usage-index.mjs      # the Usage page, and the index a launch 
 node scripts/perf/search-index-launch.mjs # a launch's content search over its sidecars
 node scripts/perf/hydrate-payload.mjs   # a reopened conversation's bridge copy, and the fetch back
 node scripts/perf/tool-output-batch.mjs # expanded rows: one read of the conversation against one per row
+node scripts/perf/main-fastpaths.mjs     # main-process fast paths: secret checker, memory pruning, editor/icons/fonts, usage/search/delta caches
+node scripts/perf/pi-git-fastpaths.mjs   # Pi/git fast paths: skill catalog, replenishable standby, PR precheck, win-desktop.exe, diff-tree, context breakdown
+node scripts/perf/renderer-fastpaths.mjs # renderer fast paths: Launcher/Sidebar selectors, sameJsonBounded, code highlight, incremental sessionMetrics, ANSI
 node scripts/perf/launch-ipc.mjs        # a launch's main-process handlers, as a timeline (needs npm run build)
 ```
 

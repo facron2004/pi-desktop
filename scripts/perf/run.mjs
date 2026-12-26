@@ -890,6 +890,99 @@ const CHECKS = [
       }
       return page.ms * 1.5 <= full.ms ? null : `the page was only ${(full.ms / Math.max(1, page.ms)).toFixed(1)}x cheaper`
     }
+  },
+  {
+    name: 'main-fastpaths',
+    script: 'main-fastpaths.mjs',
+    budget: 'batch secret checker >= 10x, memory pruning resolves <= 8 paths for limit=4, warm icons scan 0 PATHs and extract 0 icons, 1,000 small sessions stay in searchTextCache, usage cache >= 25x and search repeat >= 10x',
+    baseline: 'deniedExternalChecker 50x (4.65 ms vs 232.5 ms conc-8), memory pathMisses=4 (49x), editor warm 0.28 ms vs 335 ms where.exe (1,196x), fonts disk cache 25x, usage cache 0.54 ms vs 532 ms (992x), search repeat 3.98 ms vs 509 ms (128x)',
+    check: (data) => {
+      if (!(data.deniedExternalChecker?.speedupX >= 10)) {
+        return `deniedExternalChecker speedup ${data.deniedExternalChecker?.speedupX}x`
+      }
+      if (!(data.memoryGeneratePruning?.pathMisses <= 8)) {
+        return `memoryGeneratePruning resolved ${data.memoryGeneratePruning?.pathMisses} paths`
+      }
+      if (data.editorAndIcons?.iconsWarmPathScans !== 0 || data.editorAndIcons?.iconsWarmLoads !== 0) {
+        return `warm icons ran ${data.editorAndIcons?.iconsWarmPathScans} PATH scans / ${data.editorAndIcons?.iconsWarmLoads} loads`
+      }
+      if (!(data.sessions?.searchCachedEntries >= data.sessions?.conversations)) {
+        return `searchTextCache held ${data.sessions?.searchCachedEntries} of ${data.sessions?.conversations} sessions`
+      }
+      if (!(data.sessions?.usageSpeedupX >= 25)) {
+        return `usageWarmCached speedup ${data.sessions?.usageSpeedupX}x`
+      }
+      if (!(data.sessions?.searchSpeedupX >= 10)) {
+        return `searchMiss2 speedup ${data.sessions?.searchSpeedupX}x`
+      }
+      return null
+    },
+    describe: (data) =>
+      `denied ${data.deniedExternalChecker?.speedupX}x, memory ${data.memoryGeneratePruning?.pathMisses} misses, usage ${data.sessions?.usageSpeedupX}x, search ${data.sessions?.searchSpeedupX}x`
+  },
+  {
+    name: 'pi-git-fastpaths',
+    script: 'pi-git-fastpaths.mjs',
+    budget: 'skill catalog spawns 0 processes on disk/cache hits, replenished 2nd chat spawns 0 processes (>= 50x), PR precheck stays under 50 ms, diff-tree buffer framing >= 10x with 0 extra patch reads, and context breakdown known-total skip >= 2x',
+    baseline: 'skill cache 0.38 ms vs 958 ms RPC (2,513x), replenished 2nd chat 0.26 ms vs 898 ms (3,408x), PR precheck 3.76 ms vs 1,051 ms gh (280x), diff-tree 4 MB 15 ms vs 2,131 ms (142x), context breakdown 6x',
+    check: (data) => {
+      if (data.skillCommands?.diskSpawns !== 0 || data.skillCommands?.hitSpawns !== 0) {
+        return `skillCommands spawned ${data.skillCommands?.diskSpawns} disk / ${data.skillCommands?.hitSpawns} hit`
+      }
+      if (data.replenishableStandby?.replenishedSecondSpawns !== 0) {
+        return `replenished 2nd chat spawned ${data.replenishableStandby?.replenishedSecondSpawns} process(es)`
+      }
+      if (!(data.replenishableStandby?.speedup >= 50)) {
+        return `replenished 2nd chat speedup ${data.replenishableStandby?.speedup}x`
+      }
+      if (!(data.pullRequestPrecheck?.precheckMedianMs <= 50)) {
+        return `PR precheck median ${data.pullRequestPrecheck?.precheckMedianMs} ms`
+      }
+      if (data.gitDiffTree?.extraReadsOnPatchOpen !== 0) {
+        return `diff-tree patch open did ${data.gitDiffTree?.extraReadsOnPatchOpen} extra read(s)`
+      }
+      if (!(data.gitDiffTree?.scanSpeedup >= 10)) {
+        return `diff-tree 4 MB scan speedup ${data.gitDiffTree?.scanSpeedup}x`
+      }
+      if (!(data.contextBreakdown?.speedup >= 2)) {
+        return `contextBreakdown speedup ${data.contextBreakdown?.speedup}x`
+      }
+      return null
+    },
+    describe: (data) =>
+      `skills ${data.skillCommands?.cacheHitSpeedup}x, standby2 ${data.replenishableStandby?.speedup}x, diff-tree ${data.gitDiffTree?.scanSpeedup}x`
+  },
+  {
+    name: 'renderer-fastpaths',
+    script: 'renderer-fastpaths.mjs',
+    budget: 'warm sidebar attention reads 0 file fields (>= 50x), empty-archive filter >= 50x, bounded sameJson early diff >= 100x, binary-search code highlight >= 50x, incremental sessionMetrics >= 50x, and ANSI parse/strip >= 2x',
+    baseline: 'sidebarAttention 1,401-1,861x (0 file reads), archiveEmpty 1,109-1,279x, sameJsonEarlyDiff 5,269-7,832x, codeSearchHighlight 1,694-2,609x, sessionMetrics 877-1,447x, launcher 88-115x, ansi 6.7-9.7x',
+    check: (data) => {
+      if (data.sidebarAttention?.warmFileReads !== 0) {
+        return `sidebarAttention read ${data.sidebarAttention?.warmFileReads} file fields`
+      }
+      if (!(data.sidebarAttention?.speedupX >= 50)) {
+        return `sidebarAttention speedup ${data.sidebarAttention?.speedupX}x`
+      }
+      if (!(data.sidebarArchiveEmpty?.speedupX >= 50)) {
+        return `sidebarArchiveEmpty speedup ${data.sidebarArchiveEmpty?.speedupX}x`
+      }
+      if (!(data.sameJsonEarlyDiff500KB?.speedupX >= 100)) {
+        return `sameJsonEarlyDiff500KB speedup ${data.sameJsonEarlyDiff500KB?.speedupX}x`
+      }
+      if (!(data.codeSearchHighlight15kX500?.speedupX >= 50)) {
+        return `codeSearchHighlight15kX500 speedup ${data.codeSearchHighlight15kX500?.speedupX}x`
+      }
+      if (!(data.sessionMetrics400Turns?.speedupX >= 50)) {
+        return `sessionMetrics400Turns speedup ${data.sessionMetrics400Turns?.speedupX}x`
+      }
+      if (!(data.ansi380KB?.parseSpeedupX >= 2) || !(data.ansi380KB?.stripSpeedupX >= 2)) {
+        return `ansi380KB speedup ${data.ansi380KB?.parseSpeedupX}x parse / ${data.ansi380KB?.stripSpeedupX}x strip`
+      }
+      return null
+    },
+    describe: (data) =>
+      `attention ${data.sidebarAttention?.speedupX}x, sameJson ${data.sameJsonEarlyDiff500KB?.speedupX}x, highlight ${data.codeSearchHighlight15kX500?.speedupX}x, metrics ${data.sessionMetrics400Turns?.speedupX}x`
   }
 ]
 

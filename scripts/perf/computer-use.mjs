@@ -30,7 +30,7 @@ const realSpawn = nodeChildProcess.spawn
 let spawns = 0
 const children = []
 nodeChildProcess.spawn = (command, args, options) => {
-  if (/powershell/i.test(command)) spawns += 1
+  if (/powershell|win-desktop/i.test(command)) spawns += 1
   const child = realSpawn(command, args, options)
   children.push(child)
   return child
@@ -100,8 +100,8 @@ try {
   await esbuild.build({
     stdin: {
       contents:
-        "import { computerUseExtension, computerUseHelperScript } from './src/main/pi/computer-use'\n" +
-        'export { computerUseExtension, computerUseHelperScript }',
+        "import { computerUseExtension, computerUseHelperScript, precompileComputerUseHelper } from './src/main/pi/computer-use'\n" +
+        'export { computerUseExtension, computerUseHelperScript, precompileComputerUseHelper }',
       resolveDir: root,
       sourcefile: 'computer-use-entry.ts',
       loader: 'ts'
@@ -113,7 +113,7 @@ try {
     logLevel: 'warning',
     alias: { '@shared': path.join(root, 'src', 'shared') }
   })
-  const { computerUseExtension, computerUseHelperScript } = await import(pathToFileURL(bundle).href)
+  const { computerUseExtension, computerUseHelperScript, precompileComputerUseHelper } = await import(pathToFileURL(bundle).href)
 
   // The old shape, three calls, the same script the warm helper runs.
   const oneShotScript = path.join(dir, 'one-shot.ps1')
@@ -121,6 +121,12 @@ try {
   const oneShotRuns = []
   for (let index = 0; index < 3; index += 1) oneShotRuns.push(await oneShot(oneShotScript))
   const freshMedian = median(oneShotRuns)
+
+  // Warm the cached standalone helper binary inside this isolated scratch dir
+  // so steady-state cold startup measures the cached exe path.
+  const cacheDir = path.join(dir, 'cache')
+  process.env.PI_DESKTOP_COMPUTER_CACHE_DIR = cacheDir
+  await precompileComputerUseHelper(cacheDir)
 
   const extensionFile = path.join(dir, 'computer.mjs')
   writeFileSync(extensionFile, computerUseExtension(), 'utf8')
@@ -197,8 +203,14 @@ try {
         }
   }, null, 2))
 } finally {
-  for (const child of children) {
-    try { child.kill() } catch {}
-  }
-  rmSync(dir, { recursive: true, force: true })
+  const exits = children.map((child) =>
+    child.exitCode !== null || child.signalCode !== null
+      ? Promise.resolve()
+      : new Promise((resolve) => {
+          child.once('close', () => resolve())
+          try { child.kill() } catch { resolve() }
+        })
+  )
+  await Promise.race([Promise.all(exits), new Promise((resolve) => setTimeout(resolve, 2500))])
+  rmSync(dir, { recursive: true, force: true, maxRetries: 40, retryDelay: 50 })
 }
