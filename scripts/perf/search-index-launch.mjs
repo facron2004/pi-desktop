@@ -356,6 +356,13 @@ assert.equal(
 )
 assert.equal(smallFirstScans, 0, `the small library's first query read ${smallFirstScans} conversations`)
 assert.equal(smallSame, true, 'the small library\'s query and its direct scan returned different hits')
+// A page of small conversations is bounded by the work it does (30 ms) rather
+// than by a count, so the pages finish in about a second; the ceiling catches a
+// return to one page of three files and a 120 ms wait (which took 5-10 s here).
+assert.ok(
+  smallPages.ms <= 4_000,
+  `the pages took ${Math.round(smallPages.ms)} ms to warm the small conversations`
+)
 console.log(
   `[search-index-launch] PASS a launch's search scans no conversation the ${sidecars.files} sidecars already hold ` +
     `(${Math.round(launch.ms)} ms against ${Math.round(cold.ms)} ms while building), ` +

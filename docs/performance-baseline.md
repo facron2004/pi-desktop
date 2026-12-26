@@ -1720,11 +1720,21 @@ that build the sidecars.
 
 | 108 conversations under the threshold, ~192 KB each (21 MB) | before | now |
 | --- | --- | --- |
-| the warm | — | **108 texts kept** in 1.2 s (paced with the pages) |
+| the warm | — | **108 texts kept** in ~1 s (the background pages) |
 | the first search after it | **494 ms** | **147 ms** |
 | conversations it parsed | **108** | **0** |
 | sidecars written for them | — | **0** |
 | the hits | the direct scan's | the direct scan's |
+
+The pages that carry this used to be "three conversations, then a 120 ms wait" —
+a page sized for a sidecar, where one conversation can be hundreds of
+milliseconds of parsing. A small conversation is a couple of milliseconds, so
+that page closed after ~6 ms of work and a 108-conversation library stayed cold
+for **4.9–10.5 s**: a search typed a few seconds after a launch still parsed the
+older half inside the reader's first query. A page now closes when it has spent
+**30 ms of work** (or when it has built three sidecars, which is the old rule for
+large conversations, unchanged): the same library is warm in **~1.0 s** and the
+large one is no slower (2.1–2.3 s against 2.6 s).
 
 The parse is not avoided, it is moved: the same bytes are read by a warm that runs
 after the listing, yields between conversations and never makes the reader wait,

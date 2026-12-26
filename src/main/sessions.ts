@@ -899,6 +899,15 @@ const MAX_WARMED_SEARCH_INDEX_SOURCE_BYTES = 24 * 1024 * 1024
 const SEARCH_WARM_PAGE_FILES = 3
 /** How long a background page waits before the next one (a gentle pace). */
 const SEARCH_WARM_PAGE_DELAY_MS = 120
+/**
+ * How much work a page of small conversations may do before it closes.
+ *
+ * A conversation under the sidecar threshold is warmed as its extracted text, a
+ * couple of milliseconds a file, so a page of them is bounded by the work it does
+ * rather than by a count: 30 ms is a handful of conversations and still shorter
+ * than the wait after it.
+ */
+const SEARCH_WARM_SMALL_PAGE_BUDGET_MS = 30
 /** How many conversations the background pages cover after a launch. */
 const MAX_BACKGROUND_WARMED_SEARCH_INDEX_FILES = 240
 let searchIndexWarmGeneration = 0
@@ -927,19 +936,19 @@ async function warmOneSearchIndex(
   file: string,
   sessionRoots: readonly string[],
   isCancelled: () => boolean
-): Promise<boolean> {
+): Promise<'sidecar' | 'text' | ''> {
   try {
     const stats = await stat(file)
-    if (!stats.isFile() || stats.size === 0) return false
+    if (!stats.isFile() || stats.size === 0) return ''
     // A conversation under the sidecar threshold is warmed into memory instead:
     // a sidecar for it is five or six file operations on every library walk
     // (measured to make the first query *slower*), while the text itself costs
     // one parse here and answers every query of this launch.
     if (stats.size <= SEARCH_INDEX_MIN_SOURCE_BYTES) {
-      return await warmOneSearchText(file, sessionRoots, isCancelled, stats)
+      return (await warmOneSearchText(file, sessionRoots, isCancelled, stats)) ? 'text' : ''
     }
     const indexPath = searchIndexPath(file)
-    if (!indexPath) return false
+    if (!indexPath) return ''
     const identity = fileIdentity(stats)
     const cached = searchIndexCache.get(indexPath)
     if (
@@ -948,12 +957,12 @@ async function warmOneSearchIndex(
       cached.sourceSize === stats.size &&
       cached.mtime === stats.mtimeMs
     ) {
-      return false
+      return ''
     }
     const opened = await openSessionFile(file, sessionRoots)
-    if (!opened) return false
+    if (!opened) return ''
     try {
-      if (isCancelled()) return false
+      if (isCancelled()) return ''
       const openedStats = await opened.handle.stat()
       const openedIdentity = fileIdentity(openedStats)
       const target = opened.target
@@ -980,13 +989,13 @@ async function warmOneSearchIndex(
         opened.handle,
         sourceIsCurrent
       )
-      return true
+      return 'sidecar'
     } finally {
       await opened.handle.close().catch(() => {})
     }
   } catch {
     /* a sidecar that cannot be built is a query's problem, not the launch's */
-    return false
+    return ''
   }
 }
 
@@ -1130,24 +1139,28 @@ export async function warmRemainingSessionSearchIndexes(
     .filter((entry) => entry.file.endsWith('.jsonl') && !isSideSessionKey(entry.file))
     .sort((left, right) => right.updatedAt - left.updatedAt)
   let built = 0
-  let page: typeof candidates = []
+  // A page of large conversations is three sidecars, as it always was; a page of
+  // small ones is a short budget of work. A small conversation is a couple of
+  // milliseconds, so the old "three files, then a 120 ms wait" left a library's
+  // small conversations cold for seconds — a search typed that soon after a
+  // launch parsed the oldest half of them inside the reader's first query.
+  let sidecarsInPage = 0
+  let smallWorkMs = 0
   for (const entry of candidates) {
     if (cancelled() || built >= MAX_BACKGROUND_WARMED_SEARCH_INDEX_FILES) return
-    page.push(entry)
-    if (page.length < SEARCH_WARM_PAGE_FILES) continue
-    await warmPage(page)
-    page = []
+    const started = performance.now()
+    const kind = await warmOneSearchIndex(entry.file, sessionRoots, cancelled)
+    if (kind) built += 1
+    if (kind === 'sidecar') sidecarsInPage += 1
+    else if (kind === 'text') smallWorkMs += performance.now() - started
+    await yieldToEventLoop()
+    if (sidecarsInPage < SEARCH_WARM_PAGE_FILES && smallWorkMs < SEARCH_WARM_SMALL_PAGE_BUDGET_MS) {
+      continue
+    }
+    sidecarsInPage = 0
+    smallWorkMs = 0
     if (built >= MAX_BACKGROUND_WARMED_SEARCH_INDEX_FILES) return
     await pause(SEARCH_WARM_PAGE_DELAY_MS)
-  }
-  if (page.length > 0 && !cancelled()) await warmPage(page)
-
-  async function warmPage(entries: typeof candidates): Promise<void> {
-    for (const entry of entries) {
-      if (cancelled() || built >= MAX_BACKGROUND_WARMED_SEARCH_INDEX_FILES) return
-      if (await warmOneSearchIndex(entry.file, sessionRoots, cancelled)) built += 1
-      await yieldToEventLoop()
-    }
   }
 }
 
