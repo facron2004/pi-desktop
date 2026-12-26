@@ -13,15 +13,17 @@
  *   node scripts/perf/turn-ipc.mjs
  *
  * Requires a build (`npm run build`). It runs on an isolated profile, an isolated
- * Pi agent directory and a stub provider, so it never touches the reader's
- * conversations, models or network.
+ * Pi agent directory, a fixture repository of its own in the temp directory and
+ * a stub provider, so it never touches the reader's conversations, models,
+ * repositories or network.
  */
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import net from 'node:net'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -36,11 +38,34 @@ const TURN_TOTAL_BUDGET_MS = 1500
 
 const out = path.join(root, 'output', 'audit', `turn-ipc-${process.pid}`)
 const profile = path.join(out, 'profile')
-const workspace = path.join(out, 'workspace')
+// The workspace is a fixture repository of its own, in the temp directory — never
+// a folder inside this checkout. It used to be `output/audit/<id>/workspace`,
+// which is inside Pi Desktop's own work tree: the app's `git:status` for it was
+// a full status of this repository (a thousand tracked files and a cold index —
+// 1 061 ms measured), so the reading moved with the developer's working tree and
+// the instrument failed its own 600 ms handler budget for a reason that had
+// nothing to do with a turn. A tiny repository makes the same read bounded.
+const workspace = mkdtempSync(path.join(tmpdir(), 'turn-ipc-workspace-'))
 const agent = path.join(profile, 'home', '.pi', 'agent')
 const sessions = path.join(agent, 'sessions')
-mkdirSync(workspace, { recursive: true })
 mkdirSync(sessions, { recursive: true })
+writeFileSync(path.join(workspace, 'README.md'), 'turn-ipc fixture\n')
+writeFileSync(path.join(workspace, 'notes.txt'), 'one\n')
+for (const args of [
+  ['init', '-q', '-b', 'main'],
+  ['config', 'user.name', 'turn-ipc'],
+  ['config', 'user.email', 'turn-ipc@example.invalid'],
+  ['add', '.'],
+  ['commit', '-qm', 'fixture']
+]) {
+  execFileSync('git', ['-C', workspace, ...args], { stdio: 'ignore' })
+}
+// Read it once before the app does: a project a reader opens has been read
+// before, and a cold `git status` on a folder the OS has never touched pays for
+// the binary's pages and the antivirus' first look (613 ms measured, against
+// ~220 ms for a process that has run in this folder already).
+execFileSync('git', ['-C', workspace, 'status', '--porcelain=v2', '--branch'], { stdio: 'ignore' })
+execFileSync('git', ['-C', workspace, 'diff', '--numstat'], { stdio: 'ignore' })
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -422,6 +447,11 @@ try {
   rmSync(out, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
 } catch {
   /* a profile the app still holds is not a failed measurement */
+}
+try {
+  rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+} catch {
+  /* a git child may still hold the folder on Windows; the reading is what matters */
 }
 
 const [firstTurn, secondTurn] = turns

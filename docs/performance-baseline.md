@@ -236,11 +236,22 @@ counts once, after any status read in flight has answered (`useGitLineCounts`).
 | one turn, main-process handlers | reading |
 | --- | --- |
 | a repeat turn of a conversation (nothing changed) | **254–300 ms**, and **no git process** |
-| the first turn of a conversation (its panels open with the message) | 400–577 ms: one status read (270–345 ms) plus the listing |
+| the first turn of a conversation (its panels open with the message) | **347 ms**: one status read (310 ms), the listing (22 ms), 11 ms of settings |
 | the handlers a text-only turn used to start twice | `git:status` + `git:lineCounts` — **both gone** |
 
 The gate holds the second turn: it starts **no** `git:*` handler, and its own work
 stays under a loose ceiling.
+
+**The instrument's own fixture was measuring this checkout.** Its workspace used
+to be `output/audit/<id>/workspace` — a folder **inside Pi Desktop's work tree** —
+so the first turn's `git:status` was a full status of this repository (a thousand
+tracked files and a cold index): **1 061 ms**, which broke the instrument's own
+600 ms ceiling twice for a reason that had nothing to do with a turn, and moved
+with whatever the developer had edited. The workspace is now its own two-file
+repository in the temp directory, read once before the app starts (a project a
+reader opens has been read before, and a cold `git status` there pays 613 ms for
+the binary's first pages against ~220 ms after). The same turn reads **347 ms**,
+and the repeat turn **12 ms** with no git process — the numbers in the table.
 
 **The worktree root is found on disk, not by git.** `readStatus` started
 `git rev-parse --show-toplevel` beside its status and numstat commands — three
