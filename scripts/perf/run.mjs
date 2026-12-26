@@ -88,8 +88,8 @@ const CHECKS = [
   {
     name: 'first-chat-startup',
     script: 'first-chat-startup.mjs',
-    budget: 'first-conversation standby claim starts zero Pi processes, answers get_state, stays under 5 ms through IPC (2 ms in supervisor) and at least 200x/500x faster than cold spawn',
-    baseline: '~585 ms cold vs ~0.18-0.24 ms standby IPC (~2500-3500x) and ~0.08-0.10 ms supervisor (~6000x)',
+    budget: 'first-conversation standby claim starts zero Pi processes, answers get_state, stays under 5 ms through IPC (2 ms in supervisor), claims a memory-rich store under 2 ms, and is at least 200x/500x faster than cold spawn',
+    baseline: '~585 ms cold vs ~0.18-0.24 ms standby IPC (~2500-3500x), ~0.08-0.10 ms supervisor (~6000x), and ~0.38 ms with a 200-entry memory store (the summary cache; a re-render would cost ~1 ms)',
     check: (data) => {
       if (data.spawnsDuringEnsure !== 0) {
         return `standby claim spawned ${data.spawnsDuringEnsure} Pi process(es)`
@@ -103,6 +103,9 @@ const CHECKS = [
       if (!(data.standbySupervisorMedianMs <= 2)) {
         return `${data.standbySupervisorMedianMs} ms median standby supervisor claim`
       }
+      if (data.standbyMemoryIpcMedianMs !== undefined && !(data.standbyMemoryIpcMedianMs <= 2)) {
+        return `${data.standbyMemoryIpcMedianMs} ms median memory-rich standby IPC ensure (summary cache missed?)`
+      }
       if (!(data.ipcSpeedup >= 200)) {
         return `${data.ipcSpeedup}x IPC speedup (cold ${data.coldMedianMs} ms / standby ${data.standbyIpcMedianMs} ms)`
       }
@@ -112,7 +115,7 @@ const CHECKS = [
       return null
     },
     describe: (data) =>
-      `cold ${data.coldMedianMs} ms vs standby IPC ${data.standbyIpcMedianMs} ms (${data.ipcSpeedup}x) / supervisor ${data.standbySupervisorMedianMs} ms (${data.supervisorSpeedup}x)`
+      `cold ${data.coldMedianMs} ms vs standby IPC ${data.standbyIpcMedianMs} ms (${data.ipcSpeedup}x) / supervisor ${data.standbySupervisorMedianMs} ms (${data.supervisorSpeedup}x) / memory-rich ${data.standbyMemoryIpcMedianMs ?? 'n/a'} ms (${data.memoryIpcSpeedup ?? 'n/a'}x)`
   },
   {
     name: 'storage-walk',

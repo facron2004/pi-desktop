@@ -3980,11 +3980,16 @@ export function registerIpc(context: IpcContext): void {
 
   ipcMain.handle('runtime:ensure', async (_event, options: RuntimeEnsureOptions) => {
     if (!options || typeof options !== 'object') return { ok: false, error: 'Invalid runtime options.' }
-    const initialSettings = context.settings.get()
+    // A standby claim settles in memory: the preverified hint and the spawn-time
+    // fingerprint compare against the snapshot this process last saw, so the
+    // hot path reads the in-process copy instead of stat-ing the settings file
+    // for every conversation. Any path that goes on to touch the disk re-reads
+    // a fresh snapshot below.
+    const initialSettings = context.settings.getCached()
     const preverified = matchPreverifiedStandbyCwd(context, options.cwd, initialSettings)
     let didAsyncWork = false
     const resolvedCwd =
-      preverified ?? (didAsyncWork = true, await resolveRuntimeCwd(context, options.cwd, initialSettings))
+      preverified ?? (didAsyncWork = true, await resolveRuntimeCwd(context, options.cwd))
     if (!resolvedCwd) return { ok: false, error: 'Working folder is not an available workspace.' }
     const cwd = resolvedCwd.cwd
     if (typeof options.sessionKey !== 'string' || !options.sessionKey) {

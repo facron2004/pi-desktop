@@ -124,6 +124,7 @@ const suites = [
   'session-switch-lifecycle.test.ts',
   'new-chat-prewarm.test.ts',
   'standby-startup.test.ts',
+  'memory-summary-cache.test.ts',
   'sessions-cache.test.ts',
   'session-delta.test.ts',
   'session-remove.test.ts',

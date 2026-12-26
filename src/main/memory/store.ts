@@ -472,6 +472,15 @@ export class MemoryStore {
   private entriesCache: MemoryEntry[] | undefined
   private entriesFileVersion: string | undefined
   /**
+   * Rendered summaries per working directory, keyed by the entries file's
+   * version. A runtime spawn asks for the same project's prompt the standby
+   * rendered moments before; a claim re-rendering the whole store (300
+   * entries ≈ 0.6 ms) made the first chat pay the memory it had already paid.
+   * The version is the freshness check — every write rewrites the file, so a
+   * new version is a new summary.
+   */
+  private readonly summaryCache = new Map<string, { version: string | undefined; summary: string }>()
+  /**
    * The bytes this store believes the rollout folder holds, or `-1` when it has
    * not counted the folder yet in this process.
    *
@@ -718,7 +727,35 @@ export class MemoryStore {
   }
 
   summaryFor(cwd?: string): string {
-    return renderMemorySummary(this.readEntries(), { cwd })
+    const key = cwd ?? ''
+    const version = memoryFileVersion(this.entriesFile)
+    const cached = this.summaryCache.get(key)
+    if (cached && cached.version === version) return cached.summary
+    const summary = renderMemorySummary(this.entriesForSummary(version), { cwd })
+    const confirmed = memoryFileVersion(this.entriesFile)
+    if (confirmed !== version) {
+      // A write landed between the two stats: this summary is fresh for this
+      // call, but the version no longer describes the file, so render again
+      // next time rather than keep serving this one.
+      this.summaryCache.delete(key)
+    } else {
+      if (this.summaryCache.size >= 16) this.summaryCache.clear()
+      this.summaryCache.set(key, { version, summary })
+    }
+    return summary
+  }
+
+  /**
+   * The entries a summary renders from, without the defensive clone
+   * `readEntries` hands to callers that might mutate. The render is read-only
+   * (it filters and sorts copies), so a spawn renders straight from the
+   * store's own array instead of paying a clone of every entry per process.
+   */
+  private entriesForSummary(version: string | undefined): MemoryEntry[] {
+    if (version !== undefined && this.entriesFileVersion === version && this.entriesCache) {
+      return this.entriesCache
+    }
+    return this.readEntries()
   }
 
   fullSummary(): string {

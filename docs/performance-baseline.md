@@ -77,6 +77,7 @@ under load, which is why the gate holds counts where a count exists.
 | Computer Use cursor move to its current position | 1 050.27 ms | **0.15 ms** | 6 880x |
 | Computer Use screenshot (1280×800) | 1 298.25 ms | **46.44 ms** | 28x |
 | first-conversation startup (`runtime:ensure` → live Pi `get_state`), cold vs startup standby | 613–883 ms (1 Pi spawn) | **0.20–0.23 ms** IPC / **0.09–0.12 ms** supervisor (**0 spawns**) | **2 981–4 062x** (IPC) / **5 026–7 708x** (supervisor) |
+| the same claim on a memory-rich machine (a 200-entry store, `memoriesEnabled`) | re-rendered the whole store into the first chat (**~1.0–1.2 ms** through IPC, `promptFor` alone 0.58 ms) | **0.21–0.39 ms (2,387–4,349×)** (the summary cache; the settings stat is off the claim path) | `first-chat-startup.mjs` (memory leg, gated) |
 | the storage page's measurement, a real profile (a 16 111-file Pi CLI tree) | 17.2–19.8 s | **4.8 s cold, 30–37 ms after the first reading** | 2–4x, then ~150x |
 
 The gate (`node scripts/perf/run.mjs`) holds each of these where a count exists;
@@ -371,6 +372,19 @@ Pi's boot with Electron's own window creation and renderer load:
    disk walks (while rejecting `..` traversal and re-checking live workspace
    registration on every call) and avoids redundant `settings.json` stats on the
    synchronous claim path.
+5. **The claim serves the memory the pre-boot already rendered**: a machine
+   that has used memory extraction pays a memory block in every spawn's
+   custom instructions, and the claim re-rendered the whole store (`promptFor`
+   alone 0.58 ms for 300 entries, ~1 ms through IPC) before this. `summaryFor`
+   (`src/main/memory/store.ts`) now keeps the rendered summary per working
+   directory, keyed by the entries file's version — the pre-boot's render
+   fills the cache and the claim serves it — and renders from the store's own
+   entry array instead of a defensive clone per spawn. The claim path also
+   reads the settings snapshot through `getCached()` (the store's documented
+   hot-path door), so the synchronous hand-off stats nothing. An unwritten
+   summary (a merge, a removal, another instance's write) is caught by the
+   version check and re-rendered on the next claim;
+   `tests/memory-summary-cache.test.ts` holds the invalidations.
 
 Three consecutive quiet runs of `node scripts/perf/first-chat-startup.mjs`
 (paired cold vs standby rounds against the real bundled Pi CLI and all eleven
@@ -380,6 +394,16 @@ desktop extensions, verifying a live `get_state` RPC on every claimed process):
 | --- | ---: | ---: | ---: | ---: |
 | full `runtime:ensure` IPC handler | 612.7–882.6 ms | **0.197–0.226 ms** | **2,981×–4,062×** | **0** (1 cold) |
 | `SessionSupervisor.ensure` | 612.7–882.6 ms | **0.090–0.122 ms** | **5,026×–7,708×** | **0** (1 cold) |
+
+A later verification run of the same instrument (after the summary cache and
+the `getCached` claim path below) read cold 916.6 ms vs standby IPC 0.346 ms
+(**2,651×**) / supervisor 0.153 ms (**5,987×**), and a quieter one after the
+render stopped cloning every entry read cold 895.1 ms vs standby IPC 0.287 ms
+(**3,117×**) / supervisor 0.128 ms (**6,977×**). The instrument's memory-rich
+leg — the same claim over a 200-entry store with `memoriesEnabled` — reads
+**0.21–0.38 ms (2,387–4,349×)**: before the cache that leg read
+**1.0–1.2 ms** (`promptFor` alone 0.58 ms), which a machine that has used
+memory extraction paid inside every first conversation.
 
 Real Electron launches on the same Windows machine (`scripts/perf/boot-window.mjs`
 and `output/audit/check-cold-start.mjs`, before vs after):
@@ -419,6 +443,44 @@ of the first prompt, and it is blocked — see "Closed leads".
 
 Instrument: `scripts/perf/extension-cost.mjs` (uses the app's real
 generated extension files).
+
+## Editing a desktop prompt
+
+The composer counts hard line breaks only until it reaches the stylesheet's
+visible line limit. Once another line has to scroll, the box can keep its
+height through insertions and deletions. The mention lookup checks the word
+at the caret, with a full lookup for a path that exceeds the local window.
+Only lines containing `@` can produce file chips. The draft store still sees
+each edit immediately. The textarea keeps the browser's native edit and caret
+while the layout effect applies external changes such as history and draft
+switches before paint.
+
+- `node scripts/perf/composer-scan.mjs` compares the two JavaScript scans
+  (line breaks and mention lookup) on materialized strings of approximately
+  350,000 characters. This excludes the browser, store, file extraction and
+  rendering. The ratio applies only to the two scans.
+- After `npm run build`, run `node scripts/perf/composer-input.mjs` to measure
+  the actual desktop input. In an isolated profile it inserts and deletes a
+  Chinese character in short and multiline drafts. It reports the median
+  synchronous edit time and time to the next animation frame over 13 pairs
+  after two warmups. The frame callback precedes paint. The script also
+  verifies the saved text, selection, history, composition guard, pasted
+  paths, slash command, resizing and draft switches.
+
+On Windows, two launches of each build ran in previous/current/current/previous
+order with the same Pi CLI. The table averages the two per-launch medians.
+The machine was under memory pressure, so the paired comparison is more useful
+than the absolute times. No model requests were involved.
+
+| Edit in a 349,973-character draft | Previous | Current |
+| --- | ---: | ---: |
+| Insert a character | 18.15 ms | 13.45 ms |
+| Backspace | 18.75 ms | 12.40 ms |
+| Edit to next animation frame | 29.10 ms | 24.35 ms |
+
+The separate scan benchmark measured 1,137 µs versus 0.295 µs per call
+on the same machine. Most of the time for a real edit is outside these
+scans. In the short draft the frame measurement stayed around 8.3 ms.
 
 ## The store's hot path
 
@@ -2990,7 +3052,7 @@ times the measured headroom where only a number can be measured:
 | `session-selectors` | indexed session lookups and a warm tray refresh | 0 file field reads across two lookups and at most 24 for the tray (11) |
 | `task-registry` | unchanged conversations reuse their records; one changed thread rebuilds one; Recent is 3; the index is bounded | 500-row index, 0 rebuilds for unchanged threads, 20 ms warm |
 | `extension-writes` | the six per-process extension files stay cheap to write before Pi starts | 60 ms for 168 KB (15 ms) |
-| `first-chat-startup` | claiming the startup standby for the first conversation spawns no Pi process, answers live `get_state`, and stays orders of magnitude faster than cold spawn | 0 spawns during `ensure`, `verifiedRealState === true`, under 5 ms IPC / 2 ms supervisor and at least 200x/500x faster (baseline 0.20–0.23 ms IPC / 2 981–4 062x, 0.09–0.12 ms supervisor / 5 026–7 708x) |
+| `first-chat-startup` | claiming the startup standby for the first conversation spawns no Pi process, answers live `get_state`, and stays orders of magnitude faster than cold spawn — on a memory-rich store too | 0 spawns during `ensure`, `verifiedRealState === true`, under 5 ms IPC / 2 ms supervisor / 2 ms memory-rich, and at least 200x/500x faster (baseline 0.20–0.23 ms IPC / 2 981–4 062x, 0.09–0.12 ms supervisor / 5 026–7 708x, 0.21–0.39 ms memory-rich / 2 387–4 349x) |
 | `storage-walk` | the storage page's walk keeps its file stats in flight instead of one at a time, and counts exactly the tree it walked | at least 8 stats in flight at the peak (the pool is 64; a serial walk peaks at 1), and every area's bytes and files exactly the fixture's |
 | `computer-use` | one helper handles repeated actions and screenshots stay bounded | one process for the run, median window list under 10 ms and at least 200x faster than a fresh process, JPEG screenshot under 500 ms on an interactive desktop |
 | `draft-parse` | the composer snapshot stays cheap to parse | 25 ms for 2.9 MB (3 ms) |

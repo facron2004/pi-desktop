@@ -94,6 +94,42 @@ writeFileSync(
   'utf8'
 )
 
+// A memory-rich shape for the standby claim: the same fixture with
+// memoriesEnabled and a populated store, which is what a machine that has
+// used memory extraction pays. The claim must hit the summary cache the
+// pre-boot's render filled instead of re-rendering the whole store.
+const baseSettings = {
+  workspaces: [{ id: 'ws-bench', path: workspace, name: 'workspace', lastOpenedAt: 1 }],
+  activeWorkspaceId: 'ws-bench',
+  model: 'fixture/bench',
+  thinkingLevel: 'off',
+  permissionMode: 'full',
+  trustProject: false,
+  desktopNotifications: false
+}
+const seedMemoryStore = () => {
+  mkdirSync(path.join(userData, 'memories'), { recursive: true })
+  const entries = []
+  const KINDS = ['preference', 'environment', 'knowledge', 'failure']
+  for (let i = 0; i < 200; i += 1) {
+    entries.push({
+      id: `mem-${i}`,
+      text: `Memory ${i}: the reader prefers the compact bubble, the ruled table and the lifted code sheet, and this line is long enough to look like a real extracted memory of a workspace habit.`,
+      kind: KINDS[i % KINDS.length],
+      scope: i % 3 === 0 ? 'global' : 'project',
+      ...(i % 3 === 0 ? {} : { projectPath: workspace, projectName: 'workspace' }),
+      source: 'memory-extraction',
+      createdAt: 1_700_000_000_000 + i,
+      updatedAt: 1_700_000_100_000 + i
+    })
+  }
+  writeFileSync(
+    path.join(userData, 'memories', 'memories.json'),
+    JSON.stringify({ version: 1, updatedAt: Date.now(), entries }),
+    'utf8'
+  )
+}
+
 process.env.PI_CODING_AGENT_DIR = agentDir
 process.env.PI_CODING_AGENT_SESSION_DIR = sessionDir
 process.env.PI_DESKTOP_BOOT_TRACE = '0'
@@ -332,10 +368,69 @@ async function runSupervisorClaimOnce(index) {
   }
 }
 
+/**
+ * The memory-rich claim: the same standby claim with memoriesEnabled and a
+ * populated 200-entry store, which is what a machine that has used memory
+ * extraction pays. The pre-boot renders the memory prompt (filling the
+ * summary cache); the claim must serve it from the cache, not re-render the
+ * store into the first conversation's wait.
+ */
+async function runStandbyMemoryOnce(index, settingsFile) {
+  writeFileSync(settingsFile, JSON.stringify({ ...baseSettings, memoriesEnabled: true }), 'utf8')
+  const memorySettings = new SettingsStore()
+  const memoryStore = new MemoryStore(path.join(userData, 'memories'))
+  const memory = new MemoryService(memoryStore, () => memorySettings.get())
+  const supervisor = createSupervisor()
+  const key = `draft:mem-standby-${index}`
+  ipcHandlers.clear()
+  registerIpc({
+    settings: memorySettings,
+    supervisor,
+    getWindow: () => null,
+    terminals: { create: () => ({}) },
+    memory
+  })
+  const ensureIpc = ipcHandlers.get('runtime:ensure')
+  assert.ok(ensureIpc, 'runtime:ensure IPC handler must be registered')
+  try {
+    const promptBefore = memory.promptFor(workspace)
+    assert.ok(promptBefore.length > 0, 'the memory store must hold a rendered prompt')
+    const prebooted = await prebootStartupConversation({
+      settings: memorySettings,
+      supervisor,
+      memory
+    })
+    assert.equal(prebooted, true, 'memory-rich preboot must start a standby runtime')
+    await supervisor.waitForStandby()
+    assert.equal(supervisor.isStandbyReady(), true, 'memory-rich standby must be ready before claim')
+
+    const spawnsBefore = spawnCount
+    const started = performance.now()
+    const result = await ensureIpc({}, {
+      sessionKey: key,
+      cwd: workspace,
+      model: 'fixture/bench',
+      thinkingLevel: 'off',
+      prewarm: true
+    })
+    const ms = performance.now() - started
+    const spawnsDuringEnsure = spawnCount - spawnsBefore
+    assert.deepEqual(result, { ok: true }, `memory-rich claim failed: ${JSON.stringify(result)}`)
+    assert.equal(spawnsDuringEnsure, 0, `memory-rich claim must spawn 0 processes, got ${spawnsDuringEnsure}`)
+    const state = await supervisor.request(key, 'get_state', {}, 10_000)
+    assert.ok(state && typeof state.sessionId === 'string' && state.sessionId.length > 0)
+    return { ms, spawnsDuringEnsure }
+  } finally {
+    await supervisor.stop()
+    memory.dispose()
+  }
+}
+
 const ROUNDS = Math.max(3, Number(process.env.PI_DESKTOP_FIRST_CHAT_ROUNDS ?? 3))
 const coldRuns = []
 const standbyIpcRuns = []
 const standbySupervisorRuns = []
+const standbyMemoryRuns = []
 let maxSpawnsDuringEnsure = 0
 let verifiedRealState = true
 
@@ -369,11 +464,23 @@ try {
     }
   }
 
+  // The memory-rich claim runs after the standard legs so the shared fixture
+  // settings stay memoriesEnabled: false while the baseline legs measure.
+  const settingsFile = path.join(userData, 'settings.json')
+  seedMemoryStore()
+  for (let round = 0; round < ROUNDS; round += 1) {
+    const memoryLeg = await runStandbyMemoryOnce(round, settingsFile)
+    standbyMemoryRuns.push(memoryLeg.ms)
+    maxSpawnsDuringEnsure = Math.max(maxSpawnsDuringEnsure, memoryLeg.spawnsDuringEnsure)
+  }
+
   const coldMedianMs = median(coldRuns)
   const standbyIpcMedianMs = median(standbyIpcRuns)
   const standbySupervisorMedianMs = median(standbySupervisorRuns)
+  const standbyMemoryMedianMs = median(standbyMemoryRuns)
   const ipcRatio = Math.round(coldMedianMs / Math.max(0.001, standbyIpcMedianMs))
   const supervisorRatio = Math.round(coldMedianMs / Math.max(0.001, standbySupervisorMedianMs))
+  const memoryRatio = Math.round(coldMedianMs / Math.max(0.001, standbyMemoryMedianMs))
 
   console.log(JSON.stringify({
     rounds: ROUNDS,
@@ -385,6 +492,9 @@ try {
     standbySupervisorMs: standbySupervisorRuns.map(roundMs),
     standbySupervisorMedianMs: roundMs(standbySupervisorMedianMs),
     supervisorSpeedup: supervisorRatio,
+    standbyMemoryIpcMs: standbyMemoryRuns.map(roundMs),
+    standbyMemoryIpcMedianMs: roundMs(standbyMemoryMedianMs),
+    memoryIpcSpeedup: memoryRatio,
     spawnsDuringEnsure: maxSpawnsDuringEnsure,
     verifiedRealState
   }, null, 2))
