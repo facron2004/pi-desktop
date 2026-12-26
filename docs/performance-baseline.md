@@ -2469,6 +2469,12 @@ and with them the question the file above used to argue about — a count that i
 working-tree truth cannot be kept, so a menu that no longer computes one cannot
 serve a stale one.
 
+The deeper reason is a product rule this file should have had in front of it: the
+menu **does not list the repository's other worktrees at all** (a branch checked
+out elsewhere is reached through the branch list, which switches to that folder —
+`AGENTS.md`, *The branch menu keeps a visible worktree switch row*). So there was
+not merely no reader for a per-worktree count: there is no row for one to sit in.
+
 That leaves the app with **no per-click git process at all**: every surface a
 reader opens — the branch menu, the log, a commit, a diff, the change graph — is
 answered from disk or from a kept reading, and a repository nobody has read yet

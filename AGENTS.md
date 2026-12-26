@@ -5653,6 +5653,14 @@ the branch list, which opens that worktree when it is chosen, and the folder
 opens like any other project. `tests/branch-menu-worktree.test.ts` guards the
 switch row and refuses the list.
 
+**A worktree's changed-file count is not read.** The menu lists no worktrees, so
+a `git status` per folder had no row to put its answer in — `readBranches` used
+to run one on every open for `worktrees[].dirty`, a field no surface drew. The
+menu's changed-file badge is `git.files`, the status the app already holds, and
+`GitWorktree` carries no count (a worktree is a `path`, a `branch`, `current` and
+`bare`). `readBranches` is therefore one process on a repository's first open
+(`for-each-ref`) and none on a re-open; `scripts/perf/branch-menu.mjs` holds it.
+
 **A branch's pull request follows the branch, read through `gh`.** In a
 conversation it is a row of the task rail's Environment info list
 (`.task-panel__pr`), where the branch is the section's subtitle; a new chat has
