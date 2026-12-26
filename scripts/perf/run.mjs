@@ -1036,8 +1036,12 @@ for (const check of CHECKS) {
     data = parseJson(output)
   } catch (error) {
     // The script itself failed (it exits non-zero when it breaks a budget of
-    // its own). The line still has to say what the budget was.
-    const detail = error.stderr ? String(error.stderr).trim().split('\n').slice(-3).join(' ') : String(error)
+    // its own). The line still has to say what the budget was — and Node puts
+    // an assertion's message on the *first* line of stderr, with the stack and
+    // the field block after it. Reading the tail alone printed a bare `}`, so
+    // a red gate on CI said nothing about which budget it broke.
+    const stderr = error.stderr ? String(error.stderr).trim() : ''
+    const detail = stderr.split('\n').find((line) => line.trim().length > 0)?.trim() || String(error)
     results.push({
       check: check.name,
       ok: false,
