@@ -1040,8 +1040,19 @@ for (const check of CHECKS) {
     // an assertion's message on the *first* line of stderr, with the stack and
     // the field block after it. Reading the tail alone printed a bare `}`, so
     // a red gate on CI said nothing about which budget it broke.
-    const stderr = error.stderr ? String(error.stderr).trim() : ''
-    const detail = stderr.split('\n').find((line) => line.trim().length > 0)?.trim() || String(error)
+    const stderrLines = (error.stderr ? String(error.stderr) : '')
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+    // A failure raised out of module evaluation is preceded by a
+    // `node:internal/...` code frame, so the message is the first line that
+    // names an error rather than the first line of the file.
+    const detail =
+      stderrLines.find(
+        (line) => !line.startsWith('at ') && !line.startsWith('node:') && /Error\b/.test(line)
+      ) ??
+      stderrLines[0] ??
+      String(error)
     results.push({
       check: check.name,
       ok: false,
