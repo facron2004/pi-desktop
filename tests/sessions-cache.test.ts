@@ -2568,6 +2568,60 @@ test('the pages after a launch warm build the rest of the library, so its first 
   )
 })
 
+test('a warm filed through a folder alias answers the query that walks the real folder', async (t) => {
+  // The listing a launch warms from may name the session folder by a path that
+  // walks to the real one without being it: an 8.3 temp name on a CI runner, a
+  // junction, a mapped drive. A search files a file under the folder it
+  // enumerated — that folder's real path — so the warm has to file it there
+  // too. Keying by the walked path made the warm count every conversation as
+  // read and left the first query to read all of them again (108 of 108 on the
+  // runner, and every one of them a hit that never landed).
+  const parent = mkdtempSync(path.join(tmpdir(), 'pi-search-warm-alias-'))
+  const root = path.join(parent, 'sessions')
+  const workspace = path.join(root, encodeWorkspaceDir('C:/warm-alias'))
+  const indexDir = path.join(parent, 'index')
+  mkdirSync(workspace, { recursive: true })
+  const alias = path.join(parent, 'sessions-alias')
+  symlinkSync(root, alias, process.platform === 'win32' ? 'junction' : 'dir')
+  const write = (name: string): string => {
+    const file = path.join(workspace, name)
+    const records = [
+      JSON.stringify({ type: 'session', version: 3, id: name, cwd: 'C:/warm-alias' }),
+      JSON.stringify({ type: 'message', id: 'u-' + name, parentId: null, timestamp: 1,
+        message: { role: 'user', content: 'question through the alias' } }),
+      JSON.stringify({ type: 'message', id: 'a-' + name, parentId: 'u-' + name, timestamp: 2,
+        message: { role: 'assistant', content: [{ type: 'text', text: 'a short answer' }] } })
+    ]
+    writeFileSync(file, records.join(String.fromCharCode(10)) + String.fromCharCode(10))
+    // The path the launch's listing hands the warm: an alias of the real folder.
+    return path.join(alias, path.relative(root, file))
+  }
+  // Under the sidecar threshold, so these are kept as text rather than indexed.
+  const files = ['one', 'two', 'three'].map((name) => write(`${name}.jsonl`))
+  t.after(() => {
+    configureSessionSearchIndex(null)
+    clearSessionCache()
+    rmSync(parent, { recursive: true, force: true })
+  })
+  clearSessionCache()
+  configureSessionSearchIndex(indexDir)
+  const metas = files.map((file, index) => ({ file, updatedAt: 3000 - index }))
+  await withEventLoopHeld(() => warmRemainingSessionSearchIndexes(metas, [alias]))
+  assert.equal(
+    getSessionSearchTextCacheStats().warmed,
+    files.length,
+    'the warm did not read every conversation as text'
+  )
+  const readsBefore = getSessionSearchTextCacheStats().reads
+  const hits = await searchSessions('question through the alias', 10, { sessionRoots: [root] })
+  assert.equal(
+    getSessionSearchTextCacheStats().reads - readsBefore,
+    0,
+    'the warm filed its text where the query that walks the real folder never looks'
+  )
+  assert.equal(hits.length, files.length)
+})
+
 test('a launch warm keeps a small conversation as text, and its first query reads nothing', async (t) => {
   const parent = mkdtempSync(path.join(tmpdir(), 'pi-search-warm-text-'))
   const root = path.join(parent, 'sessions')

@@ -1036,8 +1036,8 @@ async function warmOneSearchText(
     const stats = known ?? (await stat(file))
     if (!stats.isFile() || stats.size === 0) return false
     if (stats.size > SEARCH_INDEX_MIN_SOURCE_BYTES) return false
-    const key = searchTextKey(file)
-    if (cachedSearchText(key, fileIdentity(stats), stats.mtimeMs, stats.size)) return false
+    const walkedKey = searchTextKey(file)
+    if (cachedSearchText(walkedKey, fileIdentity(stats), stats.mtimeMs, stats.size)) return false
     const opened = await openSessionFile(file, sessionRoots)
     if (!opened) return false
     try {
@@ -1048,6 +1048,19 @@ async function warmOneSearchText(
       // between is read by the query that needs it, not kept as if it were this.
       if (identity !== fileIdentity(stats)) return false
       if (openedStats.size === 0 || openedStats.size > SEARCH_INDEX_MIN_SOURCE_BYTES) return false
+      // File the text where the query will look for it. A search keys a
+      // regular file by the folder it enumerated (`searchChildKey` of that
+      // folder's real path), and the path this warm was handed need not be that
+      // folder: an 8.3 temp alias, a junction, a differently-cased drive all
+      // walk to the same file under a name `resolve` does not fold. Keying by
+      // the walked path filed every entry where no query looked — the warm
+      // counted its 108 conversations and the first search read all 108 again.
+      // `openSessionFile` has already resolved this one.
+      const key = searchTextKey(opened.target)
+      if (key !== walkedKey) {
+        const already = cachedSearchText(key, identity, openedStats.mtimeMs, openedStats.size)
+        if (already) return false
+      }
       searchTextWarmReads += 1
       const scanned = await searchSessionFile(
         file,
