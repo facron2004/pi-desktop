@@ -54,46 +54,37 @@
   color: var(--text-tertiary);
 }
 
-/* The filters are the settings page's own dropdowns. The closed control is a
-   palette surface with one hairline, and the selected label stays on one line:
-   a long folder name is ellipsized inside its box instead of widening the
-   toolbar. Above the fallback sits Chromium's customizable select, which draws
-   the open list on the app's overlay surface rather than the OS one. */
-.archive-filter {
+/* The filters are the settings page's own listbox pickers (SettingsSelect).
+   The closed control is a palette surface with one hairline, the same height
+   as the search field beside it, and the selected label stays on one line: a
+   long folder name is ellipsized inside its box instead of widening the
+   toolbar. The picker sits in a `.popover-wrap`, so the wrap is what takes
+   part in the toolbar's flex row and shrinks when the row runs short. */
+.archive-toolbar > .popover-wrap {
   flex: 0 1 auto;
+  min-width: 0;
+  max-width: 200px;
+}
+
+.archive-toolbar .settings-picker.archive-filter {
+  flex: 0 1 auto;
+  width: 100%;
   min-width: 126px;
   max-width: 200px;
   height: 32px;
-  padding: 0 var(--sp-6, 24px) 0 var(--sp-3, 12px);
+  padding: 0 var(--sp-3, 12px);
   border: 1px solid var(--border);
   border-radius: var(--r-md, 8px);
   background: var(--surface-canvas);
   color: var(--text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: inherit;
   cursor: pointer;
-  appearance: none;
-  background-image: linear-gradient(45deg, transparent 50%, var(--text-tertiary) 50%),
-    linear-gradient(135deg, var(--text-tertiary) 50%, transparent 50%);
-  background-position: calc(100% - 15px) 14px, calc(100% - 10px) 14px;
-  background-size: 5px 5px, 5px 5px;
-  background-repeat: no-repeat;
 }
 
-@supports (appearance: base-select) {
-  .archive-filter {
-    appearance: base-select;
-    display: flex;
-    align-items: center;
-    line-height: 1;
-    padding: 0 var(--sp-3, 12px);
-    background-image: none;
-  }
-}
-
-.archive-filter:hover {
+.archive-toolbar .settings-picker.archive-filter:hover,
+.archive-toolbar .settings-picker.archive-filter[aria-expanded='true'] {
   border-color: var(--border-strong, var(--border));
+  background: var(--surface-canvas);
 }
 
 .archived-groups {

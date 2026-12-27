@@ -13,6 +13,7 @@ import { groupArchivedByProject } from '../lib/sidebar-view'
 import { archiveSessionKey } from '@shared/session-archive'
 import { useAppStore } from '../store/useAppStore'
 import { ConfirmDialog } from './ConfirmDialog'
+import { SettingsSelect } from './settings/SettingsShared'
 import '../styles/archived-settings.css'
 
 type TimeFilter = 'all' | 'week' | 'month'
@@ -266,31 +267,32 @@ export function ArchivedSessionsSettings() {
                 </button>
               ) : null}
             </div>
-            <select
-              className="input settings-select archive-filter"
+            {/* The filters are the settings page's own listbox pickers, not
+                native selects: the open list is drawn on the app's overlay
+                surface, with the same rows, check and dismissal as every
+                other settings dropdown. */}
+            <SettingsSelect
+              className="archive-filter"
+              label={t('Archived by time')}
               value={time}
-              aria-label={t('Archived by time')}
-              onChange={(event) => setTime(event.target.value as TimeFilter)}
-            >
-              {TIME_FILTERS.map((value) => (
-                <option key={value} value={value}>
-                  {t(TIME_FILTER_LABEL[value])}
-                </option>
-              ))}
-            </select>
-            <select
-              className="input settings-select archive-filter"
+              options={TIME_FILTERS.map((value) => ({ value, label: t(TIME_FILTER_LABEL[value]) }))}
+              onChange={(value) => setTime(value as TimeFilter)}
+              menuWidth={160}
+            />
+            <SettingsSelect
+              className="archive-filter"
+              label={t('Archived by project')}
               value={project}
-              aria-label={t('Archived by project')}
-              onChange={(event) => setProject(event.target.value)}
-            >
-              <option value="all">{t('All projects')}</option>
-              {allGroups.map((group) => (
-                <option key={group.key || 'projectless'} value={group.key || 'projectless'}>
-                  {group.name}
-                </option>
-              ))}
-            </select>
+              options={[
+                { value: 'all', label: t('All projects') },
+                ...allGroups.map((group) => ({
+                  value: group.key || 'projectless',
+                  label: group.name
+                }))
+              ]}
+              onChange={setProject}
+              menuWidth={240}
+            />
           </div>
 
           {filtering && groups.length > 0 ? (

@@ -375,7 +375,8 @@ test('RemoteAccessSettings, UpdateResultDialog, CommitDetailDialog, ModelList, a
   assert.match(archived, /placeholder=\{t\('Search archived conversations'\)\}/)
   // The filters wear the settings page's own dropdown, so the open list is the
   // app's surface rather than the OS one; the label ellipsizes in its box.
-  assert.match(archived, /className="input settings-select archive-filter"[\s\S]*?All projects/)
+  assert.match(archived, /<SettingsSelect[\s\S]*?className="archive-filter"[\s\S]*?All projects/)
+  assert.doesNotMatch(archived, /<select\b/, 'the archived filters are still native selects')
   // A filter opens every group, for the same reason the sidebar's search does:
   // a hit inside a folded group would be invisible.
   assert.match(archived, /const open = filtering \|\| !collapsed\.has\(group\.key\)/)
@@ -411,8 +412,8 @@ test('RemoteAccessSettings, UpdateResultDialog, CommitDetailDialog, ModelList, a
   assert.match(archivedCss, /\.archive-filter \{[\s\S]*?height: 32px/)
   // The dropdown is the app's customizable select where Chromium has it, and
   // its control keeps one line so a long folder name cannot widen the toolbar.
-  assert.match(archivedCss, /@supports \(appearance: base-select\)[\s\S]*?\.archive-filter \{[\s\S]*?appearance: base-select/)
-  assert.match(archivedCss, /\.archive-filter \{[\s\S]*?text-overflow: ellipsis/)
+  assert.match(archivedCss, /\.archive-toolbar > \.popover-wrap \{[\s\S]*?max-width: 200px/)
+  assert.match(archivedCss, /\.settings-picker\.archive-filter \{[\s\S]*?height: 32px/)
   // The group heading is a row: its keyboard ring hugs the row.
   assert.match(archivedCss, /\.archived-group__head:focus-visible \{[\s\S]*?outline: 2px solid var\(--focus-ring\)/)
 })
