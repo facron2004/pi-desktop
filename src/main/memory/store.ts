@@ -48,8 +48,19 @@ export const MAX_ROLLOUT_BYTES = 8 * 1024 * 1024
  * again. Two instances each count only their own writes, so without a recheck
  * point below the cap the *real* total could pass `MAX_ROLLOUT_BYTES` while both
  * believed they were inside it.
+ *
+ * It used to be half the budget, and a folder of *learned* notes passes half the
+ * budget long before it is full: a note is the session's entries plus the model's
+ * output (capped at 20 000 characters) plus its own wrapper, so 200 of them are
+ * 4–4.5 MB — past the 4 MB mark, and every settled turn then listed the folder
+ * and stat'd all 200 notes (**1 listing and 201 stats**, measured by
+ * `scripts/perf/memory-store.mjs` on a 4.5 MB folder). The count cap is what
+ * really bounds this folder and a note's size is bounded too, so the recheck only
+ * has to sit near the cap and catch a folder that is genuinely close to it: one
+ * that reaches 7.5 MB still prunes on the turn that reaches it, and a folder of
+ * this version's notes never lists at all.
  */
-export const ROLLOUT_BYTES_RECHECK = MAX_ROLLOUT_BYTES / 2
+export const ROLLOUT_BYTES_RECHECK = MAX_ROLLOUT_BYTES - 512 * 1024
 
 /**
  * Which rollout notes to delete so the folder stays inside its limits.

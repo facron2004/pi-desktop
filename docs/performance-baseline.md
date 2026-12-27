@@ -3157,6 +3157,21 @@ was measured once, on an otherwise busy machine where noted.
   holds it with two stores interleaved, and the test fails on the counter-only
   shape).
 
+  **A rewrite of a mature folder listed it anyway, and the instrument could not
+  see it.** The byte recheck sat at half the budget (4 MB), and a folder of
+  *learned* notes passes 4 MB long before it is full — a note is the entries plus
+  the model's 20 000-character output, so 200 of them are **4–4.5 MB**. Past that
+  mark every settled turn listed the folder and stat'd all 200 notes: **1 listing
+  and 201 stats per turn**, measured on a 4.5 MB fixture. It went unnoticed because
+  `scripts/perf/memory-store.mjs` wrapped only the **sync** `fs` calls while the
+  prune walks through `node:fs/promises`: the gate's "7 stats per rewrite" was
+  counting the wrong ones. The wrapper now counts both forms (`asyncStats`), the
+  fixture is a mature folder (200 notes of 22 000 characters) instead of 150-byte
+  stubs, and `ROLLOUT_BYTES_RECHECK` moved to **512 KB below the cap**: a folder of
+  this version's notes never lists, and one that really reaches 7.5 MB still prunes
+  on the turn that reaches it. Held by the gate: a rewrite lists the folder **0**
+  times with at most 2 async stats.
+
   The **byte** cap is best-effort across instances, and honestly so: a rewrite
   can grow a note without adding a file, and each instance counts only its own
   writes. A rewrite therefore counts the folder again once its own view passes
@@ -3476,7 +3491,7 @@ times the measured headroom where only a number can be measured:
 | `computer-use` | one helper handles repeated actions and screenshots stay bounded | one process for the run, median window list under 10 ms and at least 200x faster than a fresh process, JPEG screenshot under 1.2 s — the capture's cost is the desktop's (46–54 ms quiet, 411–567 ms on a bigger or busier screen), so the ceiling guards a per-call process start (1.3–1.8 s one-shot) rather than the load |
 | `draft-parse` | the composer snapshot stays cheap to parse | 25 ms for 2.9 MB (3 ms) |
 | `format-clock` | a format is one cached `Intl` formatter per locale and shape, not a construction per call | 12 us per clock with 9 formatters built on a cold run (4.05 us), 10x on a settings page (36–90x), and every reading still the `toLocale*` one |
-| `memory-store` | a settled turn's rollout prune lists the folder only when a write can add a note, and no commit or skip reads or writes the 205 KB learning record | 0 listings and 20 stats or fewer per rewrite (7), 120 ms or less for one note rewrite, 0 record reads on a committing turn, an empty commit and a skip (1 before on each), and 0 record reads, 0 record writes and 1 journal line for the settled turn (1 read + 1 write before), with the journal under 2 KB |
+| `memory-store` | a settled turn's rollout prune lists the folder only when a write can add a note or the folder is genuinely near its byte cap (a mature 4.5 MB folder is counted, not walked, on every turn), and no commit or skip reads or writes the 205 KB learning record | 0 listings, 20 sync stats or fewer and at most 2 async stats per rewrite (7 and 1), 120 ms or less for one note rewrite, 0 record reads on a committing turn, an empty commit and a skip (1 before on each), and 0 record reads, 0 record writes and 1 journal line for the settled turn (1 read + 1 write before), with the journal under 2 KB |
 | `settings-write` | a conversation switch keeps its hint in memory and writes the settings file once per quiet period, not once per switch | 0 writes and 0 renames for a 24-switch burst (24 before), one write for the flush after it, every switch in the file, and at least 50x cheaper than a write a switch (1 485x) |
 | `subagent-projection` | a child update keeps the rows and turns it did not change | 239 of 240 rows and 59 of 60 turns kept, 1 turn rebuilt by one row, and 99 turns rebuilt over 40 updates against 2 400 |
 | `remote-render` | the phone client's markdown cost stays bounded | 3000 ms for 400 messages (563 ms) |

@@ -108,6 +108,13 @@ const counts = {
   journalAppends: 0,
   rolloutListings: 0,
   stats: 0,
+  /**
+   * The store's rollout prune walks the folder through `node:fs/promises`
+   * (`readdir`/`stat`), not the sync forms: a wrapper that counted only `fs.statSync`
+   * read "7 stats per rewrite" while the prune it was looking for ran 200 async
+   * stats beside it. Both forms are counted now, so a count means the call.
+   */
+  asyncStats: 0,
   writes: 0,
   renames: 0,
   mkdirs: 0
@@ -152,6 +159,18 @@ fs.mkdirSync = function (...args) {
   counts.mkdirs += 1
   return realMkdirSync.apply(this, args)
 }
+
+const asyncFs = require('node:fs/promises')
+const realAsyncReaddir = asyncFs.readdir
+const realAsyncStat = asyncFs.stat
+asyncFs.readdir = function (dir, ...rest) {
+  if (watchedRollouts.has(String(dir))) counts.rolloutListings += 1
+  return realAsyncReaddir.call(this, dir, ...rest)
+}
+asyncFs.stat = function (file, ...rest) {
+  counts.asyncStats += 1
+  return realAsyncStat.call(this, file, ...rest)
+}
 fs.appendFileSync = function (...args) {
   counts.writes += 1
   counts.journalAppends += 1
@@ -193,9 +212,27 @@ function buildStore() {
   }
   writeFileSync(store.entriesFile, JSON.stringify({ version: 1, entries }), 'utf8')
   for (let index = 0; index < MAX_ROLLOUT_NOTES; index += 1) {
+    // A mature folder: a real note is the session's entries plus the model's own
+    // output, and the output is capped at 20 000 characters. 200 of those are
+    // ~4 MB, which is the size at which the byte recheck used to list the folder
+    // on every rewrite — a shape the tiny notes below never reached.
+    const modelOutput = 'x'.repeat(22_000)
     writeFileSync(
       path.join(store.rolloutDir, 'session-' + index + '.md'),
-      ['# Session memory', '', '- session: C:/proj/session-' + index + '.jsonl', '- cwd: C:/proj', '- learned_at: 2026-01-01T00:00:00.000Z', '', 'No durable memories were found.', ''].join('\n'),
+      [
+        '# Session memory',
+        '',
+        '- session: C:/proj/session-' + index + '.jsonl',
+        '- cwd: C:/proj',
+        '- learned_at: 2026-01-01T00:00:00.000Z',
+        '',
+        '## Model output',
+        '',
+        '```text',
+        modelOutput,
+        '```',
+        ''
+      ].join('\n'),
       'utf8'
     )
   }
@@ -223,6 +260,7 @@ const reset = () => {
   counts.journalAppends = 0
   counts.rolloutListings = 0
   counts.stats = 0
+  counts.asyncStats = 0
   counts.writes = 0
   counts.renames = 0
   counts.mkdirs = 0

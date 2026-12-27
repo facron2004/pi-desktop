@@ -214,7 +214,7 @@ const CHECKS = [
     name: 'memory-store',
     script: 'memory-store.mjs',
     budget: 'a settled turn lists no rollout folder and creates no folder it already has; a rewrite costs no stat per note, an extraction that found nothing writes only its note, the learning record is compact JSON, and no commit or skip reads or writes it — a revision mark is one journal line',
-    baseline: '0 folder listings and 7 stats per rewrite (206 before); 1 file and 0 folders for an empty commit; 205 KB of learning record against 289 KB pretty-printed; 0 record reads and 0 record writes for a committing turn (1 and 1 before; 25.5 ms -> 14.3), 0 reads for the settled turn (8-10 ms against 17.7) and 0 for a skip (14.4 ms -> 5-6), with a 0.5 KB journal',
+    baseline: '0 folder listings and 7 sync stats plus 1 async stat per rewrite (206 before) on a mature 4.5 MB folder; 1 file and 0 folders for an empty commit; 205 KB of learning record against 289 KB pretty-printed; 0 record reads and 0 record writes for a committing turn (1 and 1 before; 25.5 ms -> 14.3), 0 reads for the settled turn (8-10 ms against 17.7) and 0 for a skip (14.4 ms -> 5-6), with a 0.5 KB journal',
     check: (data) => {
       const rewrite = data.rows.find((row) => row.label === 'note rewrite, again')
       if (!rewrite) return 'the measured calls did not run'
@@ -228,6 +228,14 @@ const CHECKS = [
       // what the 200-stat walk used to cost.
       if (rewrite.rolloutListings !== 0) return `a note rewrite listed the rollout folder ${rewrite.rolloutListings} time(s)`
       if (rewrite.stats > 20) return `${rewrite.stats} stats to rewrite one note`
+      // A rewrite's one async stat is the note's own size, read to keep the
+      // folder's running total honest. The prune's walk is the shape this
+      // refuses — it costs ~200 of them, and the fixture is a mature folder
+      // (200 notes of 22 000 characters, 4.5 MB) where it used to fire on every
+      // turn because the recheck sat at half the budget.
+      if (rewrite.asyncStats > 2) {
+        return `${rewrite.asyncStats} async stats to rewrite one note (the prune walks the folder)`
+      }
       // A ceiling, not a target: the lock alone costs 10-20 ms on a quiet
       // machine and more on a loaded one, so only a return of the whole-folder
       // work would cross this.

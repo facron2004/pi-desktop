@@ -6210,7 +6210,12 @@ instance that adds a note counts the folder rather than its own memory of it, so
 neither drifts past 200 (`tests/memory.test.ts`, "two instances cannot push the
 rollout folder past its cap"). The byte total is kept in memory, where a rewrite
 can move it without adding a file; it is re-counted once this instance's view
-passes `ROLLOUT_BYTES_RECHECK` (half the budget) and goes unknown (`-1`)
+passes `ROLLOUT_BYTES_RECHECK` (**512 KB below the cap**, not half of it — a
+*learned* note is the entries plus the model's 20 000-character output, so a full
+folder of 200 is 4–4.5 MB and half the budget was reached long before the folder
+was full: every settled turn then walked all 200 notes, 1 listing and 201 stats,
+which the instrument could not see because it wrapped only the sync `fs` calls
+while the prune uses `node:fs/promises`). It goes unknown (`-1`)
 whenever notes are deleted behind the counter's back (`remove`, `clear`, a
 failed `rm`) so the next write lists the folder once. The count cap is the hard
 bound across instances; the byte cap is best-effort and does not pretend
@@ -6218,8 +6223,9 @@ otherwise. A path that needs the record's *contents* still reads it whole under
 the lock, on purpose: a store that cannot read it must fail rather than proceed
 on a cached copy (`markProcessed` and a commit that learned something are that
 path). The common settled turn does not need the contents — see below.
-`scripts/perf/memory-store.mjs` holds the counts — 0 folder listings and ≤ 20
-stats per rewrite — and the check fails if either returns.
+`scripts/perf/memory-store.mjs` holds the counts on a **mature** fixture (200
+notes of 22 000 characters, 4.5 MB) — 0 folder listings, ≤ 20 sync stats and ≤ 2
+async stats per rewrite — and the check fails if any of them returns.
 
 **A settled turn's mark is one journal line, and the record is left alone.** The
 commit and the revision mark used to be two transactions (26 ms), then one that
