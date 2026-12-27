@@ -1,4 +1,5 @@
 # The performance instruments
+| 	iming-store.mjs | the shared session-timing store: a batch, a restart, a quit, and a union that has grown past what the renderer reads (120 sessions x 400 entries a field) | 0 payload bytes and one journal line per batch (2.8 MB before), the union capped at 128 entries a field a session on load, the journal applied by a restart, and quit folding 1.28 MB and dropping the journal |
 
 Every number in [`docs/performance-baseline.md`](../../docs/performance-baseline.md)
 was measured by one of these. They live in the repository because an instrument

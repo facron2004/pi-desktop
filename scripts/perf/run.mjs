@@ -302,6 +302,31 @@ const CHECKS = [
     }
   },
   {
+    name: 'timing-store',
+    script: 'timing-store.mjs',
+    budget: 'an answer appends a journal line rather than rewriting the union, the union keeps only the entries the renderer can read, and quit folds the journal in',
+    baseline: 'a batch writes 0 payload bytes and one 207-byte journal line; a 3.8 MB union loads capped at 128 entries a field a session; a restart applies the line; quit writes 1.28 MB of payload and drops the journal',
+    check: (data) => {
+      if (!data) return 'the measurement did not run'
+      // The cap first: an uncapped union is what the launch transfers.
+      if (!(data.load?.entriesPerFieldAfterLoad <= data.cap)) {
+        return `the union kept ${data.load?.entriesPerFieldAfterLoad} entries a field (cap ${data.cap})`
+      }
+      // A batch is a journal line, not a payload write.
+      if (data.batch?.payloadBytes !== 0) return `a batch rewrote ${data.batch?.payloadBytes} bytes of the payload`
+      if (!(data.batch?.journalBytes > 0 && data.batch?.journalBytes < 4096)) {
+        return `a batch journalled ${data.batch?.journalBytes} bytes`
+      }
+      if (data.restart?.hasSample !== true) return 'a restart did not apply the journal'
+      if (!(data.fold?.payloadBytes > 0)) return 'quit wrote no payload'
+      if (data.fold?.journalLeft !== false) return 'the journal survived the fold'
+      return null
+    },
+    describe: (data) =>
+      `a batch: ${data.batch?.journalBytes} journal bytes and no payload write; the union capped at ` +
+      `${data.load?.entriesPerFieldAfterLoad} entries a field; quit folded ${Math.round((data.fold?.payloadBytes ?? 0) / 1024)} KB`
+  },
+  {
     name: 'settings-write',
     script: 'settings-write.mjs',
     budget: 'a burst of conversation switches writes the settings file zero times, and one flush after it writes once with every switch in it',
