@@ -2456,6 +2456,88 @@ const rekeysOf = (supervisor: SessionSupervisor) => {
   return events
 }
 
+test('a warm draft validates its workspace, binds once and sends exactly one prompt', async () => {
+  const runtime = new FakeRuntime()
+  runtime.boundFile = 'C:/sessions/warm-prompt.jsonl'
+  const supervisor = supervisorOf([runtime])
+  const rekeys = rekeysOf(supervisor)
+  const key = 'draft:warm-prompt'
+  const send = (cwd = 'C:/a') => supervisor.promptPrewarmed(key, 'hello', 'steer', async () => cwd)
+  try {
+    assert.equal(await send(), null)
+    await supervisor.ensure({ sessionKey: key, cwd: 'C:/a', prewarm: true })
+    assert.equal(await send('C:/b'), null)
+    await assert.rejects(supervisor.promptPrewarmed(key, 'hello', 'steer', async () => {
+      throw new Error('workspace removed')
+    }), /workspace removed/)
+    assert.deepEqual(runtime.commands, [])
+    assert.deepEqual(rekeys, [])
+    assert.deepEqual(await send(), { disposition: 'started' })
+    assert.deepEqual(rekeys, [{ from: key, to: runtime.boundFile }])
+    assert.equal(await send(), null)
+    assert.deepEqual(runtime.commands.filter(c => c.command === 'prompt'), [
+      { command: 'prompt', payload: { message: 'hello', streamingBehavior: 'steer' } }
+    ])
+  } finally {
+    runtime.emit('event', { type: 'agent_settled' })
+    await supervisor.stop()
+  }
+})
+
+test('a warm saved chat only submits to the same idle process and its reserved file', async () => {
+  const runtime = new FakeRuntime()
+  const replacement = new FakeRuntime()
+  const supervisor = supervisorOf([runtime, replacement])
+  const key = 'C:/sessions/existing.jsonl'
+  const options = { sessionKey: key, sessionFile: key, cwd: 'C:/a' }
+  const send = (check = async () => options.cwd) =>
+    supervisor.promptPrewarmed(key, 'next', 'followUp', check)
+  try {
+    assert.equal(await send(), null)
+    assert.equal(runtime.starts, 0)
+    await supervisor.ensure(options)
+    assert.equal(await send(async () => 'C:/other'), null)
+    runtime.status.sessionFile = 'C:/sessions/different.jsonl'
+    assert.equal(await send(), null)
+    runtime.status.sessionFile = key
+    assert.deepEqual(runtime.commands, [])
+    assert.deepEqual(await send(), { disposition: 'started' })
+    assert.equal(await send(), null, 'a busy run keeps the interjection path')
+    assert.deepEqual(runtime.commands.filter(c => c.command === 'prompt'), [
+      { command: 'prompt', payload: { message: 'next', streamingBehavior: 'followUp' } }
+    ])
+    runtime.emit('event', { type: 'agent_settled', aborted: false })
+    const check = Promise.withResolvers<string>()
+    const waiting = send(() => check.promise)
+    await supervisor.stop(key)
+    await supervisor.ensure(options)
+    check.resolve(options.cwd)
+    assert.equal(await waiting, null)
+    assert.deepEqual(replacement.commands, [])
+  } finally {
+    await supervisor.stop()
+  }
+})
+
+test('recall or abort during warm draft validation prevents submission', async () => {
+  for (const command of ['clear_queue', 'abort']) {
+    const runtime = new FakeRuntime()
+    const supervisor = supervisorOf([runtime])
+    const key = 'draft:cancel-before-prompt'
+    try {
+      await supervisor.ensure({ sessionKey: key, cwd: 'C:/a', prewarm: true })
+      const check = Promise.withResolvers<string>()
+      const send = supervisor.promptPrewarmed(key, 'hello', 'followUp', () => check.promise)
+      await supervisor.request(key, command)
+      check.resolve('C:/a')
+      assert.deepEqual(await send, { disposition: 'handled', cancelled: true })
+      assert.ok(!runtime.commands.some(c => c.command === 'prompt'))
+    } finally {
+      await supervisor.stop()
+    }
+  }
+})
+
 test('a speculative start does not bind a new chat to the file Pi only announced', async () => {
   const runtime = new FakeRuntime()
   runtime.boundFile = 'C:/sessions/announced.jsonl'

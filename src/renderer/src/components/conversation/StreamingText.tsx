@@ -146,9 +146,12 @@ function useRevealedText(text: string, streaming: boolean, revealKey?: string): 
   // A block that mounts already settled is a history message: show it whole.
   // A live block remounting after switching views resumes from its remembered
   // offset instead of blanking and re-typing from char 0.
-  const [shown, setShown] = useState(() =>
+  const [cursor, setShown] = useState(() =>
     readInitialRevealOffset(revealKey, text.length, streaming, reduceMotion)
   )
+  // text_start may have mounted an empty block. Show the first few characters
+  // on the render that receives them, without waiting for a second frame.
+  const shown = Math.max(cursor, Math.min(text.length, 4))
   const shownRef = useRef(shown)
   shownRef.current = shown
   const target = text.length

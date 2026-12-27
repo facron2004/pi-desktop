@@ -11,6 +11,7 @@
  * the milliseconds are the reading.
  *
  *   node scripts/perf/turn-ipc.mjs
+ *   node scripts/perf/turn-ipc.mjs --long-context
  *
  * Requires a build (`npm run build`). It runs on an isolated profile, an isolated
  * Pi agent directory, a fixture repository of its own in the temp directory and
@@ -97,10 +98,18 @@ for (let index = 0; index < 12; index += 1) {
 
 /* -------------------------------------------------------------- provider */
 
+const longContext = process.argv.includes('--long-context')
+const ledger = longContext ? Array.from({ length: 3100 }, (_, i) =>
+  'Batch ' + i + ' contains ' + ((i * 137 + 11) % 1000) + ' samples processed in sector ' + (i % 53) +
+    '; label ' + ['red', 'blue', 'yellow', 'green'][i % 4] + '.'
+).join('\n') : ''
+const requests = []
 const provider = createServer(async (req, res) => {
-  for await (const _chunk of req) {
-    /* drained */
-  }
+  const chunks = []
+  for await (const chunk of req) chunks.push(chunk)
+  const at = performance.timeOrigin + performance.now()
+  const payload = Buffer.concat(chunks)
+  requests.push({ at, bytes: payload.length, retained: !longContext || payload.includes(JSON.stringify(ledger)) })
   res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' })
   res.write(
     `data: ${JSON.stringify({
@@ -135,7 +144,7 @@ writeFileSync(
         models: [
           {
             id: 'turn-ipc',
-            contextWindow: 32000,
+            contextWindow: longContext ? 1_000_000 : 32000,
             maxTokens: 1024,
             reasoning: false,
             input: ['text'],
@@ -334,7 +343,7 @@ for (let attempt = 0; attempt < 20; attempt += 1) {
 // The turn starts from here: its own calls are the ones after the marker the
 // send writes into the trace (the parent's buffer may receive lines late, so the
 // split is made by the main process's own offsets below)./** One turn through the store, from the marker to the settle. */
-const runTurn = async () => {
+const runTurn = async (message = 'hello there, one short turn') => {
   const started = Date.now()
   const sent = await devtools.evaluate(`(async () => {
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -344,20 +353,40 @@ const runTurn = async () => {
   // turn starts, without depending on when this parent receives the text.
   await window.pi.app.traceMark()
   const key = () => state().activeSessionFile || state().draftId
+  const replies = () => Array.from(document.querySelectorAll('.thread__inner .assistant__text .md'))
+    .filter(node => node.textContent.trim() && node.getClientRects().length).length
+  const initial = replies()
+  let agent, delta
+  const unsubscribe = window.pi.runtime.onEvent(({ event }) => {
+    if (event.type === 'agent_start') agent ??= performance.now()
+    const part = event.assistantMessageEvent
+    if (part?.type === 'text_delta' && part.delta?.trim()) delta ??= performance.now()
+  })
+  let firstText
+  const observer = new MutationObserver(() => {
+    if (replies() <= initial) return
+    firstText = performance.now()
+    observer.disconnect()
+  })
+  observer.observe(document.body, { subtree: true, childList: true, characterData: true })
   const started = performance.now()
-  await state().sendPrompt(key(), 'hello there, one short turn', [], 'followUp')
+  await state().sendPrompt(key(), ${JSON.stringify(message)}, [], 'followUp')
   // The run settles on agent_settled; the stub provider answers at once, and Pi's
   // own start-up is the only thing that can take a while.
   const deadline = performance.now() + 90000
-  let streaming = false
   while (performance.now() < deadline) {
     const thread = state().threads[key()]
-    if (thread?.isStreaming) streaming = true
-    if (streaming && thread && !thread.isStreaming) break
+    if (firstText && thread && !thread.isStreaming) break
     await sleep(50)
   }
   const thread = state().threads[key()]
+  unsubscribe()
+  observer.disconnect()
   return {
+    at: performance.timeOrigin + started,
+    agentStartMs: agent === undefined ? null : Math.round(agent - started),
+    textDeltaMs: delta === undefined ? null : Math.round(delta - started),
+    firstTextMs: firstText === undefined ? null : Math.round(firstText - started),
     ms: Math.round(performance.now() - started),
     items: thread?.items?.length ?? 0,
     settled: Boolean(thread && !thread.isStreaming),
@@ -366,10 +395,13 @@ const runTurn = async () => {
   }
 })()`)
   await sleep(800)
+  sent.requestMs = Math.round(requests.at(-1)?.at - sent.at)
+  sent.requestBytes = requests.at(-1)?.bytes
+  delete sent.at
   return { sent, wallMs: Date.now() - started }
 }
 
-const first = await runTurn()
+const first = await runTurn(ledger || undefined)
 const second = await runTurn()
 
 try {
@@ -455,6 +487,19 @@ try {
 }
 
 const [firstTurn, secondTurn] = turns
+assert.equal(requests.length, 2, 'two prompts must produce exactly two model requests')
+assert.ok(requests.every(request => request.retained), 'the long context must reach the model intact on both turns')
+for (const turn of turns) {
+  assert.ok(turn.sent.requestMs >= 0, 'the model request must follow the send')
+  assert.ok(turn.sent.textDeltaMs !== null, 'no text reached the renderer')
+  assert.ok(turn.sent.firstTextMs !== null, 'the reply never appeared in the transcript')
+}
+if (longContext) {
+  assert.ok(secondTurn.channels.some(entry => entry.channel === 'runtime:prompt-prewarmed'),
+    'a ready follow-up did not use the existing conversation')
+  assert.ok(!secondTurn.channels.some(entry => entry.channel === 'runtime:ensure'),
+    'a warm follow-up waited for an extra renderer round trip')
+}
 const secondGitReads = secondTurn.channels.filter((entry) => entry.channel.startsWith('git:'))
 
 assert.equal(marks.length, 2, 'the harness did not mark both turns in the trace')

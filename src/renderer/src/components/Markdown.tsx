@@ -21,6 +21,7 @@ import { ErrorBoundary } from './ErrorBoundary'
 import { useThreadEnv } from './conversation/ThreadEnvContext'
 import { SideChatActionCard } from './side-chat/SideChatTurnActions'
 import { remarkSoftBreaks } from '../lib/remark-soft-breaks'
+import { isLongPlainPrompt } from '../lib/user-prompt-fold'
 import {
   CODE_BLOCK_FOLD_LINES,
   codeBlockLineCount
@@ -828,6 +829,11 @@ const MarkdownDocument = memo(function MarkdownDocument({
   plugins: MarkdownPlugins
   keep: boolean
 }) {
+  // A long pasted prompt can otherwise hold the renderer through the first
+  // model response while thousands of individual break nodes are mounted.
+  if (plugins === REMARK_PLUGINS_BROKEN && isLongPlainPrompt(text)) {
+    return <p style={{ whiteSpace: 'pre-line' }}><Marked>{text}</Marked></p>
+  }
   return renderMarkdown(text, plugins, markdownComponents, keep)
 })
 

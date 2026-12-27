@@ -333,6 +333,8 @@ const bridge: PiDesktopBridge = {
   runtime: {
     start: (options: RuntimeStartOptions) => ipcRenderer.invoke('runtime:start', options),
     ensure: (options: RuntimeEnsureOptions) => ipcRenderer.invoke('runtime:ensure', options),
+    promptPrewarmed: (key: string, cwd: string, message: string, kind: 'steer' | 'followUp') =>
+      ipcRenderer.invoke('runtime:prompt-prewarmed', key, cwd, message, kind),
     listSkillCommands: (): Promise<PiCommand[]> => ipcRenderer.invoke('runtime:skill-commands'),
     has: (sessionKey: string): Promise<boolean> => ipcRenderer.invoke('runtime:has', sessionKey),
     stop: (sessionKey: string): Promise<void> => ipcRenderer.invoke('runtime:stop', sessionKey),

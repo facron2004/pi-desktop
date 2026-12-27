@@ -2465,6 +2465,11 @@ export interface PiDesktopBridge {
     start(options: RuntimeStartOptions): Promise<{ ok: boolean; error?: string }>
     /** Start Pi for one conversation if it is not already running. */
     ensure(options: RuntimeEnsureOptions): Promise<{ ok: boolean; error?: string }>
+    /** null means no prompt was submitted and the normal startup path is required. */
+    promptPrewarmed(sessionKey: string, cwd: string, message: string, kind: 'steer' | 'followUp'): Promise<{
+      disposition?: string
+      cancelled?: boolean
+    } | null>
     /** Discover Skills for a cold composer without starting its conversation runtime. */
     listSkillCommands(): Promise<PiCommand[]>
     /** True when that conversation has a live process. */

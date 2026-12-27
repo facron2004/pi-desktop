@@ -539,6 +539,91 @@ cancelling the pending timer on immediate send, model replacement or shutdown.
 This trades some idle CPU and memory for a shorter first request. A custom
 CLI or an unrecognized bundle layout keeps Pi's usual lazy loading.
 
+### First visible reply in an already warm desktop chat
+
+An idle, prewarmed main draft can use `runtime:prompt-prewarmed` to validate
+its folder, adopt Pi's session file and submit a text prompt while the
+renderer mounts the transcript. Only an explicit miss allows normal startup
+to submit the prompt. Images, commands, side chats, pending model or reasoning
+changes and starts still in progress keep their existing setup sequence.
+The first nonempty delta after a text block starts goes through immediately.
+Further deltas still batch, and the reveal cursor starts with at most four
+UTF-16 units, extended by one if needed to keep a surrogate pair intact.
+
+On Windows, six pairs of isolated Electron launches alternated build order.
+Both builds used the bundled Pi with provider module warming enabled. Each
+pair sent the same numbered short English prompt after four seconds of idle
+time. A loopback relay timed the incoming Pi request and forwarded only
+the test prompt, model, streaming flag, reasoning effort and a 512-token
+output cap through Magpie to DeepSeek V4.1 Flash at `max`. The relay omitted
+desktop instructions, tool schemas and session data. Each send produced one
+successful live request. The endpoint for visible text was the first nonempty
+assistant Markdown element with a layout box, excluding reasoning events.
+
+| Median of six runs per build | Before | After |
+| --- | ---: | ---: |
+| Store send to relay receiving the request | 186.0 ms | 49.3 ms |
+| Relay receipt to first nonblank response text | 1,459.2 ms | 1,594.3 ms |
+| First response text to transcript DOM | 39.9 ms | 17.9 ms |
+| Combined desktop work per run | 222.8 ms | 66.2 ms |
+| Store send to transcript DOM | 1,757.7 ms | 1,663.7 ms |
+
+The desktop portion improved in all six pairs. The end-to-end time improved
+in four. Each row is a separate median, so the rows need not add up. Gateway
+and inference time varied widely. These samples cover short replies in
+prewarmed drafts and do not estimate performance on long coding tasks.
+`node scripts/perf/turn-ipc.mjs` reports request and first-text timings
+against its local fixture and checks that two sends make two requests.
+It never contacts a live service.
+
+### Long contexts and the gateway
+
+`node scripts/perf/turn-ipc.mjs --long-context` sends 3,100 synthetic lines,
+then a short follow-up. The local endpoint checks the complete ledger on both
+requests. The second turn must submit through the ready process without a
+separate renderer `runtime:ensure` call. The main process checks the workspace,
+the current session path, its reservation and the idle runtime again before
+submitting. A miss returns to the normal startup path. Commands, images and
+pending model or reasoning changes keep their existing sequence.
+
+In a separate live Windows test, a local fixture seeded one conversation
+turn. The relay verified all three message bodies and sent only those
+synthetic messages to Magpie for the follow-up, with a 512-token output
+limit. Four pairs alternated the order of the two Electron builds. Every
+successful request to DeepSeek V4.1 Flash at `max` reported 51,774 input
+tokens and 51,712 cached tokens. The gateway usage record matched the
+response ID. One additional attempt returned HTTP 200 without usable text.
+The fixture rejected the stream, blocked further upstream requests for
+that send and repeated the measurement separately.
+
+| Median of successful follow-ups | Before | After |
+| --- | ---: | ---: |
+| Submit to agent start in the renderer | 42.9 ms | 28.0 ms |
+| Submit to complete request at the relay | 77.0 ms | 65.0 ms |
+| Relay upload completion to first gateway byte | 1,773.6 ms | 1,849.6 ms |
+| First gateway byte to first nonblank text | 1.6 ms | 2.0 ms |
+| First text to transcript DOM | 22.1 ms | 20.1 ms |
+| Submit to transcript DOM | 1,897.0 ms | 1,992.3 ms |
+
+All four pairs reached the relay sooner. Only one displayed the answer
+sooner. The gateway reported median masking times of 54.5 and 56.5 ms.
+The route did not report upstream send completion, so its waiting time
+includes gateway and upstream work that cannot be separated here. The
+relay opened its own HTTP connection in each run. The timing excludes
+private prompts, local tool definitions and project files. Each row is
+an independent median.
+
+The first paste has a separate renderer cost. A plain multiline prompt of
+at least 8,192 characters can render in one paragraph using CSS line breaks.
+The guard excludes Markdown, blank paragraphs and autolinks. Two further
+live pairs sent 210,475 characters directly in a new chat. The user bubble
+appeared in 238 and 257 ms before, 51 and 81 ms after. Both builds retained
+the full text, expanded from 288 to 69,660 pixels and folded back to 288.
+Time to the first **reply** was 3.37 and 2.42 s before, 2.33 and 8.55 s
+after. The slow sample spent 8.32 s waiting for text from the gateway,
+including 2.19 s of reported masking. The measurements give no reliable
+end-to-end speedup for live inference.
+
 ### Startup standby for the first conversation
 
 Starting a fresh Pi process with all eleven desktop extensions still costs

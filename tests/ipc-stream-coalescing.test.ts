@@ -174,6 +174,31 @@ test('inline RPC success and failure flush only the command owner before returni
   assert.equal(window.sent.length, 3)
 })
 
+test('the first nonempty text delta bypasses batching across rekey and later deltas still merge', async () => {
+  const window = new MockBrowserWindow()
+  const supervisor = new EventEmitter()
+  bridgeRuntime(createTestContext(window, supervisor))
+  const send = (ownerId: string, type: string, delta?: string) => supervisor.emit('event', {
+    ownerId, event: { type: 'message_update', assistantMessageEvent: { type, delta, contentIndex: 0 } }
+  })
+  const texts = () => unwrapRuntimeEvents(window.sent)
+    .map(({ event }) => (event.assistantMessageEvent as { delta?: string })?.delta)
+    .filter(Boolean)
+  send('draft:1', 'text_start')
+  send('draft:1', 'text_delta', '')
+  supervisor.emit('rekey', { from: 'draft:1', to: 'file' })
+  send('other', 'text_delta', 'other')
+  send('file', 'text_delta', 'first')
+  send('file', 'text_delta', 'sec')
+  send('file', 'text_delta', 'ond')
+  assert.deepEqual(texts(), ['first'])
+  await flushBatch()
+  assert.deepEqual(texts(), ['first', 'other', 'second'])
+  send('file', 'text_start')
+  send('file', 'text_delta', 'third')
+  assert.equal(texts().at(-1), 'third')
+})
+
 test('IPC: multi-session interleaved streaming token coalescing across distinct sessions', async () => {
   const window = new MockBrowserWindow()
   const supervisor = new EventEmitter()

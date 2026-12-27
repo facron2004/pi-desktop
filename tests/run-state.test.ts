@@ -407,6 +407,87 @@ test('the reasoning chip answers a pick before Pi does', async () => {
     await useAppStore.getState().newChat().catch(() => undefined)
   }
 })
+test('idle saved conversations submit ordinary text directly but preserve setup for commands', async () => {
+  const previous = useAppStore.getState()
+  const runtime = bridge.runtime as typeof bridge.runtime & {
+    promptPrewarmed?: (key: string, cwd: string, text: string, kind: string) => Promise<{ disposition: string }>
+  }
+  const { promptPrewarmed, request } = runtime
+  const file = 'C:/sessions/warm-saved.jsonl'
+  const calls: string[] = []
+  try {
+    await previous.newChat()
+    const state = useAppStore.getState()
+    useAppStore.setState({
+      activeSessionFile: file,
+      draftId: undefined,
+      threads: { ...state.threads, [file]: { ...state.threads[state.draftId!], clientKey: file } }
+    })
+    emitStatus({ phase: 'ready', cwd: 'C:/a', sessionFile: file })
+    runtime.promptPrewarmed = async (key, cwd, text, kind) => {
+      calls.push([key, cwd, text, kind].join('|'))
+      return { disposition: 'started' }
+    }
+    runtime.request = async command => {
+      if (command === 'prompt') calls.push('normal')
+      return command === 'prompt' ? { disposition: 'handled' } : {}
+    }
+    useAppStore.setState({ ensureRuntime: async () => { calls.push('ensure'); return file } })
+    assert.equal(await useAppStore.getState().sendPrompt(file, 'next', [], 'steer'), true)
+    assert.deepEqual(calls, [file + '|C:/a|next|steer'])
+    emit({ type: 'agent_settled', aborted: false })
+    await useAppStore.getState().sendPrompt(file, '/help', [], 'steer')
+    assert.deepEqual(calls.slice(1), ['ensure', 'normal'])
+  } finally {
+    runtime.promptPrewarmed = promptPrewarmed
+    runtime.request = request
+    useAppStore.setState(previous)
+  }
+})
+
+test('only an explicit prewarm miss retries through normal startup', async () => {
+  const previous = useAppStore.getState()
+  const originalRequest = bridge.runtime.request
+  const runtime = bridge.runtime as typeof bridge.runtime & {
+    ensure?: () => Promise<{ ok: boolean }>
+    promptPrewarmed?: (key: string, cwd: string, text: string, kind: string) => Promise<{ disposition: string } | null>
+  }
+  const { ensure, promptPrewarmed } = runtime
+  try {
+    for (const result of ['started', 'miss', 'unconfirmed']) {
+      const calls: string[] = []
+      await useAppStore.getState().newChat()
+      const state = useAppStore.getState()
+      const key = state.draftId!
+      runtime.ensure = async () => {
+        calls.push('ensure')
+        return { ok: true }
+      }
+      bridge.runtime.request = async command => {
+        if (command === 'prompt') calls.push(command)
+        return command === 'prompt' ? { disposition: 'started' } : {}
+      }
+      runtime.promptPrewarmed = async (owner, _cwd, text, kind) => {
+        calls.push([owner, text, kind].join('/'))
+        if (result === 'unconfirmed') throw new Error('lost acknowledgement')
+        return result === 'miss' ? null : { disposition: 'started' }
+      }
+      state.prewarmRuntime(key)
+      emitStatus({ phase: 'ready', cwd: 'C:/a' })
+      await new Promise(resolve => setImmediate(resolve))
+      const sent = await state.sendPrompt(key, 'hello', [], 'followUp')
+      assert.deepEqual(calls, ['ensure', key + '/hello/followUp', ...(result === 'miss' ? ['ensure', 'prompt'] : [])])
+      assert.equal(sent, result !== 'unconfirmed')
+      if (sent) emit({ type: 'agent_settled', aborted: false })
+    }
+  } finally {
+    runtime.ensure = ensure
+    runtime.promptPrewarmed = promptPrewarmed
+    bridge.runtime.request = originalRequest
+    useAppStore.setState(previous)
+  }
+})
+
 for (const rejected of [false, true]) {
   test(`a model selected during prewarm ${rejected ? 'preserves the draft after rejection' : 'applies once before the first prompt'}`, { timeout: 5000 }, async (t) => {
     const previous = useAppStore.getState()
@@ -1869,6 +1950,35 @@ test('submitting a prompt or receiving a user message pins scroll memory to bott
     assert.equal(useAppStore.getState().items.at(-1)?.kind, 'user', 'user message_start flushes synchronously')
   } finally {
     ;(globalThis as unknown as { requestAnimationFrame: unknown }).requestAnimationFrame = originalRaf
+    useAppStore.setState(previous)
+  }
+})
+
+test('the first words accompany the generating phase while the rest wait for a frame', async () => {
+  const previous = useAppStore.getState()
+  const originalRaf = globalThis.requestAnimationFrame
+  try {
+    await previous.newChat()
+    globalThis.requestAnimationFrame = () => 1
+    emit({ type: 'agent_start' })
+    emit({ type: 'message_start', message: { role: 'assistant', content: [], timestamp: 1 } })
+    emit({ type: 'message_update', assistantMessageEvent: { type: 'text_start', contentIndex: 0 } })
+    const text = () => {
+      const block = useAppStore.getState().items.find(item => item.kind === 'assistant')?.blocks[0]
+      return block?.type === 'text' ? block.text : undefined
+    }
+    const send = (delta: string) => emit({
+      type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta }
+    })
+    send('first')
+    assert.equal(phase(), 'generating')
+    assert.equal(text(), 'first')
+    send(' second')
+    assert.equal(text(), 'first')
+    emit({ type: 'agent_settled', aborted: false })
+    assert.equal(text(), 'first second')
+  } finally {
+    globalThis.requestAnimationFrame = originalRaf
     useAppStore.setState(previous)
   }
 })

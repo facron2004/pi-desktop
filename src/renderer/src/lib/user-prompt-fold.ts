@@ -11,6 +11,24 @@
  */
 export const USER_PROMPT_FOLD_LINES = 16
 
+/**
+ * A large paste of ordinary lines is one paragraph with explicit breaks.
+ * Keep every character in one text node. Any possible block, inline markup,
+ * autolink or paragraph boundary stays with the Markdown parser.
+ */
+export function isLongPlainPrompt(text: string): boolean {
+  if (text.length < 8192 || !text.includes('\n')) return false
+  if (/[^\p{L}\p{M}\p{N} .,;:!?，。；：！？、\n]/u.test(text) || /www\./i.test(text)) return false
+  if (text.endsWith('\n') || text.includes('\n\n') || text.includes(' \n')) return false
+  for (let start = 0; start < text.length;) {
+    if (lineStartsWithBlockMarker(text, start)) return false
+    const next = text.indexOf('\n', start)
+    if (next === -1) break
+    start = next + 1
+  }
+  return true
+}
+
 /** Pixel cap for a measured line box; 0 when the measurement is unusable. */
 export function promptFoldHeight(lineHeight: number): number {
   if (!Number.isFinite(lineHeight) || lineHeight <= 0) return 0

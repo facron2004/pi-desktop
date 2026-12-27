@@ -228,6 +228,8 @@ interface RuntimeActivity {
   externalContext: boolean
   /** True while this runtime has only been speculatively prewarmed for viewing. */
   prewarmOnly?: boolean
+  /** Stop and queue recall can arrive during the workspace check or file binding. */
+  openingPrompt?: { cancelled: boolean }
   /** Spawn-time project-trust flag and CLI path for skill-catalog reuse checks. */
   trustProject?: boolean
   piPath?: string
@@ -1231,6 +1233,49 @@ export class SessionSupervisor extends EventEmitter {
     }
   }
 
+  /** Submit to the exact idle process already holding the conversation. Only a
+   * definite miss can fall back. Never retry an unconfirmed submission. */
+  async promptPrewarmed(
+    key: string, message: string, streamingBehavior: 'steer' | 'followUp', validateCwd: () => Promise<string>
+  ) {
+    const runtime = this.runtimes.get(key)
+    const activity = runtime && this.activity.get(runtime)
+    const draft = key.startsWith('draft:')
+    if (!runtime || !activity || activity.role !== 'main' ||
+        (draft && (!activity.prewarmOnly || !activity.fresh)) ||
+        activity.openingPrompt || !this.isRuntimeIdle(key, runtime)) return null
+    const pending = { cancelled: false }
+    activity.openingPrompt = pending
+    try {
+      const cwd = await validateCwd()
+      if (pending.cancelled) return { disposition: 'handled', cancelled: true }
+      // A saved key can never start a process or open a file here. Match both
+      // Pi's current path and our existing reservation after the async check.
+      if (!draft && (runtime.currentStatus.sessionFile !== key ||
+          this.fileOwners.get(canonicalSessionFile(key)) !== key)) return null
+      const options = { sessionKey: key, cwd, sessionFile: draft ? undefined : key }
+      if (this.runtimes.get(key) !== runtime || (draft && !activity.prewarmOnly) ||
+          !this.isReadyMatch(options) || !this.isRuntimeIdle(key, runtime)) return null
+      const ready = await this.ensure(options)
+      if (pending.cancelled) return { disposition: 'handled', cancelled: true }
+      if (!ready.ok) throw new Error(ready.error ?? 'Pi did not start')
+      const owner = this.ownerOf(runtime)
+      if (!owner || this.runtimes.get(owner) !== runtime || (!draft && owner !== key)) {
+        throw new Error('The conversation changed before the prompt could be sent.')
+      }
+      const result = await this.request<{ disposition?: string; cancelled?: boolean }>(
+        owner, 'prompt', { message, streamingBehavior }, 900_000,
+        { sourceAction: 'prompt-send', uiSessionId: owner },
+        () => {
+          if (pending.cancelled) throw new PiRpcPreSendError('Prompt cancelled', 'closed')
+        }
+      )
+      return result ?? {}
+    } finally {
+      delete activity.openingPrompt
+    }
+  }
+
   request<T = unknown>(
     key: string,
     command: string,
@@ -1277,6 +1322,9 @@ export class SessionSupervisor extends EventEmitter {
       throw new Error('Pi is not running for this conversation.')
     }
     const writing = WRITE_COMMANDS.has(command)
+    if (activity.openingPrompt && (command === 'clear_queue' || command === 'abort')) {
+      activity.openingPrompt.cancelled = true
+    }
     const changesSession = SESSION_CHANGE_COMMANDS.has(command)
     if (activity.changingSession && (writing || changesSession || command === 'set_session_name')) {
       throw new PiRpcPreSendError('This conversation is changing sessions. Try again when it finishes.', 'closed')

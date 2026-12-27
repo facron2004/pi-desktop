@@ -5280,6 +5280,9 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
   prewarmRuntime(sessionKey = viewKeyOf(get())) {
     const key = threadKey(sessionKey)
     if (!key || key.startsWith(SIDE_DRAFT_PREFIX) || typeof window.pi.runtime.ensure !== 'function') return
+    // Focusing the composer can beat the new-chat timer by one tick.
+    if (scheduledPrewarmKey === key) cancelScheduledPrewarm()
+    if (prewarmOnlyRuntimes.has(key) && hasRuntimeEnsure(key)) return
     // A run already owns the process; marking it speculative would let a view
     // change stop work that is still going.
     if (get().threads[key]?.isStreaming || get().threads[key]?.run.settled === false) return
@@ -6261,8 +6264,34 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     const reads = opening ? { requested: false } : undefined
     if (reads) firstPromptReads.set(clientKey, reads)
     try {
-      await get().ensureRuntime(key, 'prompt-send')
-      if (settleIfCancelledBeforeSend()) return false
+      // Submit to an idle Pi while React paints the send. A cold conversation,
+      // a pending selection or an interjection still needs the normal setup.
+      let submitted: { disposition?: string; cancelled?: boolean } | null = null
+      const warmDraft = opening && key.startsWith('draft:') && prewarmOnlyRuntimes.has(key)
+      const warmSession = view.run.settled && !view.isStreaming && view.status.phase === 'ready' &&
+        view.status.sessionFile === key && key.endsWith('.jsonl') && !/^[!/]/.test(trimmed)
+      if ((warmDraft || warmSession) && !isSideKeyInState(key, active) &&
+          !image && !images.length && retryArmed.has(key) &&
+          !hasRuntimeEnsure(key) && !pendingModelSelections.has(key) && !pendingThinkingSelections.has(key) &&
+          !agentSettingSelectionsInFlight.has(key) && typeof window.pi.runtime.promptPrewarmed === 'function') {
+        if (settleIfCancelledBeforeSend()) return false
+        if (scheduledPrewarmKey === key) cancelScheduledPrewarm()
+        const adopted = prewarmOnlyRuntimes.delete(key)
+        if (reads) reads.requested = true
+        if (kind === 'followUp') rememberClientFollowUp(key, message)
+        submitted = await window.pi.runtime.promptPrewarmed(key, view.status.cwd ?? cwd ?? '', message, kind)
+        if (submitted === null) {
+          if (kind === 'followUp') forgetClientFollowUp(key, message)
+          if (settleIfCancelledBeforeSend()) return false
+          if (adopted && !reads) prewarmOnlyRuntimes.add(threadKey(key))
+        } else if (adopted && !reads) {
+          refreshRuntimeDetails(get(), threadKey(key), true)
+        }
+      }
+      if (submitted === null) {
+        await get().ensureRuntime(key, 'prompt-send')
+        if (settleIfCancelledBeforeSend()) return false
+      }
       // The image controls live in the composer, the tool lives in Pi: hand the
       // chosen options to the task-mode extension first, so the run that the
       // user's prompt starts is the one those options apply to.
@@ -6307,10 +6336,10 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       // is what tells this message apart from one an extension injected into
       // the same queue. Recorded before the request: a prompt can wait at the
       // folder gate and be cleared by a recall before Pi ever answers.
-      if (payload.streamingBehavior === 'followUp') rememberClientFollowUp(key, String(payload.message))
+      if (submitted === null && payload.streamingBehavior === 'followUp') rememberClientFollowUp(key, String(payload.message))
       // An extension command can block on a dialog, and Pi only answers the
       // prompt once the command is done. The deadline has to outlast that.
-      const result = await tracedRpc<{ disposition?: string; cancelled?: boolean }>(
+      const result = submitted !== null ? submitted : await tracedRpc<{ disposition?: string; cancelled?: boolean }>(
         threadKey(key),
         'prompt',
         payload,
@@ -11581,6 +11610,9 @@ function handleEvent(
         const needsFirstToken = contentDelta && currentState.run.firstTokenAt === undefined
         const needsWindowStart = generatingDelta && currentState.run.messageGenerationStartedAt === undefined
         const needsPhase = textDelta && currentState.run.phase !== phaseFor(currentState, 'generating')
+        // Paint the first words with the phase transition. Following deltas
+        // stay on the frame batch, including those from other conversations.
+        if (needsPhase) drainPending(owner ?? viewKeyOf(currentState))
         // The same boundary Pi's process samples (request start → first
         // visible text), read by the client. It is only a fallback: the
         // extension's status replaces it when it arrives, and a process that

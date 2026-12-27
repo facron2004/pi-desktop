@@ -31,6 +31,7 @@ import {
 } from '../src/renderer/src/lib/view-state'
 import { fileTone, languageOf } from '../src/renderer/src/lib/files'
 import {
+  isLongPlainPrompt,
   mayOverflowPromptFold,
   promptFoldHeight,
   promptOverflows,
@@ -485,6 +486,20 @@ test('isToday is a calendar-day test, not a 24-hour window', () => {
   assert.equal(isToday(new Date(2026, 10, 13).getTime(), justAfterMidnight), true)
   assert.equal(isToday(undefined, justAfterMidnight), false)
   assert.equal(isToday(Number.NaN, justAfterMidnight), false)
+})
+
+test('large ordinary pasted lines can keep a single paragraph, while Markdown keeps its parser', () => {
+  const plain = '样本 123 的记录，完成。\n'.repeat(1000) + 'End.'
+  assert.equal(isLongPlainPrompt(plain), true)
+  assert.equal(isLongPlainPrompt('short\nprompt'), false)
+  assert.equal(isLongPlainPrompt('x'.repeat(20000)), false)
+  for (const line of [
+    '', '  indented', '1. list item', '---', '===', '# Title', '> note',
+    '**bold**', 'a_b_c', '~~deleted~~', '`code`', '| a | b |', '[ref]: /a',
+    'https://example.org', 'WWW.example.org', 'id@example.org', 'a &amp; b', '<br>', 'a  '
+  ]) {
+    assert.equal(isLongPlainPrompt(plain + '\n' + line + '\nlast'), false, line)
+  }
 })
 
 test('a long prompt folds by line count, so a font-scale preset keeps the same lines', () => {

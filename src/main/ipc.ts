@@ -4085,6 +4085,22 @@ export function registerIpc(context: IpcContext): void {
     })
   })
 
+  ipcMain.handle('runtime:prompt-prewarmed', (_event, key: unknown, cwd: unknown, message: unknown, kind: unknown) => {
+    if (typeof key !== 'string' || isSideSessionKey(key) ||
+        (!key.startsWith('draft:') && (!path.isAbsolute(key) || !key.endsWith('.jsonl'))) ||
+        (kind !== 'steer' && kind !== 'followUp') ||
+        typeof cwd !== 'string' || typeof message !== 'string' || !message.trim() || /^[!/]/.test(message.trimStart())) {
+      throw new Error('Invalid conversation prompt')
+    }
+    return supervisor.promptPrewarmed(key, message, kind, async () => {
+      const resolved = await resolveRuntimeCwd(context, cwd)
+      if (!resolved || !runtimeCwdStillRegistered(context, resolved)) {
+        throw new Error('Working folder is not an available workspace.')
+      }
+      return resolved.cwd
+    })
+  })
+
   ipcMain.handle('runtime:ensure', async (_event, options: RuntimeEnsureOptions) => {
     if (!options || typeof options !== 'object') return { ok: false, error: 'Invalid runtime options.' }
     // A standby claim settles in memory: the preverified hint and the spawn-time
@@ -4948,8 +4964,24 @@ export function bridgeRuntime(context: IpcContext): void {
     }
   }
 
+  // One immediate delivery per text block. The rest of a fast provider's
+  // output still shares the regular batch timer with the other sessions.
+  const awaitingText = new Set<string>()
   supervisor.on('event', (payload: { ownerId: string; event: PiEvent }) => {
     const event = payload.event
+    if (event.type === 'message_update') {
+      const part = event.assistantMessageEvent as { type?: string; delta?: unknown } | undefined
+      if (part?.type === 'text_start') awaitingText.add(payload.ownerId)
+      if (part?.type === 'text_end' || part?.type === 'done') awaitingText.delete(payload.ownerId)
+      if (part?.type === 'text_delta' && typeof part.delta === 'string' && part.delta.length &&
+          awaitingText.delete(payload.ownerId)) {
+        flushOwner(payload.ownerId)
+        sendToWindow(activeWindow(), 'runtime:event', payload)
+        return
+      }
+    } else if (event.type === 'message_end' || event.type === 'agent_settled') {
+      awaitingText.delete(payload.ownerId)
+    }
     if (isCoalescableStreamEvent(event)) {
       queueEvent(payload)
       return
@@ -5113,10 +5145,12 @@ export function bridgeRuntime(context: IpcContext): void {
       })
   })
   supervisor.on('status', (payload: { ownerId: string; status: RuntimeStatus }) => {
+    if (payload.status.phase !== 'ready') awaitingText.delete(payload.ownerId)
     flushOwner(payload.ownerId)
     sendToWindow(activeWindow(), 'runtime:status', payload)
   })
   supervisor.on('rekey', (payload: RuntimeRekey) => {
+    if (awaitingText.delete(payload.from)) awaitingText.add(payload.to)
     const completion = runCompletions.get(payload.from)
     if (completion && payload.to !== payload.from) {
       runCompletions.delete(payload.from)
