@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import {
   isCumulativeTimingField,
@@ -28,6 +28,14 @@ const TIMING_FILE_VERSION = 1
 const MAX_SHARED_SESSIONS = 200
 const SAVE_DEBOUNCE_MS = 200
 const MAX_SESSION_KEY_LENGTH = 4096
+/**
+ * How large the batch journal may get before it is folded into the payload.
+ *
+ * The journal holds a couple of hundred bytes per answer; folding it means
+ * rewriting the whole file (2.8 MB on a mature profile), so the cap is generous
+ * — a few thousand answers — and quitting folds it anyway.
+ */
+const MAX_JOURNAL_BYTES = 256 * 1024
 const MAX_BATCH_ENTRIES = 10_000
 
 interface StoredTimingRecord extends SessionTimingRecord {
@@ -159,8 +167,37 @@ export class SessionTimingStore {
   private saveGeneration = 0
   /** Saves whose write is still in flight; the quit flush must cover them. */
   private activeSaves = 0
+  /**
+   * The renderer batches applied since the file was last written whole.
+   *
+   * This file reaches 2.8 MB after a few thousand answers, and every answer used
+   * to rewrite all of it: `payload()` stringified every session — one of them
+   * alone is 280 KB of `modelDurationsMs` — two hundred milliseconds after each
+   * batch. A batch is a couple of hundred bytes, so it is appended to a journal
+   * beside the file and replayed by `readFromDisk`; the whole payload is written
+   * when the journal passes its cap, when the file's header changes, and at quit.
+   */
+  private pendingBatches: Record<string, unknown>[] = []
+  /** Set when the file's header (not just a session) changed. */
+  private needsWholeWrite = false
+  /** Bytes in the journal, so its cap is a number rather than a listing. */
+  private journalBytes = 0
+  /** Set while the journal is being replayed: those batches are already logged. */
+  private replaying = false
 
   constructor(private readonly file: string) {}
+
+  /**
+   * The batches applied since the last whole write, one JSON per line.
+   *
+   * It sits beside the file rather than inside it: a session's record can be
+   * hundreds of kilobytes, a batch is a couple of hundred bytes, and only the
+   * batch is new. `readFromDisk` applies the journal after the payload, so the
+   * pair is always a superset of what the last launch knew.
+   */
+  private get journalPath(): string {
+    return `${this.file}.journal`
+  }
 
   /** Read the file once; a missing or corrupt file starts the store empty. */
   load(): Promise<void> {
@@ -201,8 +238,45 @@ export class SessionTimingStore {
       // A missing file is the first launch; an unreadable one is a cache we
       // can rebuild from the origins' own journals.
     } finally {
+      await this.replayJournal()
       this.loaded = true
     }
+  }
+
+  /**
+   * Apply the batches the last runs logged beside the payload.
+   *
+   * They go through `applyBatch`, so a journal line means exactly what the
+   * renderer's batch meant. A torn last line (a crash mid-append) is not a
+   * batch: it is skipped, and every earlier line still applies.
+   */
+  private async replayJournal(): Promise<void> {
+    let text: string
+    try {
+      text = await readFile(this.journalPath, 'utf8')
+    } catch {
+      return
+    }
+    this.journalBytes = Buffer.byteLength(text, 'utf8')
+    this.replaying = true
+    try {
+      for (const line of text.split('\n')) {
+        if (!line.trim()) continue
+        let parsed: unknown
+        try {
+          parsed = JSON.parse(line)
+        } catch {
+          continue
+        }
+        this.applyBatch(parsed)
+      }
+    } finally {
+      this.replaying = false
+    }
+    // Applied: the journal is part of `sessions` now, and the next save appends
+    // to it rather than folding it in.
+    this.pendingBatches = []
+    this.dirty = false
   }
 
   /** True once the built app's `file://` records have been offered to this store. */
@@ -213,6 +287,8 @@ export class SessionTimingStore {
   markFileOriginSeeded(): void {
     if (this.fileOriginSeeded) return
     this.fileOriginSeeded = true
+    // A header field, not a session: the journal cannot carry it.
+    this.needsWholeWrite = true
     this.scheduleSave()
   }
 
@@ -233,6 +309,9 @@ export class SessionTimingStore {
       this.fileOriginSeeded = false
     }
     this.timingVersion = version
+    // The whole union was started over; the file must say so.
+    this.needsWholeWrite = true
+    this.pendingBatches = []
     this.scheduleSave()
   }
 
@@ -319,6 +398,9 @@ export class SessionTimingStore {
   /** Apply one renderer batch; every part is optional and validated. */
   applyBatch(batch: unknown): void {
     if (!isPlainObject(batch)) return
+    // Kept as the journal line this batch will become: replaying it on load runs
+    // exactly this code, so a journal entry cannot drift from what it applies.
+    if (!this.replaying) this.pendingBatches.push(batch as Record<string, unknown>)
     const value = batch as SessionTimingBatch
     // A batch from another measurement boundary must not merge into this one;
     // the store starts over before the batch's (current-version) samples land.
@@ -393,6 +475,27 @@ export class SessionTimingStore {
 
   async save(): Promise<void> {
     if (!this.dirty) return
+    // A batch is a journal line, not a payload: append it and leave the file
+    // alone until the header changes, the journal passes its cap, or quit.
+    if (!this.needsWholeWrite && this.pendingBatches.length > 0) {
+      const lines = this.pendingBatches.map((batch) => JSON.stringify(batch)).join('\n') + '\n'
+      if (this.journalBytes + Buffer.byteLength(lines, 'utf8') <= MAX_JOURNAL_BYTES) {
+        this.dirty = false
+        this.activeSaves += 1
+        try {
+          await mkdir(path.dirname(this.file), { recursive: true })
+          await appendFile(this.journalPath, lines, 'utf8')
+          this.journalBytes += Buffer.byteLength(lines, 'utf8')
+          this.pendingBatches = []
+          return
+        } catch {
+          // A journal that cannot be appended falls back to the whole write.
+          this.dirty = true
+        } finally {
+          this.activeSaves -= 1
+        }
+      }
+    }
     this.dirty = false
     this.activeSaves += 1
     const generation = ++this.saveGeneration
@@ -410,6 +513,11 @@ export class SessionTimingStore {
         return
       }
       await rename(temp, this.file)
+      // The payload is the whole state now: the journal has been folded into it.
+      this.pendingBatches = []
+      this.needsWholeWrite = false
+      this.journalBytes = 0
+      await rm(this.journalPath, { force: true })
     } catch {
       // A cache that cannot be written is rebuilt from the origins' journals.
       this.dirty = true
@@ -436,6 +544,12 @@ export class SessionTimingStore {
       mkdirSync(path.dirname(this.file), { recursive: true })
       writeFileSync(temp, this.payload(), 'utf8')
       renameSync(temp, this.file)
+      // Quit folds the journal into the payload, so it must not be replayed
+      // against the next launch's file.
+      this.pendingBatches = []
+      this.needsWholeWrite = false
+      this.journalBytes = 0
+      rmSync(this.journalPath, { force: true })
     } catch {
       this.dirty = true
       try {

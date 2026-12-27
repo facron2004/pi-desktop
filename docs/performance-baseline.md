@@ -73,6 +73,7 @@ under load, which is why the gate holds counts where a count exists.
 | a launch's branch pull request | 2 `gh` reads (the mount and the window focus) | **1** | `output/probe-launch-patch.mjs` |
 | a launch's update checks | a GitHub release read and up to two registry fetches, every launch | **0 inside the 12-hour interval** | `output/probe-update-stamp.mjs` |
 | a launch's session index write | 3.8 MB (6 000 conversations) rewritten two seconds in, every launch | **0** when the listing was answered from the index | `tests/sessions-cache.test.ts` |
+| an answer's session-timing write | the whole 2.8 MB union, after every batch | **~150 bytes** (a journal line), folded at quit or past 256 KB | `tests/session-timing-shared.test.ts` |
 | one settled turn's bookkeeping, an extraction that found nothing | rewrote the list it did not change (3 files, 7 folders) | **1 file** (its note), **0 folders** | `memory-store.mjs` |
 | one settled turn's transaction | commit + mark, two locks and two reads of the 205 KB record (26 ms) | **one lock, no read and no write of it** (8–10 ms): the note and one journal line | `memory-store.mjs` |
 | the learning record a settled turn rewrites | 289 KB pretty-printed, rewritten every turn | **205 KB compact**, written only when a turn learned something or the journal folds | `memory-store.mjs` |
@@ -3114,6 +3115,35 @@ languages.
 source may not call `new Intl.DateTimeFormat`/`Intl.NumberFormat` or a
 `toLocale*String` method. Adding one turns `npm run lint` red with the file and
 line.
+
+### A timing batch is a journal line, not a rewrite
+
+The shared session-timing store holds the union of every origin's measurements,
+and on this machine — a few thousand answers — it is **2.8 MB**: one session alone
+carries **280 KB** of `modelDurationsMs` (two entries per answer, kept forever),
+and 145 sessions hold **42 160** entries. Every answer used to rewrite all of it:
+`payload()` stringified every session, `writeFile` wrote 2.8 MB and a rename put
+it in place, two hundred milliseconds after each batch.
+
+A batch is a couple of hundred bytes, so it is appended to
+`session-timing.json.journal` and the payload is written whole only when the
+journal passes **256 KB**, when the file's *header* changes (`timingVersion`,
+`fileOriginSeeded` — things a journal line cannot carry) and at quit. A restart
+reads the payload and then replays the journal through the same `applyBatch` the
+live batch went through, so a journal line cannot mean something different from
+what it applied; a torn last line is skipped and every earlier one still applies.
+
+| one answer's timing | before | now |
+| --- | ---: | ---: |
+| written after each batch | **2.8 MB** (the whole union) | **~150 bytes** (its batch) |
+| a 20-answer session | 56 MB written | ~3 KB, plus one 2.8 MB fold at quit |
+| a restart | reads 2.8 MB | reads 2.8 MB and replays the journal |
+
+`tests/session-timing-shared.test.ts` holds both sides: a batch writes no payload
+and is applied after a restart, quit folds it and drops the journal, and a torn
+line is skipped. **The entries still grow with use** — that is the record's shape
+(two entries per answer, forever) — so the fold remains a multi-megabyte write;
+what this removes is one per answer.
 
 ## The 2000x question
 

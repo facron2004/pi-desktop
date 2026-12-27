@@ -2108,16 +2108,22 @@ other row's title out of alignment.
 matrix variant is a 5×5 grid of 2px pixels with 1px gaps — 14px square, filling
 the same reserved slot as the dot and spinner. Every pixel is the **accent ink**,
 the one colour every running cue wears — there is no glow ink and no green — and
-only its opacity moves: each pixel starts later along its row + column, and
-stays dim for most of its cycle, so a narrow lit diagonal travels across the dim
-grid. The pixels keep their 2px square; a scaled 2px pixel lands on fractions
-and shimmers, so the wave never changes their size. Do not draw the
-matrix with katakana or any other glyph: it reads as text, it is not the app's
-pixel language, and at this size the columns cannot be wide enough to keep
-characters apart. The `Loader2` fallback is hidden (`opacity: 0`) while the grid
-runs and returns with reduced motion, when the grid is hidden, because a still
-grid says nothing about ongoing work. `tests/live-animation.test.ts` holds the
-grid, the wave, the single ink, the hidden fallback and the reduced-motion
+only its opacity moves: each pixel's delay is its **angle around the centre**, so
+a narrow lit band travels clockwise around the dim grid — one revolution per
+1.8 s — instead of crossing it on a diagonal. Two pixels on one ray share a
+phase and light as one arm, and the centre pixel, which lies on every ray at
+once, takes the start of the revolution. The component turns that angle into a
+fraction of the stylesheet's clock (`MATRIX_CYCLE_MS` in `RunningMark.tsx` and
+the `1.8s` in `sidebar-workspace.css` are one number), so moving one without the
+other would spiral the sweep instead of turning it. The pixels keep their 2px
+square; a scaled 2px pixel lands on fractions and shimmers, so the sweep never
+changes their size. Do not draw the matrix with katakana or any other glyph: it
+reads as text, it is not the app's pixel language, and at this size the columns
+cannot be wide enough to keep characters apart. The `Loader2` fallback is hidden
+(`opacity: 0`) while the grid runs and returns with reduced motion, when the
+grid is hidden, because a still grid says nothing about ongoing work.
+`tests/live-animation.test.ts` holds the grid, the clockwise phase and the clock
+it is measured in, the single ink, the hidden fallback and the reduced-motion
 swap.
 
 ## The composer
@@ -2920,7 +2926,23 @@ renderer folds them with the same journal and version rules
 hand-off on its backfill, so a reply lost to a reload is offered again on the
 next launch; the store, the import,
 hydration, mirroring and the startup sync are held by
-`tests/session-timing-shared.test.ts`. A reopened transcript
+`tests/session-timing-shared.test.ts`.
+
+**A batch is a journal line, not a rewrite of the union.** On a profile with a
+few thousand answers `session-timing.json` is **2.8 MB** — one session alone
+carries 280 KB of `modelDurationsMs` (two entries per answer, kept forever), and
+42 160 entries across 145 sessions on this machine. Every batch used to
+stringify and rewrite all of it two hundred milliseconds after each answer. A
+batch is a couple of hundred bytes, so it is appended to
+`session-timing.json.journal` (one JSON per line, replayed through `applyBatch`
+on load — the same code that applied it live) and the payload is written whole
+only when the journal passes 256 KB, when the file's *header* changes
+(`timingVersion`, `fileOriginSeeded`), and at quit. A torn last line is skipped;
+every earlier line still applies. The model-duration entries still grow with use
+— that is the record's shape, not this fix's business — so the *fold* remains a
+multi-megabyte write, just no longer one per answer.
+
+A reopened transcript
 with no client samples is approximated from each assistant message's
 `durationMs` for model time and TPS; TTFT remains unavailable without observed
 token arrivals. Version 1 model-time

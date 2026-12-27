@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { SessionTimingStore } from '../src/main/session-timing'
@@ -433,5 +433,63 @@ test('a launch without the bridge (tests, an older preload) is not an error', as
     assert.equal(await syncSharedSessionTiming(), false)
   } finally {
     restore()
+  }
+})
+
+/**
+ * A batch is a journal line, not a rewrite of the whole union.
+ *
+ * On a profile with a few thousand answers the shared file is 2.8 MB — one
+ * session alone carries 280 KB of model durations — and every answer used to
+ * rewrite all of it two hundred milliseconds after the batch. The batch goes to a
+ * journal beside the payload, a restart applies it after the payload, and quit
+ * folds it in.
+ */
+test('a batch is appended to a journal, and a restart applies it after the payload', async () => {
+  const { file, cleanup } = freshTimingFile()
+  try {
+    const store = new SessionTimingStore(file)
+    await store.load()
+    store.applyBatch({
+      samples: [{ sessionKey: 'C:/a.jsonl', field: 'ttftDurationsMs', id: 'run-1', duration: 900 }]
+    })
+    await store.save()
+    assert.equal(existsSync(file), false, 'a batch rewrote the whole payload')
+    assert.ok(existsSync(`${file}.journal`), 'the batch was not journalled')
+
+    // A restart reads the payload (none yet) and then the journal.
+    const restarted = new SessionTimingStore(file)
+    await restarted.load()
+    assert.deepEqual(restarted.snapshot()['C:/a.jsonl']?.ttftDurationsMs, { 'run-1': 900 })
+
+    // Quit folds: the payload carries both batches and the journal is dropped.
+    restarted.applyBatch({
+      samples: [{ sessionKey: 'C:/a.jsonl', field: 'ttftDurationsMs', id: 'run-2', duration: 700 }]
+    })
+    restarted.flushSync()
+    assert.ok(existsSync(file), 'the quit flush wrote no payload')
+    assert.equal(existsSync(`${file}.journal`), false, 'the journal survived the fold')
+    const folded = new SessionTimingStore(file)
+    await folded.load()
+    assert.deepEqual(folded.snapshot()['C:/a.jsonl']?.ttftDurationsMs, { 'run-1': 900, 'run-2': 700 })
+  } finally {
+    cleanup()
+  }
+})
+
+test('a torn journal line is skipped and the rest still applies', async () => {
+  const { file, cleanup } = freshTimingFile()
+  try {
+    writeFileSync(
+      `${file}.journal`,
+      JSON.stringify({ samples: [{ sessionKey: 'C:/a.jsonl', field: 'ttftDurationsMs', id: 'run-1', duration: 900 }] }) +
+        '\n{"samples":[{"sessionKey":"C:/a.jsonl","field":"tt',
+      'utf8'
+    )
+    const store = new SessionTimingStore(file)
+    await store.load()
+    assert.deepEqual(store.snapshot()['C:/a.jsonl']?.ttftDurationsMs, { 'run-1': 900 })
+  } finally {
+    cleanup()
   }
 })
