@@ -169,7 +169,13 @@ export const PullRequestWatcher = memo(function PullRequestWatcher() {
 
   useEffect(() => {
     const onFocus = (): void => {
-      void refreshPullRequest({ maxAgeMs: 0 })
+      // Within the freshness window, a focus reuses the reading: the launch
+      // focuses the window moments after the chip mounted and asked, and a
+      // forced read there was a second `git:pullRequest` for the same branch
+      // (4 and 72 ms in the launch trace; 1.8 s with `gh` on a signed-out
+      // machine). Past the window a focus still asks, which is what "a pull
+      // request changed somewhere else" needs.
+      void refreshPullRequest({ maxAgeMs: PULL_REQUEST_FRESH_MS })
     }
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)

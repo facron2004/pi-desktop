@@ -236,10 +236,12 @@ const CHECKS = [
       if (rewrite.asyncStats > 2) {
         return `${rewrite.asyncStats} async stats to rewrite one note (the prune walks the folder)`
       }
-      // A ceiling, not a target: the lock alone costs 10-20 ms on a quiet
-      // machine and more on a loaded one, so only a return of the whole-folder
-      // work would cross this.
-      if (rewrite.ms > 120) return `${rewrite.ms} ms to rewrite one note`
+      // A hang net, not a target: a quiet run of this call is 14-15 ms, and it
+      // read 134 ms on a runner that had just reinstalled `node_modules`, so a
+      // ceiling in the low hundreds of milliseconds can only catch a call that
+      // stopped returning. The counts above are what hold the shape — a whole
+      // folder walk costs 200 stats and shows up there first.
+      if (rewrite.ms > 400) return `${rewrite.ms} ms to rewrite one note`
       // A turn that learned something writes the memory list and the note; the
       // learning record is written by the fold, not by the turn.
       if (rewrite.ledgerReads !== 0) {

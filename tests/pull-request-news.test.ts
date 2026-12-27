@@ -12,6 +12,8 @@
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import type { PiEvent, RuntimeRekey, RuntimeStatus } from '@shared/types'
 
 /* ---------------------------------------------------------------- browser */
@@ -275,4 +277,24 @@ test('a command that merely mentions a pull request is not news', async () => {
   await settleRun(tool)
 
   assert.deepEqual(branchProbes, [], 'prose mentioning a create was read as a pull request change')
+})
+
+/**
+ * A window that just asked does not ask again because it was focused.
+ *
+ * The launch focuses the window moments after the chip mounted and forced its
+ * first read, and a forced focus read made a start run `git:pullRequest` twice
+ * for the same branch — 4 and 72 ms on this machine, and 1.8 s with `gh` on a
+ * signed-out one. The focus now asks within the freshness window: past it a
+ * focus still asks, which is what "the pull request changed somewhere else"
+ * needs. The store's own rule is held above (a settle forces only when the turn
+ * changed a pull request); this holds the chip's door.
+ */
+test('a focused window reuses a pull request reading it just took', () => {
+  const chip = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/PullRequestChip.tsx'), 'utf8')
+  const start = chip.indexOf('const onFocus')
+  assert.ok(start > 0, 'the focus handler is gone')
+  const focusHandler = chip.slice(start, start + 600)
+  assert.ok(focusHandler.includes('PULL_REQUEST_FRESH_MS'), 'the focus handler forces a read again')
+  assert.ok(!focusHandler.includes('maxAgeMs: 0'), 'the focus handler forces a read again')
 })

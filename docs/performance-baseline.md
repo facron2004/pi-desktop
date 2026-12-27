@@ -278,6 +278,17 @@ the only case that fetches the font. On this machine Chromium draws the emoji
 itself, and `app:emojiFont` is **gone from the launch trace**; on a machine where
 it is not, nothing changed.
 
+**A launch asked GitHub twice for the same branch.** The chip's window-focus
+handler forced a read (`maxAgeMs: 0`), and the launch focuses the window moments
+after the chip mounted and forced its own: two `git:pullRequest` calls, **4 and
+72 ms** in the launch trace (1.8 s each with `gh` on a machine signed out of the
+CLI). The store's in-flight join covers two callers that *overlap*; these do not,
+because the first answer (a negative one) comes back in milliseconds. The focus
+now asks within the same 30 s freshness window the chip uses everywhere else — a
+focus that follows a read reuses it, and a later focus still asks, which is what
+a pull request changed in the browser needs. The trace now carries **one**
+`git:pullRequest`.
+
 **The instrument's own fixture was measuring this checkout, twice.** Its
 workspace used to be `output/audit/<id>/workspace` — a folder *inside Pi Desktop's
 work tree* — so the launch's `git:status` was a full status of this repository

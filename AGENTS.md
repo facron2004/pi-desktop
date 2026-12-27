@@ -5745,7 +5745,15 @@ caller that already holds a reading the probe in flight may predate (a settle, a
 focus after a merge made elsewhere). With no reading yet, the first answer *is*
 the answer, so a forced caller joins the probe in flight; a launch that used to
 start two `gh pr view` processes (1.8 s each on a machine signed out of the CLI)
-starts one. `tests/pull-request.test.ts` holds both sides.
+starts one. **That join only covers callers that overlap the probe**, though: when
+the first answer comes back before the second caller runs — the launch's own
+`focus` arrives after the chip mounted and asked, and a negative answer takes
+milliseconds — a forced read is a second `gh` process anyway (4 and 72 ms in the
+launch trace). The chip's focus handler therefore asks **within**
+`PULL_REQUEST_FRESH_MS` (30 s) like its other reads: a focus that follows a read
+reuses it, and a focus later than that still asks, which is what a pull request
+changed elsewhere needs. `tests/pull-request.test.ts` holds both sides and
+`tests/pull-request-news.test.ts` holds the focus door.
 
 **A conversation row carries its own folder's pull request, and its hover card
 is the detail.** The row above reads the project on screen; a sidebar row names
