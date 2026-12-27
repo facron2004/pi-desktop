@@ -22,6 +22,10 @@
  *                           folders: an extraction that found nothing durable
  *                           does not rewrite the list it did not change, and a
  *                           folder that exists is not created again
+ *   a settled turn          writes the learning record **0** times: the revision
+ *                           mark is one line appended to the journal
+ *                           (`revisions.log`), and the record is written only
+ *                           when a turn learns something or the journal is folded
  *
  * A cold store still lists the folder once — that is what seeds the counter — so
  * the fixture is warmed before the measured calls. The milliseconds are reported
@@ -92,15 +96,32 @@ await esbuild.build({
 /* Count the file work before the bundle loads: it requires `node:fs` lazily. */
 
 const fs = require('node:fs')
-const counts = { ledgerReads: 0, rolloutListings: 0, stats: 0, writes: 0, renames: 0, mkdirs: 0 }
+const counts = {
+  ledgerReads: 0,
+  /** Writes and renames that touch the learning record itself. */
+  recordWrites: 0,
+  /** Lines appended to the revision journal. */
+  journalAppends: 0,
+  rolloutListings: 0,
+  stats: 0,
+  writes: 0,
+  renames: 0,
+  mkdirs: 0
+}
 const realReadFileSync = fs.readFileSync
 const realReaddirSync = fs.readdirSync
 const realStatSync = fs.statSync
 const realWriteFileSync = fs.writeFileSync
 const realRenameSync = fs.renameSync
 const realMkdirSync = fs.mkdirSync
+const realAppendFileSync = fs.appendFileSync
 const watchedLedgers = new Set()
 const watchedRollouts = new Set()
+let watchedRecord = ''
+const touchesRecord = (file) => {
+  const name = String(file)
+  return watchedRecord !== '' && (name === watchedRecord || name.startsWith(`${watchedRecord}.`))
+}
 fs.readFileSync = function (file, ...rest) {
   if (watchedLedgers.has(String(file))) counts.ledgerReads += 1
   return realReadFileSync.call(this, file, ...rest)
@@ -115,15 +136,22 @@ fs.statSync = function (file, ...rest) {
 }
 fs.writeFileSync = function (...args) {
   counts.writes += 1
+  if (touchesRecord(args[0])) counts.recordWrites += 1
   return realWriteFileSync.apply(this, args)
 }
 fs.renameSync = function (...args) {
   counts.renames += 1
+  if (touchesRecord(args[1])) counts.recordWrites += 1
   return realRenameSync.apply(this, args)
 }
 fs.mkdirSync = function (...args) {
   counts.mkdirs += 1
   return realMkdirSync.apply(this, args)
+}
+fs.appendFileSync = function (...args) {
+  counts.writes += 1
+  counts.journalAppends += 1
+  return realAppendFileSync.apply(this, args)
 }
 
 const { MemoryStore, MAX_ROLLOUT_NOTES } = require(bundlePath)
@@ -136,6 +164,7 @@ function buildStore() {
   const store = new MemoryStore(rootDir)
   watchedLedgers.add(store.ledgerFile)
   watchedRollouts.add(store.rolloutDir)
+  watchedRecord = store.ledgerFile
   mkdirSync(store.rolloutDir, { recursive: true })
   const sessions = {}
   for (let index = 0; index < LEDGER_ROWS; index += 1) {
@@ -186,6 +215,8 @@ const emptyPayload = { cwd: 'C:/proj', candidates: [] }
 
 const reset = () => {
   counts.ledgerReads = 0
+  counts.recordWrites = 0
+  counts.journalAppends = 0
   counts.rolloutListings = 0
   counts.stats = 0
   counts.writes = 0
@@ -226,14 +257,17 @@ rows.push(
 const settledMarked = store.wasProcessed(session, revision)
 
 // The bytes the *store* writes, not the fixture's: the record is compact JSON
-// because each settled turn parses and rewrites it.
+// because every fold parses and rewrites it.
 const ledgerKbWritten = Math.round(statSync(store.ledgerFile).size / 1024)
+// What the settled turn actually appended: one mark, not a record.
+const journalKb = Math.round((statSync(store.revisionsFile).size / 1024) * 10) / 10
 console.log(
   JSON.stringify(
     {
       ledgerRows: LEDGER_ROWS,
       ledgerKb,
       ledgerKbWritten,
+      journalKb,
       memories: MEMORIES,
       notes: MAX_ROLLOUT_NOTES,
       settledMarked,

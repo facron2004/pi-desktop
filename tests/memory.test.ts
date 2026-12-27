@@ -315,6 +315,78 @@ test('a committing turn records the revision in the same transaction', async (t)
 })
 
 /**
+ * The common settled turn learned nothing durable, so its whole record is the
+ * note and the revision mark. The mark used to rewrite the 205 KB learning
+ * record — parsed and written for one line — and it is one journal line now:
+ * the record is left alone until something that writes it folds the journal in.
+ */
+test('a settled turn that learned nothing appends its mark and leaves the record alone', async (t) => {
+  const dir = tempDir(t, 'journal-mark')
+  const store = new MemoryStore(dir)
+  // A record this store has written once (a turn that learned something).
+  await store.merge([{ scope: 'global', kind: 'knowledge', text: 'The build runs in Node.' }])
+  await store.clear()
+  const recordBefore = readFileSync(store.ledgerFile, 'utf8')
+  const generation = store.generation()
+  const sessionFile = path.join(dir, 'settled.jsonl')
+  writeSessionFile(sessionFile, alphaCwd, 'settled')
+  const stats = { mtimeMs: 1_700_000_000_000, size: 4_096, identity: '1:7' }
+
+  const committed = await store.commitExtraction(
+    sessionFile,
+    { cwd: alphaCwd, candidates: [] },
+    generation,
+    undefined,
+    { stats }
+  )
+  assert.deepEqual(committed, { added: 0, total: 0, marked: true })
+  assert.equal(store.wasProcessed(sessionFile, stats), true, 'the mark did not land')
+  assert.equal(
+    readFileSync(store.ledgerFile, 'utf8'),
+    recordBefore,
+    'a turn that learned nothing rewrote the learning record'
+  )
+  assert.equal(
+    readFileSync(store.revisionsFile, 'utf8').trim().split('\n').length,
+    1,
+    'the turn did not append exactly one journal line'
+  )
+  assert.equal(
+    readFileSync(store.generationFile, 'utf8').trim(),
+    String(generation),
+    'the generation file does not describe the record'
+  )
+
+  // A restart reads the journal with the record: the mark is not in-process state.
+  assert.equal(new MemoryStore(dir).wasProcessed(sessionFile, stats), true, 'a restart lost the journal mark')
+
+  // The next write of the record folds the journal in and drops it — the record
+  // is the one file that is read as truth, and it now holds the mark.
+  await store.clear()
+  assert.equal(existsSync(store.revisionsFile), false, 'writing the record left the journal behind')
+  assert.equal(store.generation(), generation + 1)
+  assert.deepEqual(new MemoryStore(dir).readLedger().sessions, {})
+})
+
+test('a torn journal line is not a mark, and the marks beside it still are', async (t) => {
+  const dir = tempDir(t, 'journal-torn')
+  const store = new MemoryStore(dir)
+  mkdirSync(dir, { recursive: true })
+  // A crash mid-append leaves half a line; the complete one before it stands.
+  writeFileSync(
+    store.revisionsFile,
+    [
+      JSON.stringify({ key: 'C:/proj/good.jsonl', record: { mtimeMs: 1, size: 2, at: 3 } }),
+      '{"key":"C:/proj/torn.jsonl","record":{"mtimeMs":4,',
+      '',
+      JSON.stringify({ key: 'C:/proj/later.jsonl', record: { mtimeMs: 5, size: 6, at: 7 } })
+    ].join('\n'),
+    'utf8'
+  )
+  assert.deepEqual(Object.keys(store.readLedger().sessions), ['C:/proj/good.jsonl', 'C:/proj/later.jsonl'])
+})
+
+/**
  * The folder cache is an optimization, not a proof that lasts forever: a store
  * whose folder is removed under it creates the folder again (the lock file
  * lives there) before the next write, instead of failing every turn until the

@@ -6192,31 +6192,48 @@ passes `ROLLOUT_BYTES_RECHECK` (half the budget) and goes unknown (`-1`)
 whenever notes are deleted behind the counter's back (`remove`, `clear`, a
 failed `rm`) so the next write lists the folder once. The count cap is the hard
 bound across instances; the byte cap is best-effort and does not pretend
-otherwise. The learning record is still read whole under the lock on purpose: a
-store that cannot read it must fail the mark rather than proceed on a cached
-copy. `scripts/perf/memory-store.mjs` holds the counts — 0 folder listings and
-≤ 20 stats per rewrite — and the check fails if either returns.
+otherwise. A path that needs the record's *contents* still reads it whole under
+the lock, on purpose: a store that cannot read it must fail rather than proceed
+on a cached copy (`markProcessed` and a commit that learned something are that
+path). The common settled turn does not need the contents — see below.
+`scripts/perf/memory-store.mjs` holds the counts — 0 folder listings and ≤ 20
+stats per rewrite — and the check fails if either returns.
 
-**A settled turn parses the record once, and its mark lands with its commit.**
-The extraction's commit and the revision mark used to be two transactions: the
-commit took the lock and read the record for the generation check, and the mark
-then took the lock again and parsed the same 205 KB record to write one record
-into it (measured: lock alone 1.4 ms, `readLedger(true)` 4.1 ms, the pair 26 ms
-against 18–24 for one transaction). `commitExtraction` now takes the revision
-(`mark`) and records it **in the lock that already parsed the record**, returning
-`marked: true`; the service then skips `markProcessed` and calls it only when
-there was no commit (a skipped conversation, an extraction error), so those
-paths keep the mark they always had. The mark is written only after the commit
-succeeded, so a refused commit records nothing (`tests/memory.test.ts`, "a
-committing turn records the revision in the same transaction"), and the gate
-holds one ledger read per settled turn (`settledMarked` proves the mark landed).
+**A settled turn's mark is one journal line, and the record is left alone.** The
+commit and the revision mark used to be two transactions (26 ms), then one that
+read the 205 KB record for the generation check and rewrote it for the mark
+(18–24 ms) — for a turn whose extraction, in the common case, found nothing
+durable. Two files now carry it:
 
-**The JSON the memory store writes is compact, and its bytes are a per-turn
-cost.** The learning record is rewritten on every settled turn and the list on
-every turn that learned something, so the pretty printer's indentation was paid
-twice a turn: **289 KB → 205 KB** for a 2 000-row record, **76 KB → 59 KB** for a
-300-entry list (`scripts/perf/memory-store.mjs` reads the file the store wrote
-and the gate holds `ledgerKbWritten <= 230`; `writeJsonAtomic` is the one writer).
+- `revisions.log` takes **one appended line per mark** (`{key, record, legacy?}`).
+  Every `readLedger` applies it to the record, so `wasProcessed`, the state page
+  and a restarted store answer from one view, and the next `writeLedger` (a
+  clear, a forget, or the journal passing `MAX_REVISION_LOG_BYTES`) folds it into
+  the record and drops it — the record stays the one file read as truth. A crash
+  between the record's write and the drop leaves lines that describe records
+  already written, so applying them again changes nothing; a torn line from a
+  crash mid-append is skipped (`tests/memory.test.ts`, "a torn journal line is
+  not a mark").
+- `generation` is the record's generation on its own — the one number the
+  commit's check needs — written **before** the record, so a crash between the
+  two leaves a generation whose commits are refused rather than a record a stale
+  commit could still write into.
+
+`commitExtraction`'s common path (a `mark` and **no** candidates) therefore takes
+the lock, checks the generation, writes the note and appends the line:
+**0 record reads, 0 record writes, ~8–10 ms** against 1 + 1 and 17.7 ms. The mark
+is still written only after the commit succeeded, so a refused commit records
+nothing ("a committing turn records the revision in the same transaction"), and
+the gate holds the three counts plus `settledMarked`. A commit with candidates
+keeps the full path (the merge needs the record), and `markProcessed` keeps its
+locked read for the generation and the attempt count it already held.
+
+**The JSON the memory store writes is compact, and its bytes are a cost of every
+write.** The learning record is written on a fold and the list on every turn that
+learned something, so the pretty printer's indentation was paid twice a turn:
+**289 KB → 205 KB** for a 2 000-row record, **76 KB → 59 KB** for a 300-entry
+list (`scripts/perf/memory-store.mjs` reads the file the store wrote and the gate
+holds `ledgerKbWritten <= 230`; `writeJsonAtomic` is the one writer).
 The readable prose is the session notes, which are Markdown and keep their shape
 — do not grow the JSON writers back into a report.
 

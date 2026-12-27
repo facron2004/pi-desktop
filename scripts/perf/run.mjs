@@ -210,8 +210,8 @@ const CHECKS = [
   {
     name: 'memory-store',
     script: 'memory-store.mjs',
-    budget: 'a settled turn lists no rollout folder and creates no folder it already has; a rewrite costs no stat per note, an extraction that found nothing writes only its note, the learning record is compact JSON, and a settled turn parses it once',
-    baseline: '0 folder listings and 7 stats per rewrite (206 before); 1 file and 0 folders for an empty commit; 205 KB of learning record against 289 KB pretty-printed; 1 ledger read for the turn (2 before), 17.7 ms against 26.1',
+    budget: 'a settled turn lists no rollout folder and creates no folder it already has; a rewrite costs no stat per note, an extraction that found nothing writes only its note, the learning record is compact JSON, and a settled turn reads and writes none of it — its revision mark is one journal line',
+    baseline: '0 folder listings and 7 stats per rewrite (206 before); 1 file and 0 folders for an empty commit; 205 KB of learning record against 289 KB pretty-printed; 0 record reads and 0 record writes for the turn (1 and 1 before), 8-10 ms against 17.7, with a 0.5 KB journal',
     check: (data) => {
       const rewrite = data.rows.find((row) => row.label === 'note rewrite, again')
       if (!rewrite) return 'the measured calls did not run'
@@ -223,10 +223,14 @@ const CHECKS = [
       // machine and more on a loaded one, so only a return of the whole-folder
       // work would cross this.
       if (rewrite.ms > 120) return `${rewrite.ms} ms to rewrite one note`
-      // The record is rewritten on every settled turn, so its bytes are a
-      // per-turn cost: 289 KB pretty-printed, 205 KB compact.
+      // The record is parsed and written whole whenever it is written (a fold, a
+      // turn that learned something, a clear), so its bytes are still a cost:
+      // 289 KB pretty-printed, 205 KB compact.
       if (!(data.ledgerKbWritten <= 230)) {
         return `the learning record is ${data.ledgerKbWritten} KB (289 before the compact format)`
+      }
+      if (!(data.journalKb <= 2)) {
+        return `the revision journal is ${data.journalKb} KB for a handful of marks`
       }
       // The common settled turn found nothing durable: it records that in its
       // note and leaves the memory list and its summary untouched, and it does
@@ -236,13 +240,21 @@ const CHECKS = [
       if (empty.writes !== 1) return `an empty commit wrote ${empty.writes} files`
       if (empty.renames !== 1) return `an empty commit renamed ${empty.renames} files`
       if (empty.mkdirs !== 0) return `an empty commit created ${empty.mkdirs} folders`
-      // A settled turn as the service runs it: the commit records the revision
-      // in the lock that already read the record for the generation check, so
-      // the turn parses and writes the record once instead of twice.
+      // A settled turn as the service runs it: the note and one journal line,
+      // with the record left alone until a turn that learns something folds it.
       const settled = data.rows.find((row) => row.label === 'settled turn, one transaction')
       if (!settled) return 'the merged settled turn did not run'
-      if (settled.ledgerReads !== 1) {
+      // The common settled turn found nothing durable: it writes its note and
+      // appends one mark, and it neither reads nor rewrites the 205 KB record.
+      // Counts again — the record's parse was most of the turn on this machine.
+      if (settled.ledgerReads !== 0) {
         return `a settled turn parsed the learning record ${settled.ledgerReads} times`
+      }
+      if (settled.recordWrites !== 0) {
+        return `a settled turn wrote the learning record ${settled.recordWrites} times`
+      }
+      if (settled.journalAppends !== 1) {
+        return `a settled turn appended ${settled.journalAppends} journal lines`
       }
       if (data.settledMarked !== true) return 'the settled turn committed without recording its revision'
       return null

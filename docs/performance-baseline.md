@@ -68,8 +68,8 @@ under load, which is why the gate holds counts where a count exists.
 | formatting a settings page's rows (607 values) | one formatter per value (164.7 ms) | **3 formatters, 4.5 ms** (36x) | `format-clock.mjs` |
 | one settled turn's memory bookkeeping, a full record | the rollout folder listed with a `stat` per note on every rewrite (206 stats) | **0 listings, 7 stats**; a commit's data adds **7.8 ms** (33.7 before) | `memory-store.mjs` |
 | one settled turn's bookkeeping, an extraction that found nothing | rewrote the list it did not change (3 files, 7 folders) | **1 file** (its note), **0 folders** | `memory-store.mjs` |
-| one settled turn's transaction | commit + mark, two locks and two reads of the 205 KB record (26 ms) | **one lock, one read** (18–24 ms), the mark lands with its commit | `memory-store.mjs` |
-| the learning record a settled turn rewrites | 289 KB pretty-printed | **205 KB compact** (84 KB less parsed and written a turn) | `memory-store.mjs` |
+| one settled turn's transaction | commit + mark, two locks and two reads of the 205 KB record (26 ms) | **one lock, no read and no write of it** (8–10 ms): the note and one journal line | `memory-store.mjs` |
+| the learning record a settled turn rewrites | 289 KB pretty-printed, rewritten every turn | **205 KB compact**, written only when a turn learned something or the journal folds | `memory-store.mjs` |
 | a settled answer's Markdown, rendered again (400 answers) | parsed on every render (400 parses, 318 ms) | **0 parses, 117 ms**, the kept tree | `markdown-cache.mjs` |
 | the phone's transcript, re-rendered after a reconnect (400 answers) | parsed on every render (401 parses) | **0 parses**, 489–715 ms → 20–106 ms, same HTML | `remote-render.mjs` |
 | the 400-turn remount's long task | 331–403 ms | **128–150 ms** | `probe-remount-cost.mjs` |
@@ -3074,14 +3074,36 @@ was measured once, on an otherwise busy machine where noted.
   transaction") — and the gate holds one ledger read per settled turn, with
   `settledMarked` proving the mark landed.
 
-  What is left on this path is the rewrite that remains: a settled turn still
-  rewrites the whole 205 KB learning record, and a committing turn writes the
-  entries file (59 KB compact, 76 KB pretty, at the 300-entry cap) and the
-  summary (8 KB). Moving those writes to the threadpool was measured and did not
-  help (see *Closed leads*): what they wait on is the CPU, not the disk. A
-  debounced write — the shape Codex uses — is what would take the remaining
-  ~10 ms off the turn's path, at the cost of durability for a mark that only
-  says "this revision was already considered".
+  **A mark is one journal line, not a rewrite of the record.** The common
+  settled turn learned nothing durable: its whole record is the rollout note and
+  the revision mark, and the mark rewrote a 205 KB file that the turn had just
+  parsed for the generation check. Two files now carry the turn:
+
+  - `revisions.log` takes one appended line per mark (`{key, record, legacy?}`),
+    read *with* the record by every `readLedger` — so `wasProcessed`, the state
+    page and a restarted store all answer from one view — and folded into the
+    record by the next `writeLedger` (a clear, a forget, or the journal passing
+    128 KB), which then drops it. A crash between the record's write and the
+    drop leaves lines that describe records already written: applying them again
+    changes nothing.
+  - `generation` is the record's generation on its own — the one number the
+    commit's check needs. It is written **before** the record, so a crash between
+    the two leaves a generation whose commits are refused rather than a record a
+    stale commit could still write into.
+
+  Measured on this machine (`scripts/perf/memory-store.mjs`, the settled-turn
+  row): **0 record reads, 0 record writes, 1 journal line, 8–10 ms** against
+  **1 read + 1 write, 17.7 ms** before. The journal is 0.5 KB after a handful of
+  turns and folds at 128 KB (~1 000 marks). `tests/memory.test.ts` holds the
+  three properties that make it safe: the record's bytes are untouched by such a
+  turn, a restarted store reads the journal with the record, and a write of the
+  record folds the journal in and drops it; a torn line is not a mark.
+
+  What is left on this path is the rollout note (one file a turn: the extraction's
+  own record, not bookkeeping) and, on a turn that learned something, the entries
+  file (59 KB compact, 76 KB pretty at the 300-entry cap) and the summary (8 KB).
+  Moving those writes to the threadpool was measured and did not help (see
+  *Closed leads*): what they wait on is the CPU, not the disk.
 
 ## Fast-path sweep: main process, Pi/git, and renderer
 
@@ -3241,7 +3263,7 @@ times the measured headroom where only a number can be measured:
 | `computer-use` | one helper handles repeated actions and screenshots stay bounded | one process for the run, median window list under 10 ms and at least 200x faster than a fresh process, JPEG screenshot under 1.2 s — the capture's cost is the desktop's (46–54 ms quiet, 411–567 ms on a bigger or busier screen), so the ceiling guards a per-call process start (1.3–1.8 s one-shot) rather than the load |
 | `draft-parse` | the composer snapshot stays cheap to parse | 25 ms for 2.9 MB (3 ms) |
 | `format-clock` | a format is one cached `Intl` formatter per locale and shape, not a construction per call | 12 us per clock with 9 formatters built on a cold run (4.05 us), 10x on a settings page (36–90x), and every reading still the `toLocale*` one |
-| `memory-store` | a settled turn's rollout prune lists the folder only when a write can add a note | 0 listings and 20 stats or fewer per rewrite (7), and 120 ms or less for one note rewrite |
+| `memory-store` | a settled turn's rollout prune lists the folder only when a write can add a note, and a turn that learned nothing neither reads nor writes the 205 KB learning record | 0 listings and 20 stats or fewer per rewrite (7), 120 ms or less for one note rewrite, and 0 record reads, 0 record writes and 1 journal line for the settled turn (1 read + 1 write before), with the journal under 2 KB |
 | `subagent-projection` | a child update keeps the rows and turns it did not change | 239 of 240 rows and 59 of 60 turns kept, 1 turn rebuilt by one row, and 99 turns rebuilt over 40 updates against 2 400 |
 | `remote-render` | the phone client's markdown cost stays bounded | 3000 ms for 400 messages (563 ms) |
 | `streaming-markdown` | the split shape of a streamed answer stays incremental | at least 2.5x cheaper than a whole-answer re-parse (4.75x) |

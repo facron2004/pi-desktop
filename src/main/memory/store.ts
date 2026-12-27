@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import {
+  appendFileSync,
   mkdirSync,
   readFileSync,
   renameSync,
@@ -19,6 +20,17 @@ export const MAX_PROJECT_ENTRIES = 80
 export const MAX_ENTRY_CHARS = 400
 export const MAX_MEMORY_ERROR_CHARS = 4_096
 const MAX_MEMORY_LEDGER_SESSIONS = 2_000
+/**
+ * How large the revision journal may grow before it is folded into the record.
+ *
+ * A settled turn that learned nothing durable still records which revision it
+ * considered, and that mark used to rewrite the whole learning record — 205 KB
+ * parsed and written for one line, ~16 ms of the turn. The mark is appended to a
+ * small journal instead (`revisions.log`), and the next write of the record folds
+ * the journal in: the record stays the one file that is read as truth, and the
+ * journal is bounded by this size so it cannot grow without a fold.
+ */
+const MAX_REVISION_LOG_BYTES = 128 * 1024
 /** Codex caps its injected summary by UTF-8 bytes; CJK text is 3 bytes a character. */
 export const MAX_SUMMARY_BYTES = 10_000
 /** Kept as a character ceiling for callers that want a stricter prose budget. */
@@ -103,6 +115,16 @@ interface MemoryLedgerFile {
   version: 1
   generation?: number
   sessions: Record<string, MemorySessionRecord>
+}
+
+/**
+ * One appended revision mark: the record to write for a conversation, and the
+ * spelling it replaces when that spelling is not the canonical one.
+ */
+interface RevisionLogEntry {
+  key: string
+  record: MemorySessionRecord
+  legacy?: string
 }
 
 export interface MemoryCandidate {
@@ -465,6 +487,19 @@ export class MemoryStore {
   readonly root: string
   readonly entriesFile: string
   readonly ledgerFile: string
+  /** Revision marks a settled turn appended since the record was last written. */
+  readonly revisionsFile: string
+  /**
+   * The record's generation, on its own.
+   *
+   * A commit's caller captures the generation before the extraction runs (a
+   * model call, seconds long) and the commit refuses to land if the store was
+   * cleared meanwhile. Reading the 205 KB record for that one number was most of
+   * a settled turn's cost, so the number is written beside it — before the
+   * record, so a crash between the two leaves a generation whose commits are
+   * skipped rather than a record that a stale commit could still write into.
+   */
+  readonly generationFile: string
   readonly summaryFile: string
   readonly rolloutDir: string
   private ledgerCache: MemoryLedgerFile | undefined
@@ -498,6 +533,8 @@ export class MemoryStore {
     this.root = path.resolve(root)
     this.entriesFile = path.join(this.root, 'memories.json')
     this.ledgerFile = path.join(this.root, 'state.json')
+    this.revisionsFile = path.join(this.root, 'revisions.log')
+    this.generationFile = path.join(this.root, 'generation')
     this.summaryFile = path.join(this.root, 'memory_summary.md')
     this.rolloutDir = path.join(this.root, 'rollout_summaries')
   }
@@ -763,31 +800,42 @@ export class MemoryStore {
   }
 
   readLedger(locked = false): MemoryLedgerFile {
-    const version = memoryFileVersion(this.ledgerFile)
+    const version = this.ledgerVersion()
     if (!locked && version !== undefined && version === this.ledgerFileVersion && this.ledgerCache) {
       return cloneLedger(this.ledgerCache)
     }
     let file: MemoryLedgerFile
+    let marks: RevisionLogEntry[]
     try {
       file = readJson<MemoryLedgerFile>(
         this.ledgerFile, { version: 1, sessions: {} }, 'the memory learning record',
         locked ? undefined : this.entriesFile
       )
+      // The marks a settled turn appended after the record was last written. The
+      // journal is read with the record so every caller sees one view: a mark a
+      // turn wrote is a mark `wasProcessed` answers with.
+      marks = this.readRevisions()
     } catch (error) {
       if (locked) throw error
       return cloneLedger(this.ledgerCache ?? { version: 1, generation: 0, sessions: {} })
     }
     const sessions = file?.sessions
+    const merged: Record<string, MemorySessionRecord> =
+      sessions && typeof sessions === 'object' && !Array.isArray(sessions)
+        ? { ...(sessions as Record<string, MemorySessionRecord>) }
+        : {}
+    for (const mark of marks) {
+      if (mark.legacy && mark.legacy !== mark.key) delete merged[mark.legacy]
+      merged[mark.key] = mark.record
+    }
     const ledger: MemoryLedgerFile = {
       version: 1,
       generation: Number.isSafeInteger(file?.generation) && (file.generation ?? 0) >= 0
         ? file.generation
         : 0,
-      sessions: sessions && typeof sessions === 'object' && !Array.isArray(sessions)
-        ? recentLedgerSessions(sessions as Record<string, MemorySessionRecord>)
-        : {}
+      sessions: recentLedgerSessions(merged)
     }
-    const afterReadVersion = memoryFileVersion(this.ledgerFile)
+    const afterReadVersion = this.ledgerVersion()
     if (version !== undefined && version === afterReadVersion) {
       this.ledgerCache = cloneLedger(ledger)
       this.ledgerFileVersion = version
@@ -801,7 +849,122 @@ export class MemoryStore {
     return ledger
   }
 
+  /**
+   * The record's identity together with the journal's.
+   *
+   * The record is only part of the view: a mark appended to the journal changes
+   * what a read answers without touching the record, so both files are the
+   * version the cache is kept under. `undefined` means one of them cannot be
+   * stat'ed, and a read that cannot prove the version is not cached.
+   */
+  private ledgerVersion(): string | undefined {
+    const record = memoryFileVersion(this.ledgerFile)
+    const journal = memoryFileVersion(this.revisionsFile)
+    if (record === undefined || journal === undefined) return undefined
+    return `${record}|${journal}`
+  }
+
+  /** The journal's marks, oldest first. A torn line is not a mark. */
+  private readRevisions(): RevisionLogEntry[] {
+    let text: string
+    try {
+      text = readFileSync(this.revisionsFile, 'utf8')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+      throw error
+    }
+    const entries: RevisionLogEntry[] = []
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue
+      let value: RevisionLogEntry
+      try {
+        value = JSON.parse(line) as RevisionLogEntry
+      } catch {
+        // A crash mid-append leaves a partial line; the marks before it stand.
+        continue
+      }
+      if (!value || typeof value.key !== 'string' || !value.record || typeof value.record !== 'object') {
+        continue
+      }
+      entries.push(value)
+    }
+    return entries
+  }
+
+  /**
+   * Record one revision mark in the journal instead of rewriting the record.
+   *
+   * The mark is what a settled turn writes when it found nothing durable to
+   * learn, and rewriting the 205 KB record for it was the turn's whole cost.
+   * The journal line is one record; the next write of the record folds it in.
+   */
+  private appendRevision(file: string, stats: MemorySessionRevision, mark: { skipped?: string; attempts?: number; lastError?: string } = {}): void {
+    const key = canonicalSessionFile(file)
+    const record: MemorySessionRecord = {
+      mtimeMs: stats.mtimeMs,
+      size: stats.size,
+      ...(stats.identity ? { identity: stats.identity } : {}),
+      at: Date.now(),
+      ...(mark.skipped ? { skipped: mark.skipped } : {}),
+      ...(mark.attempts ? { attempts: mark.attempts } : {}),
+      ...(mark.lastError ? { lastError: sanitizeMemoryError(mark.lastError) } : {})
+    }
+    const entry: RevisionLogEntry = { key, record, ...(key !== file ? { legacy: file } : {}) }
+    ensureDirectory(this.root)
+    appendFileSync(this.revisionsFile, `${JSON.stringify(entry)}\n`, 'utf8')
+    // The view this instance held is still true plus this mark: keep the cache
+    // and move its version with the journal, so the next read answers from it
+    // instead of parsing the record again.
+    if (this.ledgerCache) {
+      this.ledgerCache.sessions[key] = { ...record }
+      if (key !== file) delete this.ledgerCache.sessions[file]
+      this.ledgerFileVersion = this.ledgerVersion()
+    }
+    // A profile whose record has never been written gets one now, so the folder
+    // always holds the record a backup or a reader expects; after that only the
+    // journal's size asks for a fold.
+    if (memoryFileVersion(this.ledgerFile) === 'missing') {
+      this.foldRevisions()
+      return
+    }
+    if (statSync(this.revisionsFile).size > MAX_REVISION_LOG_BYTES) this.foldRevisions()
+  }
+
+  /** Fold the journal into the record once it has grown, then truncate it. */
+  private foldRevisions(): void {
+    try {
+      // `readLedger(true)` applies the journal; `writeLedger` writes the merged
+      // record and clears the journal it just folded in.
+      this.writeLedger(this.readLedger(true))
+    } catch (error) {
+      // A fold that cannot write leaves the journal in place: its marks are
+      // still what a read applies, and the next fold tries again.
+      console.error('[pi-desktop] could not fold the memory revision journal:', error)
+    }
+  }
+
+  /** Drop the journal; the record written beside it already holds its marks. */
+  private clearRevisions(): void {
+    try {
+      rmSync(this.revisionsFile, { force: true })
+    } catch (error) {
+      // The lines survive and are applied again on the next read. They describe
+      // records the write just landed, so applying them changes nothing.
+      console.error('[pi-desktop] could not clear the memory revision journal:', error)
+    }
+  }
+
   generation(): number {
+    // The record's own small file answers without parsing 205 KB. A store from
+    // before that file existed answers from the record, which is also the answer
+    // whenever the file says something this version does not write.
+    try {
+      const raw = readFileSync(this.generationFile, 'utf8').trim()
+      const value = Number(raw)
+      if (Number.isSafeInteger(value) && value >= 0) return value
+    } catch {
+      /* missing or unreadable: the record is the answer */
+    }
     return this.readLedger().generation ?? 0
   }
 
@@ -812,9 +975,19 @@ export class MemoryStore {
         record.lastError = sanitizeMemoryError(record.lastError)
       }
     }
+    // Before the record: a crash between the two leaves a generation ahead of
+    // the record, and a commit captured under the older one is refused — the
+    // safe direction. The other order would let a commit written before a clear
+    // land in the cleared store.
+    writeTextAtomic(this.generationFile, String(ledger.generation ?? 0))
     writeJsonAtomic(this.ledgerFile, ledger)
+    // The record now carries every mark the journal had, so the journal is
+    // dropped: the two files describe the same marks and only the record is read
+    // as truth. A crash between the write and the drop leaves the lines behind,
+    // and applying them again writes the same records.
+    this.clearRevisions()
     this.ledgerCache = cloneLedger(ledger)
-    this.ledgerFileVersion = memoryFileVersion(this.ledgerFile)
+    this.ledgerFileVersion = this.ledgerVersion()
   }
 
   /** True when this exact file revision has already been considered. */
@@ -854,12 +1027,14 @@ export class MemoryStore {
       const attempts = skipped === 'error'
         ? (previous && this.wasProcessed(file, stats, previous) ? previous.attempts ?? 0 : 0) + 1
         : 0
-      this.markLedger(ledger, file, stats, {
+      // The mark goes to the journal, like a committing turn's (see
+      // `commitExtraction`); the record itself is read above only for the
+      // generation and the attempt count it already held.
+      this.appendRevision(file, stats, {
         skipped,
         attempts,
         lastError: lastError && skipped === 'error' ? lastError : undefined
       })
-      await this.writeLedger(ledger)
       return true
     })
   }
@@ -994,41 +1169,33 @@ export class MemoryStore {
     mark?: { stats: MemorySessionRevision }
   ): Promise<(MergeResult & { marked?: boolean }) | null> {
     return this.withLock(async () => {
+      // A settled turn that learned nothing durable has nothing to merge: its
+      // whole record is the note and the revision mark, and neither needs the
+      // 205 KB record. The generation check reads its own small file, so the
+      // common settled turn reads and writes no record at all — the mark lands
+      // in the journal and the next real write folds it in.
+      if (mark && payload.candidates.length === 0) {
+        if (this.generation() !== expectedGeneration) return null
+        if (shouldCommit && !shouldCommit()) return null
+        await this.writeRolloutSummaryUnlocked(sessionFile, payload)
+        this.appendRevision(sessionFile, mark.stats)
+        return { added: 0, total: this.readEntries().length, marked: true }
+      }
       const ledger = this.readLedger(true)
       if ((ledger.generation ?? 0) !== expectedGeneration || (shouldCommit && !shouldCommit())) return null
       const entries = this.readEntries(true)
       await this.writeRolloutSummaryUnlocked(sessionFile, payload)
       const result = await this.mergeUnlocked(payload.candidates, entries)
       if (!mark) return result
-      // The revision is recorded in the lock that already parsed the record for
-      // the generation check: a second transaction would take the lock, parse
-      // the 205 KB record and write it back, for a mark that lands beside this
-      // one anyway.
-      this.markLedger(ledger, sessionFile, mark.stats)
-      await this.writeLedger(ledger)
+      // The revision is one line in the journal, not a rewrite of the 205 KB
+      // record: this turn's extraction found nothing durable in the common case,
+      // so the mark was the record's only change. The next write of the record
+      // (a turn that learns something, a skip, a clear) folds the journal in.
+      // The ledger above was still read for the generation check — the record is
+      // the only authority on whether the store was cleared under this run.
+      this.appendRevision(sessionFile, mark.stats)
       return { ...result, marked: true }
     })
-  }
-
-  /** The ledger record a revision mark writes; the key it is stored under. */
-  private markLedger(
-    ledger: MemoryLedgerFile,
-    file: string,
-    stats: MemorySessionRevision,
-    mark: { skipped?: string; attempts?: number; lastError?: string } = {}
-  ): string {
-    const key = canonicalSessionFile(file)
-    if (key !== file && file in ledger.sessions) delete ledger.sessions[file]
-    ledger.sessions[key] = {
-      mtimeMs: stats.mtimeMs,
-      size: stats.size,
-      ...(stats.identity ? { identity: stats.identity } : {}),
-      at: Date.now(),
-      ...(mark.skipped ? { skipped: mark.skipped } : {}),
-      ...(mark.attempts ? { attempts: mark.attempts } : {}),
-      ...(mark.lastError ? { lastError: sanitizeMemoryError(mark.lastError) } : {})
-    }
-    return key
   }
 
   private async withLock<T>(action: () => T | Promise<T>): Promise<T> {
