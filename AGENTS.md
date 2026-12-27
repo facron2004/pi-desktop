@@ -6810,9 +6810,14 @@ pill. A colour drag still writes on its own throttle, and it waits instead of
 starting a second patch while one of those is in flight.
 
 **A reader with no model provider is told once, in the box.** The welcome screen
-shows a `.welcome__onboarding` row only after the catalog has loaded, no model
-is selectable and a `providers.list` probe found nothing configured — not while
-the list is still arriving, and never as a second banner beside an error. Its
+shows a `.welcome__onboarding` row only after the catalog has loaded and no model
+is selectable — not while the list is still arriving, and never as a second
+banner beside an error. **The catalog is the store's read, not this screen's**:
+the store fetches it once at bootstrap and publishes `catalogLoaded`, and the row
+answers from `catalogModels`. The screen used to probe `providers.list()` on
+mount with no models in hand — which is every launch — so a start read the 96 KB
+catalog **twice** (two `providers:list` handlers, 40 and 58 ms in the launch
+trace; now one, 75 ms). Do not give the welcome screen a read of its own. Its
 *Open Models settings* button dispatches `pi:open-settings` with
 `{ page: 'models' }`; the shell opens that page only when the detail names one
 of `SETTINGS_PAGE_IDS`, and otherwise falls back to General, so an event from

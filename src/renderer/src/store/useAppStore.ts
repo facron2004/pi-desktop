@@ -1012,6 +1012,16 @@ export interface AppStore {
    * live process has not loaded the latest providers, including in cold chats.
    */
   catalogModels: ModelInfo[]
+  /**
+   * Whether the model catalog has been read at least once this session.
+   *
+   * The welcome screen used to probe `providers.list()` on its own whenever it
+   * mounted with no models in hand — which is every launch — so a start read the
+   * 96 KB catalog **twice** (two `providers:list` handlers, 40 and 58 ms in the
+   * launch trace). It waits for this flag instead, and answers from
+   * `catalogModels`: one read for the whole app.
+   */
+  catalogLoaded: boolean
   disabledModelSpecs: string[]
   thinkingLevels: string[]
   commands: PiCommand[]
@@ -3187,6 +3197,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
   isStreaming: false,
   models: [],
   catalogModels: [],
+  catalogLoaded: false,
   disabledModelSpecs: [],
   thinkingLevels: [],
   commands: APP_COMMANDS,
@@ -5169,7 +5180,6 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     if (typeof window.pi.runtime.ensure !== 'function') return key
     const state = get()
     const thread = state.threads[key]
-    const session = state.sessions.find(entry => entry.file === key)
     const fresh = key.startsWith('draft:')
     const isSide = isSideKeyInState(key, state)
     const parentRaw = isSide
@@ -5177,8 +5187,8 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       : undefined
     const parentCanonical = parentRaw ? threadKey(parentRaw) : undefined
     const parentThread = parentCanonical ? state.threads[parentCanonical] : undefined
-    const parentSession = parentCanonical
-      ? state.sessions.find((entry) => entry.file === parentCanonical)
+    const parentSession = parentCanonical && !parentCanonical.startsWith('draft:')
+      ? sessionByFile(state.sessions, parentCanonical)
       : undefined
     let launchModel: string | undefined = fresh ? state.settings.model : undefined
     let launchThinking: string | undefined = fresh ? state.settings.thinkingLevel : undefined
@@ -5204,7 +5214,8 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     }
     const cwd = isSide
       ? (thread?.status.cwd ?? parentThread?.status.cwd ?? parentSession?.cwd ?? state.workspace?.path ?? '')
-      : (thread?.status.cwd ?? session?.cwd ?? (viewKeyOf(state) === key ? state.workspace?.path : '') ?? '')
+      : (thread?.status.cwd ?? (fresh ? undefined : sessionByFile(state.sessions, key)?.cwd) ??
+          (viewKeyOf(state) === key ? state.workspace?.path : '') ?? '')
     const ensureOptions: RuntimeEnsureOptions = {
       sessionKey: key,
       cwd,
@@ -5288,8 +5299,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     const work = (async (): Promise<string | undefined> => {
       const state = get()
       const mainThread = state.threads[canonicalMain]
-      const mainSession = state.sessions.find((entry) => entry.file === canonicalMain)
-      const cwd = mainThread?.status.cwd ?? mainSession?.cwd ?? state.workspace?.path ?? ''
+      const cwd = mainThread?.status.cwd ?? sessionByFile(state.sessions, canonicalMain)?.cwd ?? state.workspace?.path ?? ''
       let resolvedRaw: string | undefined
       let resolvedHasHistory = false
       if (typeof window.pi?.sideChat?.resolve === 'function') {
@@ -7006,19 +7016,29 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
 
   async refreshModelCatalog() {
     const list = window.pi.providers?.list
-    if (typeof list !== 'function') return
+    if (typeof list !== 'function') {
+      // Nothing to ask: the welcome screen must still be told the answer is in.
+      set({ catalogLoaded: true })
+      return
+    }
     const request = ++modelCatalogRequestSequence
     try {
       const profiles = await list()
       if (request !== modelCatalogRequestSequence) return
-      if (Array.isArray(profiles)) set({
-        catalogModels: modelsFromProfiles(profiles),
-        disabledModelSpecs: profiles.filter(profile => !profile.external).flatMap(profile =>
-          profile.models.filter(model => model.enabled === false).map(model => `${profile.id}/${model.id}`)
-        )
-      })
+      if (Array.isArray(profiles)) {
+        set({
+          catalogModels: modelsFromProfiles(profiles),
+          disabledModelSpecs: profiles.filter(profile => !profile.external).flatMap(profile =>
+            profile.models.filter(model => model.enabled === false).map(model => `${profile.id}/${model.id}`)
+          ),
+          catalogLoaded: true
+        })
+      } else {
+        set({ catalogLoaded: true })
+      }
     } catch {
       /* A failed read keeps the last catalog. An empty one is what hides the picker. */
+      set({ catalogLoaded: true })
     }
   },
 
@@ -10076,7 +10096,7 @@ function rekeyThread(
     } else {
       const promotedCwd =
         targetThread?.status.cwd ??
-        state.sessions.find((entry) => entry.file === to)?.cwd
+        sessionByFile(state.sessions, to)?.cwd
       persistPromotedDraft(state, from, nextDrafts ?? state.drafts, to, promotedCwd)
     }
   }
@@ -11107,7 +11127,7 @@ function handleEvent(
             const settledThread = realGet ? realGet() : get()
             const settledCwd =
               settledThread.threads[touchedKey]?.status.cwd ||
-              settledThread.sessions.find((entry) => entry.file === touchedKey)?.cwd
+              sessionByFile(settledThread.sessions, touchedKey)?.cwd
             if (settledCwd) void get().refreshSessionPullRequests([settledCwd], { maxAgeMs: 0 })
           }
         }

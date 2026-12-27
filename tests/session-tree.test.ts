@@ -325,7 +325,7 @@ test('a leaf row draws its chevron as decoration, not as a disabled button', () 
   assert.doesNotMatch(css, /\.session-tree__chevron:disabled/, 'the stylesheet still has a disabled-chevron rule')
 })
 
-test('SessionTreeDialog offers inline clear-filter recovery on empty search results and Welcome gates missing-provider banner on probe success', () => {
+test('SessionTreeDialog offers inline clear-filter recovery on empty search results and Welcome reads the store\'s catalog instead of probing', () => {
   const read = (file: string) => readFileSync(path.resolve(process.cwd(), file), 'utf8')
   const tree = read('src/renderer/src/components/SessionTreeDialog.tsx')
   assert.match(
@@ -334,6 +334,16 @@ test('SessionTreeDialog offers inline clear-filter recovery on empty search resu
   )
 
   const welcome = read('src/renderer/src/components/Welcome.tsx')
-  assert.match(welcome, /const \[providerProbeFailed, setProviderProbeFailed\] = useState\(false\)/)
-  assert.match(welcome, /!providerProbeFailed && !providerProbeHasModels && models\.length === 0/)
+  // One `providers.list()` for the whole app: the store reads the catalog at
+  // bootstrap and publishes when it has an answer, and this screen waits for
+  // that flag. Probing here mounted with no models in hand on every launch, so a
+  // start read the 96 KB catalog twice (two `providers:list` handlers, 40 and 58
+  // ms in the launch trace under `scripts/perf/launch-ipc.mjs`).
+  // The bridge access is what must be gone; the comment above it names it.
+  assert.doesNotMatch(welcome, /window\.pi\??\.providers/)
+  assert.match(welcome, /const catalogLoaded = useAppStore\(\(state\) => state\.catalogLoaded\)/)
+  assert.match(welcome, /catalogLoaded && models\.length === 0/)
+  const store = read('src/renderer/src/store/useAppStore.ts')
+  assert.match(store, /catalogLoaded: false/)
+  assert.match(store, /async refreshModelCatalog\(\)[\s\S]{0,1200}?catalogLoaded: true/)
 })

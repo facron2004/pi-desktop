@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
-import { modelsFromProfiles, selectableModels } from '@shared/provider-models'
+import { useMemo, type ReactNode } from 'react'
+import { selectableModels } from '@shared/provider-models'
 import { useAppStore } from '../store/useAppStore'
 import { openingLabel, useT } from '../lib/i18n'
 import { ProjectSelector } from './ProjectSelector'
@@ -25,50 +25,17 @@ export function Welcome({ children }: { children?: ReactNode }) {
   const mainModels = useAppStore((state) => state.models)
   const catalogModels = useAppStore((state) => state.catalogModels)
   const disabledModelSpecs = useAppStore((state) => state.disabledModelSpecs)
+  // The catalog is the store's read, not this screen's: it used to probe
+  // `providers.list()` on mount with no models in hand, which is every launch,
+  // and a start then read the 96 KB catalog twice (two `providers:list`
+  // handlers, 40 and 58 ms in the launch trace).
+  const catalogLoaded = useAppStore((state) => state.catalogLoaded)
   const t = useT()
 
   const models = useMemo(
     () => selectableModels(mainModels, catalogModels, disabledModelSpecs),
     [mainModels, catalogModels, disabledModelSpecs]
   )
-  const [catalogLoaded, setCatalogLoaded] = useState(() => models.length > 0)
-  const [providerProbeHasModels, setProviderProbeHasModels] = useState(() => models.length > 0)
-  const [providerProbeFailed, setProviderProbeFailed] = useState(false)
-
-  useEffect(() => {
-    if (models.length > 0) {
-      setCatalogLoaded(true)
-      setProviderProbeHasModels(true)
-      setProviderProbeFailed(false)
-      return
-    }
-    const list = window.pi?.providers?.list
-    if (typeof list !== 'function') {
-      setCatalogLoaded(true)
-      setProviderProbeHasModels(false)
-      setProviderProbeFailed(false)
-      return
-    }
-    let cancelled = false
-    setProviderProbeFailed(false)
-    void list()
-      .then((profiles) => {
-        if (cancelled) return
-        const configured = Array.isArray(profiles) ? modelsFromProfiles(profiles).length > 0 : false
-        setProviderProbeHasModels(configured)
-        setProviderProbeFailed(false)
-        setCatalogLoaded(true)
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setProviderProbeFailed(true)
-          setCatalogLoaded(true)
-        }
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [models.length, catalogModels, disabledModelSpecs])
 
   const greeting = workspace
     ? t('What would you like to do in {project} today?')
@@ -100,7 +67,7 @@ export function Welcome({ children }: { children?: ReactNode }) {
           />
         ) : null}
 
-        {!error && status !== 'starting' && catalogLoaded && !providerProbeFailed && !providerProbeHasModels && models.length === 0 ? (
+        {!error && status !== 'starting' && catalogLoaded && models.length === 0 ? (
           <div
             className="welcome__onboarding"
             role="status"

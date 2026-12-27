@@ -256,6 +256,15 @@ The listing halved and Pi's start-up came down by itself (a warm profile), while
 main-process work. That is the shape the round-1 *Open leads* left: a process
 that has to run.
 
+**The model catalog was read twice on every launch.** The store reads it at
+bootstrap, and the welcome screen separately probed `providers.list()` whenever it
+mounted with no models in hand — which is the launch state, before the store's
+read answers. Two `providers:list` handlers ran in the launch trace, 40 and 58 ms,
+for the same 96 KB file. The store now publishes `catalogLoaded` (set on an
+answer, a failure, and a bridge without the door, so the screen never waits
+forever) and the welcome answers from `catalogModels`: **one** handler at launch,
+75 ms in the same trace, and one read of the catalog for the whole app.
+
 **The instrument's own fixture was measuring this checkout, twice.** Its
 workspace used to be `output/audit/<id>/workspace` — a folder *inside Pi Desktop's
 work tree* — so the launch's `git:status` was a full status of this repository
