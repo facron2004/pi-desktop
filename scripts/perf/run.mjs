@@ -210,8 +210,8 @@ const CHECKS = [
   {
     name: 'memory-store',
     script: 'memory-store.mjs',
-    budget: 'a settled turn lists no rollout folder and creates no folder it already has; a rewrite costs no stat per note, an extraction that found nothing writes only its note, the learning record is compact JSON, and a settled turn reads and writes none of it — its revision mark is one journal line',
-    baseline: '0 folder listings and 7 stats per rewrite (206 before); 1 file and 0 folders for an empty commit; 205 KB of learning record against 289 KB pretty-printed; 0 record reads and 0 record writes for the turn (1 and 1 before), 8-10 ms against 17.7, with a 0.5 KB journal',
+    budget: 'a settled turn lists no rollout folder and creates no folder it already has; a rewrite costs no stat per note, an extraction that found nothing writes only its note, the learning record is compact JSON, and no commit reads or writes it — its revision mark is one journal line',
+    baseline: '0 folder listings and 7 stats per rewrite (206 before); 1 file and 0 folders for an empty commit; 205 KB of learning record against 289 KB pretty-printed; 0 record reads and 0 record writes for a committing turn (1 and 1 before; 25.5 ms -> 14.3), and 0 reads for the settled turn (8-10 ms against 17.7), with a 0.5 KB journal',
     check: (data) => {
       const rewrite = data.rows.find((row) => row.label === 'note rewrite, again')
       if (!rewrite) return 'the measured calls did not run'
@@ -223,6 +223,11 @@ const CHECKS = [
       // machine and more on a loaded one, so only a return of the whole-folder
       // work would cross this.
       if (rewrite.ms > 120) return `${rewrite.ms} ms to rewrite one note`
+      // A turn that learned something writes the memory list and the note; the
+      // learning record is written by the fold, not by the turn.
+      if (rewrite.ledgerReads !== 0) {
+        return `a committing turn parsed the learning record ${rewrite.ledgerReads} times`
+      }
       // The record is parsed and written whole whenever it is written (a fold, a
       // turn that learned something, a clear), so its bytes are still a cost:
       // 289 KB pretty-printed, 205 KB compact.
@@ -240,6 +245,9 @@ const CHECKS = [
       if (empty.writes !== 1) return `an empty commit wrote ${empty.writes} files`
       if (empty.renames !== 1) return `an empty commit renamed ${empty.renames} files`
       if (empty.mkdirs !== 0) return `an empty commit created ${empty.mkdirs} folders`
+      if (empty.ledgerReads !== 0) {
+        return `an empty commit parsed the learning record ${empty.ledgerReads} times`
+      }
       // A settled turn as the service runs it: the note and one journal line,
       // with the record left alone until a turn that learns something folds it.
       const settled = data.rows.find((row) => row.label === 'settled turn, one transaction')

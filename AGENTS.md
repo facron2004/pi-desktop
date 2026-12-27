@@ -6219,14 +6219,16 @@ durable. Two files now carry it:
   two leaves a generation whose commits are refused rather than a record a stale
   commit could still write into.
 
-`commitExtraction`'s common path (a `mark` and **no** candidates) therefore takes
-the lock, checks the generation, writes the note and appends the line:
-**0 record reads, 0 record writes, ~8–10 ms** against 1 + 1 and 17.7 ms. The mark
-is still written only after the commit succeeded, so a refused commit records
-nothing ("a committing turn records the revision in the same transaction"), and
-the gate holds the three counts plus `settledMarked`. A commit with candidates
-keeps the full path (the merge needs the record), and `markProcessed` keeps its
-locked read for the generation and the attempt count it already held.
+`commitExtraction` therefore takes the lock, checks the generation (its own
+file), writes the note, merges into the **memory list** if the turn learned
+something, and appends the line: **no commit path reads or writes the record** —
+**~8–10 ms** for the common turn against 17.7, and 14.3 ms for a turn that
+learned something against 25.5. The mark is still written only after the commit
+succeeded, so a refused commit records nothing ("a committing turn records the
+revision in the same transaction"), and the gate holds the counts plus
+`settledMarked`. `markProcessed` (a skip or an extraction error, not the common
+turn) keeps its locked read for the generation and the attempt count it already
+held.
 
 **The JSON the memory store writes is compact, and its bytes are a cost of every
 write.** The learning record is written on a fold and the list on every turn that

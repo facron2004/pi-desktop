@@ -19,15 +19,17 @@
  *   node scripts/perf/boot-window.mjs
  *
  * Requires a build (`npm run build`). The app runs on an isolated profile, an
- * isolated Pi agent directory and a stub provider, so it never touches the
- * reader's conversations, models or network.
+ * isolated Pi agent directory, a fixture repository of its own in the temp
+ * directory and a stub provider, so it never touches the reader's conversations,
+ * repositories, models or network.
  */
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import net from 'node:net'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -62,10 +64,27 @@ const WINDOW_SCRIPT_RATIO = 6
 const out = path.join(root, 'output', 'audit', `boot-window-${process.pid}`)
 mkdirSync(out, { recursive: true })
 const profile = path.join(out, 'profile')
-const workspace = path.join(out, 'workspace')
+// A fixture repository of its own in the temp directory, never a folder inside
+// this checkout: a workspace here made the launch read Pi Desktop's own status
+// and ask GitHub about *this* branch, and the composer's first paint waited on
+// that contention (2 468 ms after launch on a busy machine against the quiet
+// machine's ~400 ms). A small repository without a remote keeps the launch's own
+// work to what the app does.
+const workspace = mkdtempSync(path.join(tmpdir(), 'boot-window-workspace-'))
 const agent = path.join(profile, 'home', '.pi', 'agent')
-mkdirSync(workspace, { recursive: true })
 mkdirSync(agent, { recursive: true })
+writeFileSync(path.join(workspace, 'README.md'), 'boot-window fixture\n')
+writeFileSync(path.join(workspace, 'notes.txt'), 'one\n')
+for (const args of [
+  ['init', '-q', '-b', 'main'],
+  ['config', 'user.name', 'boot-window'],
+  ['config', 'user.email', 'boot-window@example.invalid'],
+  ['add', '.'],
+  ['commit', '-qm', 'fixture']
+]) {
+  execFileSync('git', ['-C', workspace, ...args], { stdio: 'ignore' })
+}
+execFileSync('git', ['-C', workspace, 'status', '--porcelain=v2', '--branch'], { stdio: 'ignore' })
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const now = () => Date.now()
@@ -507,6 +526,11 @@ try {
   rmSync(out, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
 } catch {
   /* a profile the OS has not released yet is not a failed measurement */
+}
+try {
+  rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+} catch {
+  /* a git child may still hold the folder on Windows; the reading is what matters */
 }
 
 assert.ok(readings, 'the measurement did not run')

@@ -1181,18 +1181,18 @@ export class MemoryStore {
         this.appendRevision(sessionFile, mark.stats)
         return { added: 0, total: this.readEntries().length, marked: true }
       }
-      const ledger = this.readLedger(true)
-      if ((ledger.generation ?? 0) !== expectedGeneration || (shouldCommit && !shouldCommit())) return null
+      // A turn that learned something still needs the *entries* (the merge) —
+      // but not the learning record: its mark goes to the journal like any
+      // other, and the generation comes from its own file. The record is
+      // written by the fold, not by the turn.
+      if (this.generation() !== expectedGeneration || (shouldCommit && !shouldCommit())) return null
       const entries = this.readEntries(true)
       await this.writeRolloutSummaryUnlocked(sessionFile, payload)
       const result = await this.mergeUnlocked(payload.candidates, entries)
       if (!mark) return result
       // The revision is one line in the journal, not a rewrite of the 205 KB
-      // record: this turn's extraction found nothing durable in the common case,
-      // so the mark was the record's only change. The next write of the record
-      // (a turn that learns something, a skip, a clear) folds the journal in.
-      // The ledger above was still read for the generation check — the record is
-      // the only authority on whether the store was cleared under this run.
+      // record: the record is written by the fold (a clear, a forget, or the
+      // journal passing its bound), never by a settled turn.
       this.appendRevision(sessionFile, mark.stats)
       return { ...result, marked: true }
     })

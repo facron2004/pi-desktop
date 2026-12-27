@@ -457,6 +457,17 @@ Instrument: `scripts/perf/first-chat-startup.mjs` (gated in `npm run perf`),
 `scripts/perf/boot-window.mjs`, `output/audit/check-cold-start.mjs`, and
 `tests/standby-startup.test.ts`.
 
+**`boot-window.mjs` measured a workspace inside this checkout**, like
+`turn-ipc.mjs` and `launch-ipc.mjs` did: the launch's own `git:status` was Pi
+Desktop's, its `git:pullRequest` asked GitHub about this branch, and the
+composer's first paint waited on that contention (2 468 ms after launch on a
+busy machine). Its fixture is now a two-file repository of its own in the temp
+directory, so what it times is the app. On a loaded machine the renderer still
+reaches the composer in 1 251–1 667 ms against **180 ms of its own script**, and
+the hand-off that this instrument exists for (`warmAfterBoxMs`: the box on
+screen to Pi asked to start) reads **62–66 ms** — the budget it holds is
+relative to the script time for exactly this reason.
+
 ### Earlier ten-extension baseline
 
 Pi's bare start-up on this machine — same CLI, no extensions, no MCP servers —
@@ -3091,13 +3102,16 @@ was measured once, on an otherwise busy machine where noted.
     the two leaves a generation whose commits are refused rather than a record a
     stale commit could still write into.
 
-  Measured on this machine (`scripts/perf/memory-store.mjs`, the settled-turn
-  row): **0 record reads, 0 record writes, 1 journal line, 8–10 ms** against
-  **1 read + 1 write, 17.7 ms** before. The journal is 0.5 KB after a handful of
-  turns and folds at 128 KB (~1 000 marks). `tests/memory.test.ts` holds the
-  three properties that make it safe: the record's bytes are untouched by such a
-  turn, a restarted store reads the journal with the record, and a write of the
-  record folds the journal in and drops it; a torn line is not a mark.
+  Measured on this machine (`scripts/perf/memory-store.mjs`): a settled turn is
+  **0 record reads, 0 record writes, 1 journal line, 8–10 ms** against
+  **1 read + 1 write, 17.7 ms** before, and a turn that *did* learn something is
+  **0 record reads, 14.3 ms** against 25.5 — the merge needs the memory list, and
+  the generation comes from its own file, so no commit path parses the 205 KB of
+  marks at all. The journal is 0.5 KB after a handful of turns and folds at
+  128 KB (~1 000 marks). `tests/memory.test.ts` holds the three properties that
+  make it safe: the record's bytes are untouched by such a turn, a restarted
+  store reads the journal with the record, and a write of the record folds the
+  journal in and drops it; a torn line is not a mark.
 
   What is left on this path is the rollout note (one file a turn: the extraction's
   own record, not bookkeeping) and, on a turn that learned something, the entries
@@ -3195,6 +3209,21 @@ layers, backed by three new deterministic instruments in `npm run perf`.
 Each of these looked like a problem and was measured to be one. They are
 closed with a reason, so they do not have to be re-opened.
 
+- **The model catalog read at launch is not the launch's cost.** The launch
+  trace shows `providers:list` at 36–231 ms, which read like a heavy read of
+  `models.json`; measured on its own (bundling `src/main/providers/store.ts`
+  against a fixture of 40 providers with 10 models each, 96 KB of `models.json`,
+  12 runs) it is **6.5–14.5 ms, median 7.9** — a `readFileSync` and parse of
+  three small files. The launch's number is contention with the work beside it
+  (the listing, the git reads, Pi's own boot), not the read.
+- **No IPC field is computed and never read.** The sweep that found
+  `GitWorktree.dirty` (one `git status` per worktree, on every branch-menu open)
+  was run again over every field of every interface in `src/shared/types.ts`,
+  counting identifier uses outside that file in `src/` and `tests/`: **one**
+  field has no reader, and it is Pi's own protocol shape
+  (`TextContent.textSignature`), which the wire carries whether the app draws it
+  or not.
+
 - **Folding the app's extensions into one file** (~90 ms of Pi's start-up):
   Pi attributes a tool to the extension that registered it, and the permission
   extension points at the task-modes and swarm files by path; the subagent's
@@ -3263,7 +3292,7 @@ times the measured headroom where only a number can be measured:
 | `computer-use` | one helper handles repeated actions and screenshots stay bounded | one process for the run, median window list under 10 ms and at least 200x faster than a fresh process, JPEG screenshot under 1.2 s — the capture's cost is the desktop's (46–54 ms quiet, 411–567 ms on a bigger or busier screen), so the ceiling guards a per-call process start (1.3–1.8 s one-shot) rather than the load |
 | `draft-parse` | the composer snapshot stays cheap to parse | 25 ms for 2.9 MB (3 ms) |
 | `format-clock` | a format is one cached `Intl` formatter per locale and shape, not a construction per call | 12 us per clock with 9 formatters built on a cold run (4.05 us), 10x on a settings page (36–90x), and every reading still the `toLocale*` one |
-| `memory-store` | a settled turn's rollout prune lists the folder only when a write can add a note, and a turn that learned nothing neither reads nor writes the 205 KB learning record | 0 listings and 20 stats or fewer per rewrite (7), 120 ms or less for one note rewrite, and 0 record reads, 0 record writes and 1 journal line for the settled turn (1 read + 1 write before), with the journal under 2 KB |
+| `memory-store` | a settled turn's rollout prune lists the folder only when a write can add a note, and no commit reads or writes the 205 KB learning record | 0 listings and 20 stats or fewer per rewrite (7), 120 ms or less for one note rewrite, 0 record reads on a committing and an empty commit (1 before), and 0 record reads, 0 record writes and 1 journal line for the settled turn (1 read + 1 write before), with the journal under 2 KB |
 | `subagent-projection` | a child update keeps the rows and turns it did not change | 239 of 240 rows and 59 of 60 turns kept, 1 turn rebuilt by one row, and 99 turns rebuilt over 40 updates against 2 400 |
 | `remote-render` | the phone client's markdown cost stays bounded | 3000 ms for 400 messages (563 ms) |
 | `streaming-markdown` | the split shape of a streamed answer stays incremental | at least 2.5x cheaper than a whole-answer re-parse (4.75x) |

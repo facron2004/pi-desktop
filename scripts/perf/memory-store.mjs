@@ -26,6 +26,10 @@
  *                           mark is one line appended to the journal
  *                           (`revisions.log`), and the record is written only
  *                           when a turn learns something or the journal is folded
+ *   a note rewrite          reads the record **0** times too: a turn that learned
+ *                           something needs the memory list for its merge and the
+ *                           record's generation (its own small file), not the
+ *                           205 KB of revision marks
  *
  * A cold store still lists the folder once — that is what seeds the counter — so
  * the fixture is warmed before the measured calls. The milliseconds are reported
