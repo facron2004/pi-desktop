@@ -5704,6 +5704,15 @@ somewhere else is still caught by the window-focus read and the chip's freshness
 window. `tests/pull-request-news.test.ts` drives the real store and counts the
 probes (0 for an edit turn, 3 for a push or a merge).
 
+**At launch the app asks GitHub once.** Two callers force a probe before anything
+has answered — the watcher's mount effect and the window's own `focus` handler —
+and the store turned the second into a *follow-up* probe, which is the rule for a
+caller that already holds a reading the probe in flight may predate (a settle, a
+focus after a merge made elsewhere). With no reading yet, the first answer *is*
+the answer, so a forced caller joins the probe in flight; a launch that used to
+start two `gh pr view` processes (1.8 s each on a machine signed out of the CLI)
+starts one. `tests/pull-request.test.ts` holds both sides.
+
 **A conversation row carries its own folder's pull request, and its hover card
 is the detail.** The row above reads the project on screen; a sidebar row names
 its *conversation's* folder, which may be another project. `git:sessionPullRequests`

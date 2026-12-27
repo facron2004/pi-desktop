@@ -8439,6 +8439,13 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     const epoch = projectEpoch
     const existing = pullRequestInFlight
     if (existing && existing.epoch === epoch && existing.key === key) {
+      // A forced caller that has no reading for this branch yet is asking for
+      // the first answer, and the probe in flight *is* that answer: joining it
+      // is right, because neither side can be looking at an older reading. This
+      // is the launch — a mount and the window's own focus both force a read
+      // before anything has answered, and a follow-up there bought a second
+      // `gh` process (1.8 s on a signed-out machine) for the same question.
+      if (state.pullRequestKey !== key) return existing.promise
       // A forced read (a settled run, a focus) may be asking because the PR was
       // created after that probe started. Answer it, then ask again on a fresh
       // probe rather than handing back a reading from before the event. One

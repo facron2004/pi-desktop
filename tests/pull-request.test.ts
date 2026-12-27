@@ -394,6 +394,73 @@ test('the store joins forced probes and keeps a found reading through a transien
   assert.equal(useAppStore.getState().pullRequest?.status, 'unavailable')
 })
 
+test('a forced read with no reading yet joins the first probe instead of following it', async () => {
+  // The launch: the watcher asks on mount and the window's own focus asks at
+  // the same moment, before anything has answered. Both are asking for the first
+  // reading, so one probe answers both — a follow-up there was a second `gh`
+  // process (1.8 s on a signed-out machine) for the question already in flight.
+  const calls: { root: string; branch: string }[] = []
+  let gate: Promise<void> | undefined
+  let openGate: (() => void) | undefined
+  Object.assign(globalThis, {
+    document: {
+      documentElement: { dataset: {}, style: { setProperty() {}, removeProperty() {} } },
+      addEventListener() {},
+      removeEventListener() {}
+    },
+    window: {
+      pi: {
+        git: {
+          pullRequest: async (root: string, branch: string): Promise<GitPullRequestReading> => {
+            calls.push({ root, branch })
+            if (gate) await gate
+            return {
+              status: 'found',
+              readAt: Date.now(),
+              pullRequest: {
+                number: 9,
+                title: 'The first answer',
+                state: 'open',
+                isDraft: false,
+                url: 'https://github.com/example/repo/pull/9',
+                headBranch: 'main'
+              }
+            }
+          }
+        }
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      location: { search: '' },
+      matchMedia: () => ({ matches: false })
+    }
+  })
+  const { useAppStore } = await import('../src/renderer/src/store/useAppStore')
+  const workspace = { path: 'C:/fixture/fresh', name: 'fresh' } as Workspace
+  const git = { isRepo: true, branch: 'main', root: 'C:/fixture/fresh', head: 'abcdef0' } as GitStatus
+  useAppStore.setState({
+    workspace,
+    git,
+    pullRequest: undefined,
+    pullRequestReadAt: 0,
+    pullRequestKey: undefined
+  })
+
+  gate = new Promise<void>((resolve) => {
+    openGate = resolve
+  })
+  const mount = useAppStore.getState().refreshPullRequest({ maxAgeMs: 0 })
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  const focus = useAppStore.getState().refreshPullRequest({ maxAgeMs: 0 })
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  assert.equal(calls.length, 1, 'a focus during the first probe started a second gh process')
+  gate = undefined
+  openGate?.()
+  await Promise.all([mount, focus])
+  assert.equal(calls.length, 1, 'the launch probe was followed by a second one for the same question')
+  assert.equal(useAppStore.getState().pullRequest?.status, 'found')
+})
+
 test('a folder that joins a batch already in flight gets one follow-up probe', async () => {
   const calls: string[][] = []
   let gate: Promise<void> | undefined

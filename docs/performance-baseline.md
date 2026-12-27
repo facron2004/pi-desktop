@@ -2565,12 +2565,26 @@ the reading from before the change. A pull request changed somewhere else is
 still noticed — the watcher's window focus and the chip's freshness window ask
 without a settle.
 
+**The launch asked twice, and now asks once.** Two callers force a probe at
+launch — the watcher's mount effect and the window's own `focus` handler — and
+both run before anything has answered. The store turned the second into a
+*follow-up* probe, a rule written for the caller that already holds a reading the
+probe in flight may predate (a settle, a focus after a merge made elsewhere), so
+a launch started two `gh pr view` processes for one question: **1.8 s each** on a
+machine signed out of the CLI, measured by `scripts/perf/launch-ipc.mjs` before
+its fixture was isolated. A forced caller that holds **no reading for the branch**
+is now given the probe in flight — neither side can be looking at an older
+reading, and the first answer is the answer. The follow-up stays for the case it
+was written for.
+
 Instrument: `tests/pull-request-news.test.ts` drives the real store (a tool end,
 then `agent_settled`) and counts the probes the settle starts: 0 for an edit-only
 turn — with a created page seeded, so the page read is held to the same rule —
 0 for a failed command, and 3 for a push and for a merge. The predicate's command
 cases (a chain, an assignment, prose, a comment) are held by
-`tests/pull-request.test.ts`.
+`tests/pull-request.test.ts`, which also holds the launch case (two forced
+callers with no reading yet are **one** probe, and one that already holds a
+reading still gets its follow-up).
 
 ### The old side of a diff comes from a warm child
 
