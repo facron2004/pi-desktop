@@ -3748,6 +3748,18 @@ script time during the start-up, which is the one number here that does not
 swing with the load (95–98 ms across launches). A budget in milliseconds alone
 would fail on a slow runner and pass on a fast one for the same code.
 
+**The emoji font is fetched only when the system cannot draw one.** Chromium can
+lose the platform emoji font (a Windows image with Segoe UI Emoji registered to an
+empty path), and the app hands it the bytes — 10 MB, read in the main process,
+copied across the bridge **and parsed in the renderer, on every launch**. It is
+asked first now: `lib/emoji-probe.ts` draws an emoji and a codepoint no font has
+with the **generic** family (a registered `FontFace` is not part of Chromium's
+fallback list, so the answer is about the system) and compares the bitmaps;
+identical ones mean the box, and only then is the font fetched. Every unknown
+answer — no canvas, a throw, an empty draw — asks for it, because a screen of tofu
+is worse than a wasted read. This machine's Chromium draws the emoji itself, and
+the launch trace lost its `app:emojiFont` handler (13–50 ms plus the copy).
+
 The app's own share of Pi's start-up is measurable: the **ten** extensions a
 conversation's process loads (the app writes twelve, but two of them — the
 subagent's permissions and the workspace tools — only go to the child process

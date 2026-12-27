@@ -59,6 +59,7 @@ import {
 } from './lib/app-update'
 import { matchesAnyShortcut, withChordHint, type ShortcutId } from './lib/shortcuts'
 import { errorText } from './lib/ipc-error'
+import { canvasEmojiSurface, systemRendersEmoji } from './lib/emoji-probe'
 import { isEditingField } from './lib/editing-field'
 import { activeConversationTitle, findSessionMeta, sessionByFile } from './lib/live-sessions'
 import { requestDeleteSession } from './lib/session-delete'
@@ -1310,6 +1311,9 @@ export default function App() {
   // through the FontFace API makes every emoji in the UI draw instead of a
   // tofu box, without bundling a copyrighted system font.
   useEffect(() => {
+    // Ask first: the font is 10 MB, and on a machine whose system font works the
+    // read, the bridge copy and the parse are pure waste (see `emoji-probe.ts`).
+    if (systemRendersEmoji(canvasEmojiSurface())) return
     let cancelled = false
     void window.pi.app
       .emojiFont()

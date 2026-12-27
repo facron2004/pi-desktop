@@ -265,6 +265,19 @@ answer, a failure, and a bridge without the door, so the screen never waits
 forever) and the welcome answers from `catalogModels`: **one** handler at launch,
 75 ms in the same trace, and one read of the catalog for the whole app.
 
+**The emoji font was fetched on every launch whether or not it was needed.** The
+app hands Chromium the platform emoji font's bytes because an image can register
+Segoe UI Emoji with an empty path, and every emoji then draws as a box: a 10 MB
+read in the main process, a 10 MB copy across the bridge, and a font parse in the
+renderer — **13–50 ms in the launch trace**, plus the copy and parse on the
+renderer's main thread while the first screen is painting. It is asked first now
+(`lib/emoji-probe.ts`): an emoji and a codepoint no font has are drawn with the
+generic family — a registered `FontFace` is not in Chromium's fallback list, so
+the answer is about the *system* — and identical bitmaps mean the box, which is
+the only case that fetches the font. On this machine Chromium draws the emoji
+itself, and `app:emojiFont` is **gone from the launch trace**; on a machine where
+it is not, nothing changed.
+
 **The instrument's own fixture was measuring this checkout, twice.** Its
 workspace used to be `output/audit/<id>/workspace` — a folder *inside Pi Desktop's
 work tree* — so the launch's `git:status` was a full status of this repository

@@ -347,3 +347,19 @@ test('SessionTreeDialog offers inline clear-filter recovery on empty search resu
   assert.match(store, /catalogLoaded: false/)
   assert.match(store, /async refreshModelCatalog\(\)[\s\S]{0,1200}?catalogLoaded: true/)
 })
+
+/**
+ * The 10 MB emoji font is fetched only when the system cannot draw one.
+ *
+ * The repair is real (an image can register Segoe UI Emoji with an empty path),
+ * but it used to run on every launch on every machine: a 10 MB read, a 10 MB
+ * bridge copy and a font parse while the first screen paints. `lib/emoji-probe.ts`
+ * asks the system first; this holds the wiring so a later edit cannot drop the
+ * question and quietly bring the fetch back.
+ */
+test('the emoji font is fetched only when the system cannot draw one', () => {
+  const read = (file: string) => readFileSync(path.resolve(process.cwd(), file), 'utf8')
+  const app = read('src/renderer/src/App.tsx')
+  assert.match(app, /if \(systemRendersEmoji\(canvasEmojiSurface\(\)\)\) return/)
+  assert.match(app, /\.emojiFont\(\)/)
+})

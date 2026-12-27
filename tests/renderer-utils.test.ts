@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { countChangedFiles } from '../src/renderer/src/lib/changes'
+import { systemRendersEmoji } from '../src/renderer/src/lib/emoji-probe'
 import { diffableEdits } from '../src/renderer/src/lib/tool-renderers'
 import { filterModels, normalizeModelSearchText } from '../src/renderer/src/lib/model-search'
 import {
@@ -654,4 +655,23 @@ test('tool progress-only chunks bump progress change without bumping lifecycle t
   const finishedTool: ToolItem = { ...progressUpdate, status: 'ok', result: 'done', durationMs: 420 }
   assert.equal(hasToolItemChange([progressUpdate], [finishedTool]), true)
   assert.equal(hasToolProgressChange([progressUpdate], [finishedTool]), true)
+})
+
+/**
+ * The app fetches the system emoji font only when the system cannot draw one.
+ *
+ * The fetch is 10 MB across the bridge on every launch, and on a machine whose
+ * font works it repairs nothing (measured: `app:emojiFont` took 13-50 ms in the
+ * launch trace, and Chromium drew the emoji on its own). The probe compares a
+ * real emoji with a codepoint no font has; every unknown answer asks for the
+ * font, because a screen of boxes is worse than a wasted read.
+ */
+test('the emoji probe asks for the font unless the system drew a glyph', () => {
+  const surface = (emoji, tofu) => ({ render: (text) => (text === '\u{10FFFF}' ? tofu : emoji) })
+  assert.equal(systemRendersEmoji(surface('emoji-png', 'tofu-png')), true)
+  assert.equal(systemRendersEmoji(surface('same-png', 'same-png')), false)
+  // Unknown answers load the font: an empty draw, a surface that throws, no surface.
+  assert.equal(systemRendersEmoji(surface('', 'tofu-png')), false)
+  assert.equal(systemRendersEmoji({ render: () => { throw new Error('no canvas') } }), false)
+  assert.equal(systemRendersEmoji(undefined), false)
 })
