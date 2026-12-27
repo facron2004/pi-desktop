@@ -302,6 +302,25 @@ components could move behind `React.lazy` (the heavy libraries already are, held
 by `entry-graph`), but nothing measured says how much of the 325 ms is parse
 versus the mount.
 
+**That lead is closed: the page is 416 ms of it, and Electron is the rest.** Asked
+from inside the page (`output/probe-boot-timing.mjs`, which reads the navigation
+and paint entries in the renderer itself):
+
+| in-page mark (from the page's own navigationStart) | reading |
+| --- | ---: |
+| response end (the HTML is on disk) | 37 ms |
+| DOMContentLoaded / load | 320 ms |
+| **first paint / first contentful paint** | **416 ms** |
+
+So the page — HTML, the 271 KB stylesheet, the 845 KB entry chunk's parse and
+React's mount — is **416 ms**, of which the renderer's own script is 209 ms; the
+other ~1 s of the 1 454 ms is Electron's start before the page is created (the
+instrument times from the process spawn). Nothing in the app's bytes can move
+that half. The entry is the app's own shell (`useAppStore` alone is 479 KB of
+source), and the two icon libraries the graph parses are tree-shaken: the shipped
+entry contains no icon the app does not import (`output/probe-entry-modules.mjs`
+counts parsed modules — `lucide-react`'s barrel — which is not what ships).
+
 **The instrument's own fixture was measuring this checkout, twice.** Its
 workspace used to be `output/audit/<id>/workspace` — a folder *inside Pi Desktop's
 work tree* — so the launch's `git:status` was a full status of this repository
