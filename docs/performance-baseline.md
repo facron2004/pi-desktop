@@ -38,7 +38,7 @@ under load, which is why the gate holds counts where a count exists.
 | the bridge copy of a reopened conversation (largest) | 23.8 MB | **0.2 MB** | 112x |
 | reopening a conversation with 16 expanded rows | 1.54 s | **0.19 s** | 8.1x |
 | the launch's own IPC handlers (incl. a 5.3 s update check) | ≈6 s | **424–832 ms** (767–832 on this machine today) | ≈7–14x |
-| one turn's own IPC handlers (a repeat, text-only turn) | 750–960 ms, 2 git reads | **254–300 ms, 0 git processes** | ≈3x |
+| one turn's own IPC handlers (a repeat, text-only turn) | 750–960 ms, 2 git reads | **one call** (`sessions:list`, 5–16 ms), 0 git processes | 50–190x |
 | reopening the commit log / the change graph (refs unchanged) | 185–320 ms, 1–3 processes | **2–19 ms, 0 processes** | 40–100x |
 | the change graph's cold read, 50 000 commits | 3 processes | **2 processes** (2.2–3.1x against a topological read) | `change-graph.mjs` |
 | `git status` in a folder that is not a repository | 239–256 ms, 4 processes | **3 ms, 0 processes** | ≈70x |
@@ -66,7 +66,13 @@ under load, which is why the gate holds counts where a count exists.
 | a streamed indented code block, 800 lines | 169 ms re-parsed | **4 ms**, drawn as text | 44x |
 | the clock beside every prompt, a 400-turn conversation | a fresh `Intl.DateTimeFormat` per message (131 ms of the remount) | **3.7 us a call**, one formatter per shape | `format-clock.mjs` |
 | formatting a settings page's rows (607 values) | one formatter per value (164.7 ms) | **3 formatters, 4.5 ms** (36x) | `format-clock.mjs` |
-| one settled turn's memory bookkeeping, a full record | the rollout folder listed with a `stat` per note on every rewrite (206 stats) | **0 listings, 7 stats**; a commit's data adds **7.8 ms** (33.7 before) | `memory-store.mjs` |
+| one settled turn's memory bookkeeping, a mature 4.5 MB folder | the rollout folder listed with a `stat` per note on every rewrite (206 stats), and the 205 KB learning record parsed and rewritten | **0 listings, 7 sync + 1 async stat**; 0 record reads and 0 record writes, 8–10 ms | `memory-store.mjs` |
+| a skipped conversation's mark (a short chat, every turn) | 1 read of the 205 KB record, 14.4 ms | **0 reads, 2–6 ms**, one journal line | `memory-store.mjs` |
+| a launch's model catalog | 2 `providers:list` handlers (2 × 96 KB) | **1** (75 ms in one trace) | `output/probe-launch-patch.mjs` |
+| a launch's emoji font | 10 MB read, 10 MB bridge copy, a font parse — every launch | **0** when the system draws an emoji (the case here); the repair still runs where it cannot | `lib/emoji-probe.ts`, `output/probe-emoji-font.mjs` |
+| a launch's branch pull request | 2 `gh` reads (the mount and the window focus) | **1** | `output/probe-launch-patch.mjs` |
+| a launch's update checks | a GitHub release read and up to two registry fetches, every launch | **0 inside the 12-hour interval** | `output/probe-update-stamp.mjs` |
+| a launch's session index write | 3.8 MB (6 000 conversations) rewritten two seconds in, every launch | **0** when the listing was answered from the index | `tests/sessions-cache.test.ts` |
 | one settled turn's bookkeeping, an extraction that found nothing | rewrote the list it did not change (3 files, 7 folders) | **1 file** (its note), **0 folders** | `memory-store.mjs` |
 | one settled turn's transaction | commit + mark, two locks and two reads of the 205 KB record (26 ms) | **one lock, no read and no write of it** (8–10 ms): the note and one journal line | `memory-store.mjs` |
 | the learning record a settled turn rewrites | 289 KB pretty-printed, rewritten every turn | **205 KB compact**, written only when a turn learned something or the journal folds | `memory-store.mjs` |
