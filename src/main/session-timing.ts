@@ -36,6 +36,16 @@ const MAX_SESSION_KEY_LENGTH = 4096
  * — a few thousand answers — and quitting folds it anyway.
  */
 const MAX_JOURNAL_BYTES = 256 * 1024
+/**
+ * Entries kept per field per session in the shared union.
+ *
+ * The renderer keeps `MAX_JOURNAL_SAMPLES` (128) per session, so anything beyond
+ * that in the union is served to nobody: it is transferred over the bridge at
+ * every launch (the union on this machine had 59 324 entries — 2.8 MB — of which
+ * the renderer could use at most a tenth) and parsed on both sides. The newest
+ * entries are the ones kept, and a chat's own journal remains the full record.
+ */
+const MAX_SHARED_SESSION_ENTRIES = 128
 const MAX_BATCH_ENTRIES = 10_000
 
 interface StoredTimingRecord extends SessionTimingRecord {
@@ -93,6 +103,7 @@ function sanitizeRecord(
     if (Object.keys(record[field]).length > 0) hasSamples = true
   }
   if (!hasSamples) return undefined
+  trimRecord(record)
   const updatedAt =
     typeof value.updatedAt === 'number' && Number.isFinite(value.updatedAt)
       ? value.updatedAt
@@ -104,6 +115,27 @@ function cloneRecord(record: SessionTimingRecord): SessionTimingRecord {
   const copy = emptyRecord()
   for (const field of SESSION_TIMING_FIELDS) copy[field] = { ...record[field] }
   return copy
+}
+
+/**
+ * Drop a record's oldest entries down to the union's cap, per field.
+ *
+ * Object keys keep insertion order, so the first keys are the ones recorded
+ * first — the newest are the ones a reader can still scroll to, and the ones the
+ * renderer would keep. Deleting from the front is what keeps a long chat's union
+ * entry bounded without touching its own journal.
+ */
+function trimRecord(record: SessionTimingRecord): boolean {
+  let trimmed = false
+  for (const field of SESSION_TIMING_FIELDS) {
+    const values = record[field]
+    const keys = Object.keys(values)
+    const excess = keys.length - MAX_SHARED_SESSION_ENTRIES
+    if (excess <= 0) continue
+    for (let index = 0; index < excess; index += 1) delete values[keys[index]]
+    trimmed = true
+  }
+  return trimmed
 }
 
 /**
@@ -407,10 +439,13 @@ export class SessionTimingStore {
     if (typeof value.modelTimingVersion === 'number') {
       this.alignTimingVersion(value.modelTimingVersion)
     }
+    const touched = new Set<string>()
+    if (isPlainObject(value.merge)) for (const key of Object.keys(value.merge)) touched.add(key)
     let changed = this.mergeRecords(value.merge)
     if (Array.isArray(value.samples)) {
       for (const sample of value.samples.slice(0, MAX_BATCH_ENTRIES)) {
         if (this.applySample(sample)) changed = true
+        if (isPlainObject(sample) && typeof sample.sessionKey === 'string') touched.add(sample.sessionKey)
       }
     }
     if (Array.isArray(value.migrate)) {
@@ -429,6 +464,13 @@ export class SessionTimingStore {
     // The renderer has folded the one-shot `file://` hand-off, so it must not
     // be offered again; a reply that never came back leaves the flag unset.
     if (value.confirmOriginImport === true) this.markFileOriginSeeded()
+    // Trim what this batch touched, not the whole union: a chat that reaches the
+    // cap keeps its newest entries and stops growing, so the file and the launch's
+    // transfer stay bounded by 145 × 6 × 128 rather than by the answers ever given.
+    for (const sessionKey of touched) {
+      const entry = this.sessions.get(sessionKey)
+      if (entry) trimRecord(entry.record)
+    }
     if (changed) this.scheduleSave()
   }
 

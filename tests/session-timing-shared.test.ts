@@ -493,3 +493,32 @@ test('a torn journal line is skipped and the rest still applies', async () => {
     cleanup()
   }
 })
+
+/**
+ * A long chat's union entry is bounded, and it keeps what a reader can reach.
+ *
+ * The renderer keeps 128 samples a session, so the union's entries past that are
+ * transferred over the bridge at every launch and used by nobody: the real
+ * profile's union was 59 324 entries — 2.8 MB — with one chat alone carrying
+ * 5 838 model durations. The newest entries are kept, in recording order.
+ */
+test('a session keeps its newest 128 entries per field in the shared union', async () => {
+  const { file, cleanup } = freshTimingFile()
+  try {
+    const store = new SessionTimingStore(file)
+    await store.load()
+    const samples = Array.from({ length: 200 }, (_unused, index) => ({
+      sessionKey: 'C:/long.jsonl',
+      field: 'modelDurationsMs',
+      id: `turn-${String(index).padStart(3, '0')}`,
+      duration: index
+    }))
+    store.applyBatch({ samples })
+    const keys = Object.keys(store.snapshot()['C:/long.jsonl']?.modelDurationsMs ?? {})
+    assert.equal(keys.length, 128, 'the union is not bounded per session')
+    assert.equal(keys[0], 'turn-072', 'the oldest entries were not the ones dropped')
+    assert.equal(keys[keys.length - 1], 'turn-199')
+  } finally {
+    cleanup()
+  }
+})

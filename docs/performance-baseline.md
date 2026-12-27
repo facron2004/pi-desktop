@@ -74,6 +74,7 @@ under load, which is why the gate holds counts where a count exists.
 | a launch's update checks | a GitHub release read and up to two registry fetches, every launch | **0 inside the 12-hour interval** | `output/probe-update-stamp.mjs` |
 | a launch's session index write | 3.8 MB (6 000 conversations) rewritten two seconds in, every launch | **0** when the listing was answered from the index | `tests/sessions-cache.test.ts` |
 | an answer's session-timing write | the whole 2.8 MB union, after every batch | **~150 bytes** (a journal line), folded at quit or past 256 KB | `tests/session-timing-shared.test.ts` |
+| the session-timing union | 59 324 entries / 2.8 MB (5 838 in one chat), transferred both ways at every launch | **21 007 entries / ~1.0 MB**: the newest 128 per field per session, which is all the renderer keeps | `tests/session-timing-shared.test.ts`, `output/probe-timing-cap.mjs` |
 | one settled turn's bookkeeping, an extraction that found nothing | rewrote the list it did not change (3 files, 7 folders) | **1 file** (its note), **0 folders** | `memory-store.mjs` |
 | one settled turn's transaction | commit + mark, two locks and two reads of the 205 KB record (26 ms) | **one lock, no read and no write of it** (8–10 ms): the note and one journal line | `memory-store.mjs` |
 | the learning record a settled turn rewrites | 289 KB pretty-printed, rewritten every turn | **205 KB compact**, written only when a turn learned something or the journal folds | `memory-store.mjs` |
@@ -3144,6 +3145,25 @@ and is applied after a restart, quit folds it and drops the journal, and a torn
 line is skipped. **The entries still grow with use** — that is the record's shape
 (two entries per answer, forever) — so the fold remains a multi-megabyte write;
 what this removes is one per answer.
+
+**The union's size was mostly entries nobody reads.** Every launch pulls the whole
+union across the bridge, merges it into the renderer's journal, and pushes the
+journal's snapshot back — and on this profile that was **59 324 entries, 2.8 MB
+each way**, while the renderer keeps at most `MAX_JOURNAL_SAMPLES` (128) a session.
+One chat alone carried 5 838 model durations. The store now keeps the **newest 128
+per field per session** (object keys keep insertion order, so the first ones go):
+
+| the union, this profile | before | now |
+| --- | ---: | ---: |
+| entries | **59 324** | 21 007 |
+| the file | 2 801 KB | ~1 032 KB |
+| every launch's transfer, one way | 2.8 MB | ~1.0 MB |
+
+Nothing a reader can see changes: the renderer's own journal is the full record and
+was already capped at the same number, so the entries past it were transferred and
+parsed for nobody. A *fresh* origin (a dev launch) now receives a sample rather
+than the entire history — which is what the cap means, and what the renderer would
+have kept.
 
 ## The 2000x question
 
