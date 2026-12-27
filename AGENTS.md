@@ -6252,6 +6252,7 @@ revision in the same transaction"), and the gate holds the counts plus
 conversation — skipped on *every* turn — an external-context one, an extraction
 error) takes the generation from its own file and reads the record only for an
 attempt count, which only a failed extraction wants: **14.4 ms → 5–6 ms**, 1
+(2.2–6 across machine load: 5–6 ms beside the gate, 2.2–2.6 ms quiet), 1
 record read → 0. An unreadable record no longer fails a skip — the mark never
 needed its contents, and the record stays byte-identical (`tests/memory.test.ts`
 asserts both, and that a *read* of the unreadable record still throws).

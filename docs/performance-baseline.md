@@ -37,7 +37,7 @@ under load, which is why the gate holds counts where a count exists.
 | content search, the next query | 110 ms, 40 sidecars read | **12 ms**, 0 files | 9x |
 | the bridge copy of a reopened conversation (largest) | 23.8 MB | **0.2 MB** | 112x |
 | reopening a conversation with 16 expanded rows | 1.54 s | **0.19 s** | 8.1x |
-| the launch's own IPC handlers (incl. a 5.3 s update check) | ≈6 s | **424–562 ms** | ≈14x |
+| the launch's own IPC handlers (incl. a 5.3 s update check) | ≈6 s | **424–832 ms** (767–832 on this machine today) | ≈7–14x |
 | one turn's own IPC handlers (a repeat, text-only turn) | 750–960 ms, 2 git reads | **254–300 ms, 0 git processes** | ≈3x |
 | reopening the commit log / the change graph (refs unchanged) | 185–320 ms, 1–3 processes | **2–19 ms, 0 processes** | 40–100x |
 | the change graph's cold read, 50 000 commits | 3 processes | **2 processes** (2.2–3.1x against a topological read) | `change-graph.mjs` |
@@ -236,6 +236,25 @@ Measured end to end with two launches of the built app (`output/probe-update-sta
 answer, no `app:checkPiCliUpdate` line at all** and the stamp untouched; **13 hours
 after one, the check runs and the stamp is rewritten** — so what the trace cannot
 see is a launch that did not ask.
+
+**Re-measured after the rounds that touched it** (`launch-ipc.mjs`, 60
+conversations, two launches on an otherwise busy machine): the launch's own work
+is **767–832 ms**, down from the 863–1 229 ms above, and no update check runs in
+the window (Pi's own start-up, 245 ms, is separate):
+
+| launch, 60 conversations | this reading | the earlier one |
+| --- | ---: | ---: |
+| `git:status` | **312–580 ms** | 568–596 ms |
+| `git:pullRequest` | **4–178 ms** | 15–154 ms |
+| `sessions:list` | **93–98 ms** | 175 ms |
+| `runtime:ensure` (separate) | **93–245 ms** | 672 ms |
+| `providers:list` | 43–103 ms | 36–231 ms |
+| `app:emojiFont` / `settings:patch` / `runtime:request` / `session-timing:read` | 13 / 11 / 10 / 3 ms | — |
+
+The listing halved and Pi's start-up came down by itself (a warm profile), while
+`git:status` — one process, on a fixture repository — is still most of a launch's
+main-process work. That is the shape the round-1 *Open leads* left: a process
+that has to run.
 
 **The instrument's own fixture was measuring this checkout, twice.** Its
 workspace used to be `output/audit/<id>/workspace` — a folder *inside Pi Desktop's
@@ -3047,6 +3066,16 @@ three processes an open to **one on the first open and none on a click** — the
 last of them a `git status` per worktree for a count no surface ever drew (all
 above). What is left on the same principle is in *Open leads*, with its numbers.
 
+**A third kind of win is a cost that goes to zero, where no ratio applies.** The
+update checks a launch used to make every time are now not made at all inside the
+12-hour interval (two launches of the built app: three hours after an answer the
+trace carries no update handler, thirteen hours after one it does), the branch
+menu's worktree count was a `git status` per repository for a number no surface
+drew, and every path a settled turn takes reads the learning record **zero**
+times. A count of zero is the strongest form this objective has, and it is the
+one this file states first wherever it applies — the sections below say what
+holds each one.
+
 The per-action ledger this round leaves behind — what one click or one refresh
 still starts, and where a removed process would show up:
 
@@ -3095,8 +3124,9 @@ was measured once, on an otherwise busy machine where noted.
   work itself, and only for the expanded case a reader reached through *Load
   all*: a page-per-frame mount would split the remaining task but lengthen the
   wall time of a mount nobody watches.
-- **The memory store's per-turn prune is done; its rewrite is not** (it was
-  `src/main/memory/store.ts:633`, `:706`, `:818`). Measured with the real
+- **The memory store's per-turn bookkeeping is done** (it was
+  `src/main/memory/store.ts:633`, `:706`, `:818`); what is left on that path is
+  the rollout note a turn writes about itself. Measured with the real
   module at its caps, alternated against an empty store
   (`output/audit/hot-path-probe4.mjs`): the rollout folder used to be listed
   with a `stat` per note on every note write — 206 stats to learn that
@@ -3127,14 +3157,18 @@ was measured once, on an otherwise busy machine where noted.
   bound, and with a note's model output capped at 20 000 characters the worst
   case is bounded by 200 notes rather than by the byte total.
 
-  The **learning record is still read whole under the lock**, because a test
-  pins what that read means: with the file unreadable, the mark has to fail
-  rather than proceed on a cached copy (`tests/memory.test.ts`, "a memory file
-  read error leaves saved memories and learning records intact"). Caching the
-  read by version took `readLedger` to 2.57 ms and the commit's data to 3.9 ms,
-  and made that failure unreachable — a verified cache means no read — so it was
-  reverted. The count it would have saved is ~3.7 ms a turn against a safety
-  property that is worth more.
+  **No path a turn takes reads the record any more** — the paragraphs below are
+  how that happened in order, and this is the one place the early reasoning
+  changed shape. It used to be that a mark *had* to read the record, and the test
+  "a memory file read error leaves saved memories and learning records intact"
+  pinned that an unreadable record fails the mark rather than letting it proceed
+  on a cached copy. Once the mark became a journal line and the generation moved
+  to its own file, the read had no reason left: `commitExtraction` needs the
+  memory list only, `markProcessed` needs the record only for a failed
+  extraction's attempt count, and the test now asserts the newer contract (the
+  mark lands, the record stays byte-identical, and a *read* of the unreadable
+  record still throws). Do not "restore" that read: it is 5.5 ms a turn for a
+  number that lives in `<root>/generation`.
 
   **A turn writes only what changed.** The common settled turn's extraction
   finds nothing durable, and `mergeUnlocked` used to rewrite `memories.json`
@@ -3219,7 +3253,8 @@ was measured once, on an otherwise busy machine where noted.
   question-and-answer case. The generation comes from its own file, and an
   attempt count is wanted only by a failed extraction (the one path that reads
   the record, for the previous count). Measured: **1 record read and 14.4 ms →
-  0 reads and 5–6 ms**. An unreadable record no longer fails a skip — the mark
+  0 reads and 2.2–6 ms** (the range is the machine, not the call: 5–6 ms while the
+  gate runs beside it, 2.2–2.6 ms on a quiet one). An unreadable record no longer fails a skip — the mark
   never needed its contents, and the record is left byte-identical (the test now
   asserts that, and that a *read* of the unreadable record still throws).
 
