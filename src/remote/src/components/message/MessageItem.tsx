@@ -7,7 +7,7 @@
  * behind a caret, paged by lines rather than mounted whole. Nothing here
  * invents state: `proposed` means "not run", and a finished tool stays finished.
  */
-import { memo, useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   AlertTriangle,
@@ -111,6 +111,7 @@ export function MessageImages({ images, align }: { images: readonly MessageImage
               >
                 <X size={20} aria-hidden="true" />
               </button>
+              <span className="m-lightbox__hint" aria-hidden="true">点击空白处关闭</span>
             </dialog>,
             document.body
           )
@@ -128,11 +129,16 @@ export function MessageImages({ images, align }: { images: readonly MessageImage
  */
 function CopyAnswer({ item }: { item: AssistantItem }) {
   const [state, setState] = useState<'idle' | 'done' | 'failed'>('idle')
-  const text = item.blocks
-    .filter((block): block is Extract<typeof block, { type: 'text' }> => block.type === 'text')
-    .map((block) => block.text)
-    .join('\n\n')
-    .trim()
+  // Short-circuit while streaming so 60fps text deltas never filter/join/trim
+  // the growing answer only to discard it.
+  const text = useMemo(() => {
+    if (item.streaming) return ''
+    return item.blocks
+      .filter((block): block is Extract<typeof block, { type: 'text' }> => block.type === 'text')
+      .map((block) => block.text)
+      .join('\n\n')
+      .trim()
+  }, [item.streaming, item.blocks])
 
   useEffect(() => {
     if (state === 'idle') return
@@ -144,7 +150,13 @@ function CopyAnswer({ item }: { item: AssistantItem }) {
   return (
     <button
       type="button"
-      className={state === 'failed' ? 'm-msg__copy m-msg__copy--failed' : 'm-msg__copy'}
+      className={
+        state === 'done'
+          ? 'm-msg__copy m-msg__copy--done'
+          : state === 'failed'
+            ? 'm-msg__copy m-msg__copy--failed'
+            : 'm-msg__copy'
+      }
       data-copy-answer
       data-copy-state={state}
       aria-label={state === 'done' ? '已复制回答' : state === 'failed' ? '复制失败' : '复制回答'}
@@ -180,8 +192,8 @@ function ToolGlyph({ name }: { name: string }) {
   return <ChevronRight size={size} aria-hidden="true" />
 }
 
-/** The line under a verb that says what the call acted on. */
-function toolObject(tool: ToolItem): string {
+/** The unclipped target of a tool call (full command or path) for expanded inspection. */
+function toolFullObject(tool: ToolItem): string {
   const args = tool.args ?? {}
   const pick = (...keys: string[]): string => {
     for (const key of keys) {
@@ -192,15 +204,51 @@ function toolObject(tool: ToolItem): string {
   }
   const object = pick('path', 'file_path', 'filePath', 'command', 'pattern', 'query', 'url', 'description')
   if (!object) return ''
-  const clipped = object.length > 80 ? `${object.slice(0, 79)}…` : object
-  if (tool.toolName !== 'read') return clipped
+  if (tool.toolName !== 'read') return object
   const range = readLineRangeOf(args, tool.result, {
     error: tool.status === 'error',
     preview: tool.resultTruncated === true,
     details: tool.details
   })
-  if (!range) return clipped
-  return `${clipped} (第 ${formatReadLineRange(range)} 行)`
+  return range ? `${object} (第 ${formatReadLineRange(range)} 行)` : object
+}
+
+/** The line under a verb that says what the call acted on. */
+function toolObject(tool: ToolItem): string {
+  const full = toolFullObject(tool)
+  if (!full) return ''
+  return full.length > 80 ? `${full.slice(0, 79)}…` : full
+}
+
+function ToolOutputHeader({ target, output }: { target: string; output: string }) {
+  const [copyState, setCopyState] = useState<'idle' | 'done' | 'failed'>('idle')
+  useEffect(() => {
+    if (copyState === 'idle') return
+    const timer = setTimeout(() => setCopyState('idle'), 1_600)
+    return () => clearTimeout(timer)
+  }, [copyState])
+
+  const hasOutput = output.trim().length > 0
+  if (!target && !hasOutput) return null
+  const label = copyState === 'done' ? '已复制' : copyState === 'failed' ? '失败' : '复制'
+  return (
+    <div className="m-tool__body-head">
+      <span className="m-tool__full-object">{target || '输出'}</span>
+      {hasOutput ? (
+        <button
+          type="button"
+          className="m-tool__copy"
+          data-copied={copyState === 'done' ? 'true' : undefined}
+          data-failed={copyState === 'failed' ? 'true' : undefined}
+          aria-label={copyState === 'idle' ? '复制输出' : label}
+          onClick={() => void copyText(output).then((ok) => setCopyState(ok ? 'done' : 'failed'))}
+        >
+          {copyState === 'done' ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+          <span>{label}</span>
+        </button>
+      ) : null}
+    </div>
+  )
 }
 
 /**
@@ -242,9 +290,10 @@ const ToolRow = memo(function ToolRow({ item }: { item: ToolItem }) {
   const [open, setOpen] = useState(false)
   const kind = toolStatusKind(item.status)
   const object = toolObject(item)
+  const fullObject = open ? toolFullObject(item) : ''
   const output = item.progress || item.result || ''
   return (
-    <div className="m-tool" data-tool-row data-status={kind}>
+    <div className="m-tool" data-tool-row data-status={kind} data-open={open || undefined}>
       <button
         type="button"
         className="m-tool__head"
@@ -258,12 +307,15 @@ const ToolRow = memo(function ToolRow({ item }: { item: ToolItem }) {
           <strong>{toolLabel(item.toolName)}</strong>
           {object ? <span className="m-tool__object">{object}</span> : null}
         </span>
-        <span className="m-tool__state">{remoteToolStatusLabel(item.status)}</span>
-        {item.durationMs ? <span className="m-tool__time">{formatDuration(item.durationMs)}</span> : null}
+        <span className="m-tool__trail">
+          <span className="m-tool__state">{remoteToolStatusLabel(item.status)}</span>
+          {item.durationMs ? <span className="m-tool__time">{formatDuration(item.durationMs)}</span> : null}
+        </span>
         <ChevronRight size={15} className={open ? 'm-tool__caret m-tool__caret--open' : 'm-tool__caret'} aria-hidden="true" />
       </button>
       {open ? (
         <div className="m-tool__body">
+          <ToolOutputHeader target={fullObject} output={output} />
           <PagedText text={output} empty="没有输出。" />
         </div>
       ) : null}
@@ -345,6 +397,54 @@ const AssistantRow = memo(function AssistantRow({
   )
 })
 
+/**
+ * Zero-layout fold threshold for long pasted prompts on narrow phone screens.
+ * Avoids synchronous `offsetHeight` reads while preventing a pasted log or PRD
+ * from pushing Pi's reply screens below the viewport.
+ */
+const USER_PROMPT_FOLD_CHARS = 380
+const USER_PROMPT_FOLD_NEWLINES = 10
+
+function shouldFoldUserPrompt(text: string): boolean {
+  if (text.length > USER_PROMPT_FOLD_CHARS) return true
+  let newlines = 0
+  let offset = 0
+  while (newlines <= USER_PROMPT_FOLD_NEWLINES) {
+    const next = text.indexOf('\n', offset)
+    if (next < 0) return false
+    newlines += 1
+    offset = next + 1
+  }
+  return true
+}
+
+const UserRow = memo(function UserRow({
+  item
+}: {
+  item: Extract<ThreadItem, { kind: 'user' }>
+}) {
+  const foldable = useMemo(() => shouldFoldUserPrompt(item.text), [item.text])
+  const [expanded, setExpanded] = useState(false)
+  const folded = foldable && !expanded
+  return (
+    <article className="m-msg m-msg--user" data-user-message>
+      <div className="m-msg__meta"><span className="m-msg__name">你</span><time>{formatClock(item.timestamp)}</time></div>
+      <div className={folded ? 'm-msg__body m-msg__body--folded' : 'm-msg__body'}>{item.text}</div>
+      {foldable ? (
+        <button
+          type="button"
+          className="m-msg__fold"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((value) => !value)}
+        >
+          {expanded ? '收起' : '展开全文'}
+        </button>
+      ) : null}
+      <MessageImages images={item.images} />
+    </article>
+  )
+})
+
 export const MessageItem = memo(function MessageItem({
   item,
   toolIds
@@ -352,15 +452,7 @@ export const MessageItem = memo(function MessageItem({
   item: ThreadItem
   toolIds: Set<string>
 }) {
-  if (item.kind === 'user') {
-    return (
-      <article className="m-msg m-msg--user" data-user-message>
-        <div className="m-msg__meta"><span className="m-msg__name">你</span><time>{formatClock(item.timestamp)}</time></div>
-        <div className="m-msg__body">{item.text}</div>
-        <MessageImages images={item.images} />
-      </article>
-    )
-  }
+  if (item.kind === 'user') return <UserRow item={item} />
   if (item.kind === 'assistant') return <AssistantRow item={item} toolIds={toolIds} />
   if (item.kind === 'tool') return <ToolRow item={item} />
   if (item.kind === 'bash') return <BashRow item={item} />
@@ -404,6 +496,7 @@ function BashRow({ item }: { item: Extract<ThreadItem, { kind: 'bash' }> }) {
       </button>
       {open ? (
         <div className="m-tool__body">
+          <ToolOutputHeader target={item.command} output={item.output ?? ''} />
           <PagedText text={item.output ?? ''} empty="没有输出。" />
         </div>
       ) : null}

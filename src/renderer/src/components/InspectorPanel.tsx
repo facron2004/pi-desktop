@@ -17,7 +17,7 @@ import {
   Search,
   X
 } from 'lucide-react'
-import { collectChanges, countChangedFiles, type FileChange } from '../lib/changes'
+import { collectChanges, countChangedFiles, fileChangeTools, type FileChange } from '../lib/changes'
 import { formatChanges } from '../lib/diff-text'
 import { basename, relativePath, resolveAgainst } from '../lib/path'
 import { languageOf } from '../lib/files'
@@ -96,7 +96,7 @@ export function InspectorPanel({
     onOpenFile(null)
   }
   const showingChanges = tab === 'changes' && file === null
-  const activeToolsRevision = useAppStore((state) => state.activeToolsRevision)
+  const fileTools = useAppStore((state) => fileChangeTools(state.items))
   const activeSessionFile = useAppStore((state) => state.activeSessionFile)
   const workspace = useAppStore((state) => state.workspace)
   const settings = useAppStore((state) => state.settings)
@@ -112,13 +112,10 @@ export function InspectorPanel({
   useGitLineCounts()
   const t = useT()
   const diffSplit = settings.diffSplit === true
-  const changedFileCount = useMemo(
-    () => countChangedFiles(useAppStore.getState().items),
-    [activeToolsRevision]
-  )
+  const changedFileCount = useMemo(() => countChangedFiles(fileTools), [fileTools])
   const changes = useMemo(
-    () => (showingChanges ? collectChanges(useAppStore.getState().items) : EMPTY_CHANGES),
-    [activeToolsRevision, showingChanges]
+    () => (showingChanges ? collectChanges(fileTools) : EMPTY_CHANGES),
+    [fileTools, showingChanges]
   )
   const showingGitFallback =
     tab === 'changes' && Boolean(git?.isRepo) &&

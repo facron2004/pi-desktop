@@ -1,9 +1,27 @@
 import type { AppLanguage } from '@shared/types'
 import { dateTimeFormat, formatNumber } from './intl'
 
+/**
+ * The first count a compact token reading spells in billions.
+ *
+ * The ladder used to end at millions, so a heavy account read `1234.5M`: four
+ * digits in front of a unit the reader rescales by hand. One decimal of millions
+ * carries three digits before it rolls over — 999.95M would print `1000.0M`,
+ * which is a billion written the long way — so the rung changes at the reading
+ * that would look like a thousand of the unit below it, and `B` covers
+ * everything from there up.
+ */
+const BILLION_READING = 999_950_000
+
+/** A count past a million: one decimal at whichever rung it belongs to. */
+function compactMillions(value: number): string {
+  if (value >= BILLION_READING) return `${(value / 1_000_000_000).toFixed(1)}B`
+  return `${(value / 1_000_000).toFixed(1)}M`
+}
+
 export function formatTokens(value: number | undefined | null): string {
   if (value === undefined || value === null || Number.isNaN(value)) return '—'
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`
+  if (value >= 1_000_000) return compactMillions(value)
   if (value >= 1_000) return `${(value / 1_000).toFixed(value >= 10_000 ? 0 : 1)}K`
   return String(value)
 }
@@ -20,7 +38,7 @@ export function formatExactTokens(value: number | undefined | null): string {
  */
 export function formatUsageTokens(value: number | undefined | null): string {
   if (value === undefined || value === null || Number.isNaN(value)) return '—'
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`
+  if (value >= 1_000_000) return compactMillions(value)
   if (value >= 1_000) return `${(value / 1_000).toFixed(1)}K`
   return String(Math.round(value))
 }

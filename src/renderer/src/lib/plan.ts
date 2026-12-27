@@ -401,6 +401,23 @@ export function extractPlan(items: ThreadItem[], toolsRevision?: number): Plan |
     const prevTail = cachedItems[tailIndex]
     const nextTail = items[tailIndex]
     const firstChanged = changedThreadItemsFrom(items, cachedItems)
+    // A child or shell can report progress on every frame. Only prompts,
+    // assistant messages and desktop_todo calls can affect either checklist.
+    if (firstChanged !== undefined) {
+      let index = firstChanged
+      for (; index <= tailIndex; index++) {
+        const before = cachedItems[index]
+        const after = items[index]
+        if (before === after) continue
+        if (before.kind !== 'tool' || after.kind !== 'tool' ||
+            before.toolName === 'desktop_todo' || after.toolName === 'desktop_todo') break
+      }
+      if (index > tailIndex) {
+        cachedItems = items
+        cachedToolsRevision = toolsRevision
+        return cachedPlan
+      }
+    }
     const onlyTailAssistantChanged =
       prevTail?.kind === 'assistant' &&
       nextTail?.kind === 'assistant' &&

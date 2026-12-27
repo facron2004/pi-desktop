@@ -33,6 +33,17 @@ function sessionMatches(session: RemoteSession, needle: string): boolean {
   )
 }
 
+const sortedSessionsCache = new WeakMap<RemoteSession[], RemoteSession[]>()
+
+function sortedSessionsOf(list: RemoteSession[] | undefined): RemoteSession[] {
+  if (!list || list.length === 0) return []
+  const cached = sortedSessionsCache.get(list)
+  if (cached) return cached
+  const sorted = [...list].sort((left, right) => right.updatedAt - left.updatedAt)
+  sortedSessionsCache.set(list, sorted)
+  return sorted
+}
+
 export function drawerProjects(
   workspaces: RemoteWorkspace[],
   sessions: Record<string, RemoteSession[]>,
@@ -41,9 +52,7 @@ export function drawerProjects(
   const needle = query.trim().toLowerCase()
   const projects: DrawerProject[] = []
   for (const workspace of workspaces) {
-    const rows = [...(sessions[workspace.id] ?? [])].sort(
-      (left, right) => right.updatedAt - left.updatedAt
-    )
+    const rows = sortedSessionsOf(sessions[workspace.id])
     if (!needle) {
       projects.push({ workspace, sessions: rows })
       continue

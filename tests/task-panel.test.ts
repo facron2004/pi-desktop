@@ -14,7 +14,7 @@ import { extractPlan } from '../src/renderer/src/lib/plan'
 import { subagentTaskTool } from '../src/renderer/src/lib/subagents'
 import { isArtifactName, isImageName } from '../src/renderer/src/lib/files'
 import type { GitStatus } from '../src/shared/types'
-import type { AssistantItem, BashItem, ToolItem } from '../src/renderer/src/lib/thread'
+import { applyEvent, applyEvents, type AssistantItem, type BashItem, type ToolItem } from '../src/renderer/src/lib/thread'
 
 function tool(overrides: Partial<ToolItem> & Pick<ToolItem, 'id' | 'toolName'>): ToolItem {
   return {
@@ -327,6 +327,20 @@ test('the task rail keeps the eight most recent dispatched subagents in transcri
   )
 })
 
+test('the rail stops inside a parallel batch and skips newer proposals', () => {
+  const items = [
+    tool({ id: 'old', toolName: 'subagent' }),
+    tool({ id: 'batch', toolName: 'subagent',
+      args: { tasks: Array.from({ length: 10 }, (_, i) => ({ task: 'Review ' + i })) } }),
+    tool({ id: 'last', toolName: 'swarm_task', args: { task: 'Verify' } }),
+    tool({ id: 'future', toolName: 'subagent', status: 'proposed' })
+  ]
+  Object.defineProperty(items, 0, { get() { assert.fail('read past the visible batch') } })
+  assert.deepEqual(listSubagentTasks(items).map(row => row.id), [
+    'batch:3', 'batch:4', 'batch:5', 'batch:6', 'batch:7', 'batch:8', 'batch:9', 'last:0'
+  ])
+})
+
 test('image deliverables are routed to the renderer, not the Files viewer', () => {
   // The set has to match IMAGE_MIME in main so a picture the viewer can draw
   // never falls through to a text tab.
@@ -385,6 +399,32 @@ test('a turn’s artifacts are the documents and pictures it wrote, not source o
     ['report.md', 'report.md'],
     ['notes.md', 'notes.md']
   ])
+})
+
+test('child progress skips checklist history but a simultaneous todo failure restores the previous plan', () => {
+  let reads = 0
+  const history = tool({ id: 'first', toolName: 'desktop_todo', status: 'ok',
+    args: { items: [{ text: 'First', status: 'completed' }] } })
+  const base = [
+    history,
+    tool({ id: 'child', toolName: 'subagent' }),
+    { ...tool({ id: 'next', toolName: 'desktop_todo', args: { items: [{ text: 'Next', status: 'pending' }] } }),
+      get kind() { reads++; return history.kind } }
+  ]
+  const initial = extractPlan(base, 1)
+  assert.equal(initial?.sourceId, 'next')
+  const progress = {
+    type: 'tool_execution_update' as const, toolCallId: 'child', toolName: 'subagent',
+    partialResult: { content: [], details: { results: [] } }
+  }
+  const frame = applyEvent(base, progress)
+  reads = 0
+  assert.equal(extractPlan(frame, 2), initial)
+  assert.equal(reads, 0)
+  const failed = applyEvents(frame, [progress, {
+    type: 'tool_execution_end', toolCallId: 'next', toolName: 'desktop_todo', result: { content: [] }, isError: true
+  }])
+  assert.equal(extractPlan(failed, 3)?.sourceId, 'first')
 })
 
 test('TaskPanel gates tool derivations behind activeToolsRevision and isolates plan checklist streaming', () => {

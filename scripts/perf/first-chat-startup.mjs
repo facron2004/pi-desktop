@@ -14,6 +14,7 @@
  * live `get_state` RPC.
  *
  *   node scripts/perf/first-chat-startup.mjs
+ *   node scripts/perf/first-chat-startup.mjs --model  # loopback first request
  */
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -31,8 +32,12 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '.
 const nodeChildProcess = require('node:child_process')
 const realSpawn = nodeChildProcess.spawn
 let spawnCount = 0
+let disableProviderWarmup = false
 nodeChildProcess.spawn = function countedSpawn(command, args, options) {
   spawnCount += 1
+  if (disableProviderWarmup && options?.env?.PI_DESKTOP_BUNDLED_CLI) {
+    options = { ...options, env: { ...options.env, PI_DESKTOP_BUNDLED_CLI: '' } }
+  }
   return realSpawn.call(this, command, args, options)
 }
 syncBuiltinESMExports()
@@ -434,7 +439,7 @@ const standbyMemoryRuns = []
 let maxSpawnsDuringEnsure = 0
 let verifiedRealState = true
 
-try {
+async function measureStartup() {
   // Warm static extension cache and V8 compile cache once for both paths so
   // neither side pays first-ever disk writes or unoptimized JIT noise.
   await ensureStaticExtensionFiles(userData)
@@ -498,6 +503,18 @@ try {
     spawnsDuringEnsure: maxSpawnsDuringEnsure,
     verifiedRealState
   }, null, 2))
+}
+
+try {
+  if (process.argv.includes('--model')) {
+    const { measureModelRequest } = await import('./model-request.mjs')
+    await measureModelRequest({
+      agentDir, workspace, createSupervisor, wireEnsure, median, roundMs, rounds: ROUNDS,
+      setWarmup: enabled => { disableProviderWarmup = !enabled }
+    })
+  } else {
+    await measureStartup()
+  }
 } finally {
   memory.dispose()
   await cleanupStaticExtensionCache()

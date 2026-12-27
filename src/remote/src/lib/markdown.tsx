@@ -10,7 +10,7 @@
 import { isValidElement, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { Check, Copy } from 'lucide-react'
+import { Check, Copy, WrapText } from 'lucide-react'
 import { useStreamingMarkdown } from '@renderer/lib/use-streaming-markdown'
 import { OpenTableBlock } from '@renderer/components/conversation/OpenTableBlock'
 import { renderMarkdown } from '@renderer/lib/markdown-render'
@@ -51,6 +51,7 @@ function sliceCodeHead(code: string, limit: number): { totalLines: number; previ
 export function CodeBlock({ code, language }: CodeBlockProps) {
   const [copyState, setCopyState] = useState<'idle' | 'done' | 'failed'>('idle')
   const [expanded, setExpanded] = useState(false)
+  const [wrapped, setWrapped] = useState(false)
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const { totalLines, preview } = useMemo(() => sliceCodeHead(code, CODE_PAGE_LINES), [code])
   const overflows = totalLines > CODE_PAGE_LINES
@@ -74,21 +75,39 @@ export function CodeBlock({ code, language }: CodeBlockProps) {
   }, [code])
 
   const copyLabel = copyState === 'done' ? '已复制' : copyState === 'failed' ? '复制失败' : '复制'
+  const langLabel = language || 'code'
 
   return (
-    <div className="m-code" data-code-block data-language={language || 'text'}>
+    <div className="m-code" data-code-block data-language={language || 'text'} data-wrap={wrapped || undefined}>
       <div className="m-code__head">
-        <span className="m-code__lang">{language || 'code'}</span>
-        <button
-          type="button"
-          className="m-code__copy"
-          data-failed={copyState === 'failed' ? 'true' : undefined}
-          onClick={copy}
-          aria-label={copyState === 'idle' ? '复制代码' : copyLabel}
-        >
-          {copyState === 'done' ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
-          <span>{copyLabel}</span>
-        </button>
+        <span className="m-code__lang">
+          {langLabel}
+          {totalLines > 1 ? <span className="m-code__count"> · {totalLines} 行</span> : null}
+        </span>
+        <span className="m-code__actions">
+          <button
+            type="button"
+            className="m-code__tool"
+            data-active={wrapped || undefined}
+            aria-pressed={wrapped}
+            aria-label={wrapped ? '取消自动换行' : '自动换行'}
+            onClick={() => setWrapped((value) => !value)}
+          >
+            <WrapText size={13} aria-hidden="true" />
+            <span>换行</span>
+          </button>
+          <button
+            type="button"
+            className="m-code__copy"
+            data-copied={copyState === 'done' ? 'true' : undefined}
+            data-failed={copyState === 'failed' ? 'true' : undefined}
+            onClick={copy}
+            aria-label={copyState === 'idle' ? '复制代码' : copyLabel}
+          >
+            {copyState === 'done' ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+            <span>{copyLabel}</span>
+          </button>
+        </span>
       </div>
       <pre className="m-code__body">
         <code>{shown}</code>
@@ -137,6 +156,13 @@ export const PHONE_COMPONENTS: Components = {
   },
   code({ className, children }) {
     return <code className={className ? `m-md__code ${className}` : 'm-md__code'}>{children}</code>
+  },
+  table({ children }) {
+    return (
+      <div className="m-table-wrap">
+        <table>{children}</table>
+      </div>
+    )
   },
   img({ src, alt }) {
     // `safeRemoteValue` replaces images with a text marker, so a live
@@ -188,7 +214,13 @@ function PhoneTail({ path, text, streaming }: { path: StreamingTailFastPath; tex
   if (!text) return null
   if (path.kind === 'fence') return <LiveCode code={path.code} language={path.language} />
   if (path.kind === 'indented') return <LiveCode code={path.code} hiddenLines={path.hiddenLines} />
-  if (path.kind === 'table') return <OpenTableBlock table={path.table} />
+  if (path.kind === 'table') {
+    return (
+      <div className="m-table-wrap">
+        <OpenTableBlock table={path.table} />
+      </div>
+    )
+  }
   return <MarkdownBody text={text} streaming={streaming} />
 }
 

@@ -44,6 +44,7 @@ import {
   useAppStore
 } from '../src/remote/src/lib/store'
 import { installKind } from '../src/remote/src/lib/mobile'
+import { formatModelLabel, formatThinkingLabel } from '../src/remote/src/components/RemoteMachinePill'
 import { stableRowNodes } from '../src/remote/src/lib/stable-rows'
 
 const read = (rel: string): string => readFileSync(path.resolve(process.cwd(), rel), 'utf8')
@@ -986,13 +987,15 @@ test('a new chat picks its project and lands back in the home composer', () => {
 
 test('the home screen is one composer with the desktop above it', () => {
   const home = read('src/remote/src/views/HomeView.tsx')
+  const machinePill = read('src/remote/src/components/RemoteMachinePill.tsx')
   const css = read('src/remote/src/styles/lists.css')
   // The list is gone from home: the compose box is the page.
   assert.doesNotMatch(home, /data-activity-run/)
   assert.doesNotMatch(home, /data-recent-row/)
   assert.doesNotMatch(home, /data-project-row/)
   assert.match(home, /data-home-compose/)
-  assert.match(home, /data-machine-info/)
+  assert.match(home, /<RemoteMachinePill/)
+  assert.match(machinePill, /data-machine-info/)
   // Pinch-to-zoom is back on the project list, so the pull gesture must
   // ignore a second finger instead of refreshing on release.
   assert.match(home, /event\.touches\.length !== 1/)
@@ -1000,14 +1003,66 @@ test('the home screen is one composer with the desktop above it', () => {
   assert.match(home, /<Composer/)
   assert.match(home, /startConversation\(target\.id, draft, outgoing\)/)
   // The computer's readings come from the closed API and the page's own URL.
-  assert.match(home, /serverInfo\?\.version/)
-  assert.match(home, /window\.location\.host/)
-  assert.match(home, /machineLine\(/)
+  assert.match(machinePill, /serverInfo\?\.version/)
+  assert.match(machinePill, /serverInfo\?\.machineName/)
+  assert.match(machinePill, /window\.location\.host/)
+  assert.match(machinePill, /machineLine\(/)
   // The target is remembered across launches and the draft is the project's.
   assert.match(home, /const draftKey = target \? `new\/\$\{target\.id\}` : ''/)
   assert.match(css, /\.m-home__machine\s*\{/)
+  assert.match(css, /\.m-machine-pill\s*\{/)
   // Closing the drawer hands the keyboard back to the button that opened it.
   assert.match(home, /drawerButtonRef\.current\?\.focus\(\{ preventScroll: true \}\)/)
+})
+
+test('remote machine pill and model/thinking pickers wire cleanly across all composer views', () => {
+  const catalog = [
+    {
+      provider: 'anthropic',
+      id: 'claude-sonnet-4',
+      key: 'anthropic/claude-sonnet-4',
+      name: 'Claude Sonnet 4',
+      reasoning: true,
+      thinkingLevels: ['off', 'low', 'medium', 'high'] as const
+    }
+  ]
+  assert.equal(formatModelLabel('anthropic/claude-sonnet-4', [...catalog] as never), 'Claude Sonnet 4')
+  assert.equal(formatModelLabel('openai/gpt-5', [...catalog] as never), 'gpt-5')
+  assert.equal(formatModelLabel(null, [...catalog] as never), '默认模型')
+
+  assert.equal(formatThinkingLabel('default'), '默认')
+  assert.equal(formatThinkingLabel(null), '默认')
+  assert.equal(formatThinkingLabel('off'), '关')
+  assert.equal(formatThinkingLabel('minimal'), '极简')
+  assert.equal(formatThinkingLabel('low'), '低')
+  assert.equal(formatThinkingLabel('medium'), '中')
+  assert.equal(formatThinkingLabel('high'), '高')
+  assert.equal(formatThinkingLabel('xhigh'), '极高')
+
+  const app = read('src/remote/src/RemoteApp.tsx')
+  const composer = read('src/remote/src/components/Composer.tsx')
+  const home = read('src/remote/src/views/HomeView.tsx')
+  const project = read('src/remote/src/views/ProjectView.tsx')
+  const conversation = read('src/remote/src/views/ConversationView.tsx')
+  const modelSheet = read('src/remote/src/components/ModelSheet.tsx')
+  const thinkingSheet = read('src/remote/src/components/ThinkingSheet.tsx')
+
+  assert.match(app, /sheet === 'model' \? <ModelSheet \/> : null/)
+  assert.match(app, /sheet === 'thinking' \? <ThinkingSheet \/> : null/)
+  assert.match(composer, /aboveDock/)
+  assert.match(composer, /data-composer-model/)
+  assert.match(composer, /data-composer-thinking/)
+  for (const view of [home, project, conversation]) {
+    assert.match(view, /<RemoteMachinePill/)
+    assert.match(view, /openSheet\('model'\)/)
+    assert.match(view, /openSheet\('thinking'\)/)
+  }
+  assert.match(modelSheet, /kind="model"/)
+  assert.match(modelSheet, /updateSessionModel/)
+  assert.match(modelSheet, /setSelectedModel/)
+  assert.match(thinkingSheet, /kind="thinking"/)
+  assert.match(thinkingSheet, /updateSessionModel/)
+  assert.match(thinkingSheet, /setSelectedThinkingLevel/)
 })
 
 test('the conversation drawer groups projects and opens one like the desktop sidebar', () => {

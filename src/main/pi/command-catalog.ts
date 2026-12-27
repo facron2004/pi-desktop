@@ -284,6 +284,8 @@ function collectWatchedPathsForCommands(
     const baseDir = command.sourceInfo?.baseDir
     if (typeof baseDir === 'string' && baseDir) {
       targets.add(baseDir)
+      const parent = path.dirname(baseDir)
+      if (parent && parent !== baseDir) targets.add(parent)
     }
   }
   return buildWatchedFromPaths(targets)
@@ -480,9 +482,13 @@ function collectSkillEntriesFromDir(
   mode: 'pi' | 'agents',
   watched: Set<string>,
   ignoreMatcher?: SkillIgnoreMatcher,
-  rootDir = dir
+  rootDir = dir,
+  visitedDirs = new Set<string>()
 ): { ok: true; files: string[] } | { ok: false } {
   watched.add(dir)
+  const dirRealKey = realPathKey(dir)
+  if (visitedDirs.has(dirRealKey)) return { ok: true, files: [] }
+  visitedDirs.add(dirRealKey)
   let dirEntries
   try {
     dirEntries = readdirSync(dir, { withFileTypes: true })
@@ -536,7 +542,7 @@ function collectSkillEntriesFromDir(
       continue
     }
     if (isDir && !ig.ignores(relPosix, true)) {
-      const sub = collectSkillEntriesFromDir(fullPath, mode, watched, ig, rootDir)
+      const sub = collectSkillEntriesFromDir(fullPath, mode, watched, ig, rootDir, visitedDirs)
       if (!sub.ok) return sub
       for (const file of sub.files) files.push(file)
     }

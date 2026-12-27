@@ -15,15 +15,18 @@
  *   screen instead of retrying a dead token.
  */
 import { create } from 'zustand'
-import type {
-  RemoteActivity,
-  RemoteDialogRequest,
-  RemoteServerInfo,
-  RemoteSession,
-  RemoteWorkspace
+import {
+  THINKING_LEVELS,
+  type RemoteActivity,
+  type RemoteDialogRequest,
+  type RemoteModelOption,
+  type RemoteServerInfo,
+  type RemoteSession,
+  type RemoteWorkspace,
+  type ThinkingLevel
 } from '@shared/types'
 import type { ThreadItem } from '@renderer/lib/thread'
-import { api, ApiError, type DialogResponse, type MessageImage } from './api'
+import { api, ApiError, type DialogResponse, type MessageImage, type MessageOptions } from './api'
 import { clearAllAttachments } from './attachments'
 import { shouldClearSubmittedMessage } from './format'
 import { deviceName } from './mobile'
@@ -31,8 +34,62 @@ import { formatRoute, HOME_ROUTE, parentRoute, parseRoute, routeEquals, type Rou
 import * as storage from './storage'
 
 export type ConnectionPhase = 'idle' | 'connecting' | 'online' | 'reconnecting' | 'offline' | 'unauthorized'
-export type SheetKind = null | 'device' | 'install' | 'session-actions' | 'new-chat'
+export type SheetKind = null | 'device' | 'install' | 'session-actions' | 'new-chat' | 'model' | 'thinking'
+export type ActiveSheet = SheetKind
 export type StreamPhase = 'idle' | 'connecting' | 'live' | 'retrying' | 'offline'
+
+export interface SessionModelState {
+  model: string | null
+  thinkingLevel: ThinkingLevel | null
+}
+
+const SELECTED_MODEL_STORAGE_KEY = 'pi-remote.selected-model.v1'
+const SELECTED_THINKING_STORAGE_KEY = 'pi-remote.selected-thinking.v1'
+const THINKING_LEVEL_SET = new Set<string>(THINKING_LEVELS)
+
+function isThinkingLevel(value: unknown): value is ThinkingLevel {
+  return typeof value === 'string' && THINKING_LEVEL_SET.has(value)
+}
+
+function readSelectedModel(): string | null {
+  try {
+    if (typeof localStorage === 'undefined') return null
+    const raw = localStorage.getItem(SELECTED_MODEL_STORAGE_KEY)?.trim()
+    return raw || null
+  } catch {
+    return null
+  }
+}
+
+function writeSelectedModel(modelKey: string | null): void {
+  try {
+    if (typeof localStorage === 'undefined') return
+    if (modelKey) localStorage.setItem(SELECTED_MODEL_STORAGE_KEY, modelKey)
+    else localStorage.removeItem(SELECTED_MODEL_STORAGE_KEY)
+  } catch {
+    /* quota or disabled storage simply keeps the selection in memory */
+  }
+}
+
+function readSelectedThinkingLevel(): ThinkingLevel | 'default' {
+  try {
+    if (typeof localStorage === 'undefined') return 'default'
+    const raw = localStorage.getItem(SELECTED_THINKING_STORAGE_KEY)?.trim()
+    return isThinkingLevel(raw) ? raw : 'default'
+  } catch {
+    return 'default'
+  }
+}
+
+function writeSelectedThinkingLevel(level: ThinkingLevel | 'default'): void {
+  try {
+    if (typeof localStorage === 'undefined') return
+    if (level === 'default') localStorage.removeItem(SELECTED_THINKING_STORAGE_KEY)
+    else localStorage.setItem(SELECTED_THINKING_STORAGE_KEY, level)
+  } catch {
+    /* quota or disabled storage simply keeps the selection in memory */
+  }
+}
 
 export interface ConversationState {
   items: ThreadItem[]
@@ -192,6 +249,15 @@ export interface AppStore {
    */
   composeWorkspaceId: string
 
+  models: RemoteModelOption[]
+  modelsLoading: boolean
+  modelsLoaded: boolean
+  defaultModel: string | null
+  defaultThinkingLevel: ThinkingLevel | 'default'
+  selectedModel: string | null
+  selectedThinkingLevel: ThinkingLevel | 'default'
+  sessionModels: Record<string, SessionModelState>
+
   toast: string
   toastTone: 'polite' | 'error'
   sheet: SheetKind
@@ -210,12 +276,22 @@ export interface AppStore {
   goBack: () => void
   // data
   loadAccount: () => Promise<void>
+  loadModels: () => Promise<void>
   refreshWorkspaces: () => Promise<void>
   refreshAllSessions: () => Promise<void>
   loadSessions: (workspaceId: string) => Promise<void>
   refreshActivity: () => Promise<void>
   refreshHome: () => Promise<void>
   refreshProject: (workspaceId: string) => Promise<void>
+  // model & thinking selection
+  setSelectedModel: (modelKey: string | null) => void
+  setSelectedThinkingLevel: (level: ThinkingLevel | 'default') => void
+  setSessionModelSnapshot: (key: string, info: SessionModelState) => void
+  updateSessionModel: (
+    workspaceId: string,
+    sessionId: string,
+    patch: { model?: string | null; thinkingLevel?: ThinkingLevel | 'default' | null }
+  ) => Promise<void>
   // conversation
   ensureConversation: (key: string) => void
   patchConversation: (key: string, patch: Partial<ConversationState>) => void
@@ -376,6 +452,15 @@ export const useAppStore = create<AppStore>((set, get) => {
     startConversationErrors: {},
     composeWorkspaceId: storage.readComposeWorkspace(),
 
+    models: [],
+    modelsLoading: false,
+    modelsLoaded: false,
+    defaultModel: null,
+    defaultThinkingLevel: 'default',
+    selectedModel: readSelectedModel(),
+    selectedThinkingLevel: readSelectedThinkingLevel(),
+    sessionModels: {},
+
     toast: '',
     toastTone: 'polite',
     sheet: null,
@@ -490,6 +575,8 @@ export const useAppStore = create<AppStore>((set, get) => {
       }
       clearAllAttachments()
       storage.clearLocalData()
+      writeSelectedModel(null)
+      writeSelectedThinkingLevel('default')
       set({
         token: '',
         serverInfo: null,
@@ -512,6 +599,14 @@ export const useAppStore = create<AppStore>((set, get) => {
         drafts: {},
         startConversationErrors: {},
         composeWorkspaceId: '',
+        models: [],
+        modelsLoading: false,
+        modelsLoaded: false,
+        defaultModel: null,
+        defaultThinkingLevel: 'default',
+        selectedModel: null,
+        selectedThinkingLevel: 'default',
+        sessionModels: {},
         sheet: null,
         toast: '',
         toastTone: 'polite'
@@ -653,6 +748,126 @@ export const useAppStore = create<AppStore>((set, get) => {
         // `/api/status` is the newer endpoint; an older desktop answers 404 but
         // the rest of the app still works, so only remember that we lack it.
         set({ serverInfo: null })
+      }
+      if (get().token === token) void get().loadModels()
+    },
+
+    async loadModels() {
+      const token = get().token
+      if (!token) return
+      set({ modelsLoading: true })
+      try {
+        const result = await api.models(token)
+        if (get().token !== token) return
+        const models = Array.isArray(result.models) ? result.models : []
+        const defaultModel = typeof result.defaultModel === 'string' && result.defaultModel.trim()
+          ? result.defaultModel.trim()
+          : null
+        const defaultThinkingLevel: ThinkingLevel | 'default' = isThinkingLevel(result.defaultThinkingLevel)
+          ? result.defaultThinkingLevel
+          : 'default'
+        set({
+          models,
+          defaultModel,
+          defaultThinkingLevel,
+          modelsLoading: false,
+          modelsLoaded: true
+        })
+      } catch (cause) {
+        if (get().token !== token) return
+        if (cause instanceof ApiError && cause.status === 401) {
+          get().unpair()
+          return
+        }
+        if (cause instanceof ApiError && cause.status === 404) {
+          // An older desktop has no `/api/models`: leave models empty cleanly
+          // without raising an error banner.
+          set({ modelsLoading: false, modelsLoaded: true })
+          return
+        }
+        set({ modelsLoading: false })
+      }
+    },
+
+    setSelectedModel(modelKey) {
+      const next = modelKey?.trim() || null
+      writeSelectedModel(next)
+      set({ selectedModel: next })
+    },
+
+    setSelectedThinkingLevel(level) {
+      const next: ThinkingLevel | 'default' = level === 'default' || !isThinkingLevel(level) ? 'default' : level
+      writeSelectedThinkingLevel(next)
+      set({ selectedThinkingLevel: next })
+    },
+
+    setSessionModelSnapshot(key, info) {
+      set((state) => ({
+        sessionModels: {
+          ...state.sessionModels,
+          [key]: {
+            model: info.model ?? null,
+            thinkingLevel: info.thinkingLevel && isThinkingLevel(info.thinkingLevel) ? info.thinkingLevel : null
+          }
+        }
+      }))
+    },
+
+    async updateSessionModel(workspaceId, sessionId, patch) {
+      const token = get().token
+      if (!token) return
+      const hasModel = 'model' in patch && patch.model !== undefined
+      const hasThinking = 'thinkingLevel' in patch && patch.thinkingLevel !== undefined
+      if (!hasModel && !hasThinking) return
+      const apiModel = hasModel ? (patch.model?.trim() || null) : undefined
+      const apiThinking: ThinkingLevel | null | undefined = hasThinking
+        ? (patch.thinkingLevel === 'default' || patch.thinkingLevel === null || !isThinkingLevel(patch.thinkingLevel)
+            ? null
+            : patch.thinkingLevel)
+        : undefined
+      const key = conversationKey(workspaceId, sessionId)
+      const previous = get().sessionModels[key]
+      const base = previous ?? { model: null, thinkingLevel: null }
+      const defaultThinking = get().defaultThinkingLevel
+      const optimistic: SessionModelState = {
+        model: hasModel ? (apiModel ?? get().defaultModel ?? null) : base.model,
+        thinkingLevel: hasThinking
+          ? (apiThinking ?? (defaultThinking !== 'default' ? defaultThinking : null))
+          : base.thinkingLevel
+      }
+      set((state) => ({
+        sessionModels: { ...state.sessionModels, [key]: optimistic }
+      }))
+      try {
+        const result = await api.setSessionModel(token, workspaceId, sessionId, {
+          ...(hasModel ? { model: apiModel } : {}),
+          ...(hasThinking ? { thinkingLevel: apiThinking } : {})
+        })
+        if (get().token !== token) return
+        const resolvedModel = typeof result.model === 'string' && result.model.trim() ? result.model.trim() : null
+        const resolvedThinking = isThinkingLevel(result.thinkingLevel) ? result.thinkingLevel : null
+        set((state) => ({
+          sessionModels: {
+            ...state.sessionModels,
+            [key]: { model: resolvedModel, thinkingLevel: resolvedThinking }
+          }
+        }))
+        if (resolvedModel) {
+          patchSessionList(workspaceId, (list) =>
+            list.map((session) => (session.id === sessionId ? { ...session, model: resolvedModel } : session))
+          )
+        }
+      } catch (cause) {
+        if (get().token !== token) return
+        set((state) => {
+          const next = { ...state.sessionModels }
+          if (previous) next[key] = previous
+          else delete next[key]
+          return { sessionModels: next }
+        })
+        const message = report(cause, '无法切换模型设置。')
+        get().showToast(message, 'error')
+        throw new Error(message, { cause })
       }
     },
 
@@ -974,7 +1189,22 @@ export const useAppStore = create<AppStore>((set, get) => {
       ;(timer as unknown as { unref?: () => void }).unref?.()
       let ok = false
       try {
-        await api.message(token, workspaceId, sessionId, trimmed, images)
+        const sessionChoice = get().sessionModels[key]
+        const selectedThinking = get().selectedThinkingLevel
+        const activeModel = sessionChoice?.model ?? get().selectedModel ?? undefined
+        const activeThinking: ThinkingLevel | undefined =
+          sessionChoice?.thinkingLevel ??
+          (selectedThinking !== 'default' ? selectedThinking : undefined)
+        const modelInfo = activeModel ? get().models.find((item) => item.key === activeModel) : undefined
+        const sendThinking =
+          activeThinking && (!modelInfo || modelInfo.reasoning || activeThinking === 'off')
+            ? activeThinking
+            : undefined
+        const options: MessageOptions = {
+          ...(activeModel ? { model: activeModel } : {}),
+          ...(sendThinking ? { thinkingLevel: sendThinking } : {})
+        }
+        await api.message(token, workspaceId, sessionId, trimmed, images, options)
         const draft = get().drafts[key] ?? ''
         if (shouldClearSubmittedMessage(draft, text, trimmed)) get().setDraft(key, '')
         ok = true
@@ -998,10 +1228,31 @@ export const useAppStore = create<AppStore>((set, get) => {
         set({ startConversationErrors: nextErrors })
       }
       try {
-        const result = await api.startMessage(token, workspaceId, trimmed, images)
+        const activeModel = get().selectedModel ?? undefined
+        const selectedThinking = get().selectedThinkingLevel
+        const activeThinking: ThinkingLevel | undefined =
+          selectedThinking !== 'default' ? selectedThinking : undefined
+        const modelInfo = activeModel ? get().models.find((item) => item.key === activeModel) : undefined
+        const sendThinking =
+          activeThinking && (!modelInfo || modelInfo.reasoning || activeThinking === 'off')
+            ? activeThinking
+            : undefined
+        const options: MessageOptions = {
+          ...(activeModel ? { model: activeModel } : {}),
+          ...(sendThinking ? { thinkingLevel: sendThinking } : {})
+        }
+        const result = await api.startMessage(token, workspaceId, trimmed, images, options)
         get().setDraft(draftKey, '')
         await get().loadSessions(workspaceId)
         if (result.sessionId) {
+          const newKey = conversationKey(workspaceId, result.sessionId)
+          const defaultThinking = get().defaultThinkingLevel
+          get().setSessionModelSnapshot(newKey, {
+            model: activeModel ?? get().defaultModel ?? null,
+            thinkingLevel:
+              sendThinking ??
+              (defaultThinking !== 'default' ? defaultThinking : null)
+          })
           get().openConversation(workspaceId, result.sessionId)
           return result.sessionId
         }

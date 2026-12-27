@@ -30,6 +30,7 @@ import type {
   AppUpdateProgress,
   AppSettings,
   AuthStatus,
+  BrowserActivity,
   BrowserShortcutAction,
   BrowserUseStatus,
   DownloadedAppUpdate,
@@ -522,7 +523,9 @@ const bridge: PiDesktopBridge = {
   },
   browser: {
     onShortcut: (handler: (action: BrowserShortcutAction) => void) =>
-      subscribe<BrowserShortcutAction>('browser:shortcut', handler)
+      subscribe<BrowserShortcutAction>('browser:shortcut', handler),
+    onActivity: (handler: (activity: BrowserActivity) => void) =>
+      subscribe<BrowserActivity>('browser:activity', handler)
   }
 }
 

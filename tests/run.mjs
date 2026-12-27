@@ -92,6 +92,7 @@ const suites = [
   'tool-types.test.ts',
   'computer-use.test.ts',
   'browser-use.test.ts',
+  'browser-agent-hint.test.ts',
   'subagent.test.ts',
   'swarm.test.ts',
   'swarm-git.test.ts',

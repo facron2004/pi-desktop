@@ -23,13 +23,56 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+#root {
+  min-height: 100dvh;
+}
+
+/* Cold-launch splash while the JS bundle downloads over LAN/cellular. Pure CSS
+   under `style-src 'self'`; vanishes the instant React mounts into `#root`. */
+#root:empty {
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+}
+
+#root:empty::before {
+  content: 'Pi';
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  background: #ff735d;
+  color: #1b0f0c;
+  font-size: 20px;
+  font-weight: 720;
+  letter-spacing: -0.03em;
+  box-shadow: 0 8px 24px rgba(255, 115, 93, 0.24);
+  animation: boot-pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes boot-pulse {
+  0%, 100% { opacity: 0.78; transform: scale(0.96); }
+  50% { opacity: 1; transform: scale(1); }
+}
+
 @media (prefers-color-scheme: light) {
   body {
     background: #fbfbf9;
     color: #191a1c;
   }
+
+  #root:empty::before {
+    background: #b53f1c;
+    color: #ffffff;
+    box-shadow: 0 8px 24px rgba(181, 63, 28, 0.2);
+  }
 }
 
-#root {
-  min-height: 100dvh;
+@media (prefers-reduced-motion: reduce) {
+  #root:empty::before {
+    animation: none;
+    opacity: 1;
+    transform: none;
+  }
 }

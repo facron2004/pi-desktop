@@ -1,6 +1,6 @@
 import type { GitStatus } from '@shared/types'
 import type { ThreadItem, ToolItem } from './thread'
-import { subagentTasks } from './subagents'
+import { isDelegationTool, subagentCallOf, type SubagentTreeTask } from './subagents'
 import { changedFilePaths } from './changes'
 import { isArtifactName } from './files'
 import { relativePath, resolveAgainst } from './path'
@@ -8,10 +8,21 @@ import { relativePath, resolveAgainst } from './path'
 const SUBAGENT_TASK_LIMIT = 8
 
 /** Recent dispatched subagents, including their outcomes on session replay. */
-export function listSubagentTasks(items: readonly ThreadItem[]) {
-  return subagentTasks(items)
-    .filter((task) => task.status !== 'proposed')
-    .slice(-SUBAGENT_TASK_LIMIT)
+export function listSubagentTasks(items: readonly ThreadItem[]): SubagentTreeTask[] {
+  // The cutoff can fall inside a parallel batch. Walk both levels backwards
+  // and restore transcript order once we have the eight rows the rail shows.
+  const recent: SubagentTreeTask[] = []
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]
+    if (item.kind !== 'tool' || !isDelegationTool(item.toolName)) continue
+    const { tasks } = subagentCallOf(item)
+    for (let j = tasks.length - 1; j >= 0; j--) {
+      if (tasks[j].status === 'proposed') continue
+      recent.push(tasks[j])
+      if (recent.length === SUBAGENT_TASK_LIMIT) return recent.reverse()
+    }
+  }
+  return recent.reverse()
 }
 
 /** One file the agent produced, addressed relative to the workspace root. */

@@ -69,7 +69,7 @@ export function SessionRow({
               ·
             </span>
           ) : null}
-          <span>{relative}</span>
+          <span className="m-row__time">{relative}</span>
           {session.model ? (
             <>
               <span className="m-row__sep" aria-hidden="true">
@@ -82,12 +82,15 @@ export function SessionRow({
       </span>
       <span className="m-row__marks">
         {waitingForDesktop ? (
-          <span className="m-row__state m-row__state--wait">待回答</span>
+          <span className="m-row__state m-row__state--wait">
+            <span className="m-dot m-dot--wait" aria-hidden="true" />
+            待回答
+          </span>
         ) : running ? (
-          <>
-            <span className="m-row__state m-row__state--live">运行中</span>
+          <span className="m-row__state m-row__state--live">
             <span className="m-dot m-dot--live" aria-hidden="true" />
-          </>
+            运行中
+          </span>
         ) : showUnread ? (
           <>
             <span className="m-dot m-rowmark" aria-hidden="true" />

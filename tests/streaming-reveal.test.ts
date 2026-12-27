@@ -84,6 +84,34 @@ test('a very long answer accelerates so the reader is not kept waiting', () => {
   assert.ok(revealSpeed(600) > revealSpeed(50))
 })
 
+test('fast output keeps up with batches of 240 characters every 80 ms without a speed cliff', () => {
+  assert.ok(revealSpeed(1201) - revealSpeed(1200) <= 14)
+  for (const hz of [60, 120, 144]) {
+    const interval = 1000 / hz
+    let shown = 0
+    for (let frame = 0; frame < 3 * hz; frame++) {
+      const target = (1 + Math.floor(frame * interval / 80)) * 240
+      shown = advanceReveal(shown, target, interval, true)
+      assert.ok(target - shown < 600, `queue grew to ${target - shown} at ${hz} Hz`)
+    }
+  }
+})
+
+test('a medium settled tail is spread across frames with a wall-clock deadline', () => {
+  for (const interval of [1000 / 120, 1000 / 60, 32]) {
+    let shown = 0
+    let elapsed = 0
+    while (elapsed < 280 && shown < 2400) {
+      shown = advanceReveal(shown, 2400, interval, false, elapsed)
+      if (elapsed < 100) assert.ok(shown < 2400)
+      elapsed += interval
+    }
+    assert.equal(advanceReveal(shown, 2400, interval, false, elapsed), 2400)
+  }
+  assert.equal(advanceReveal(80, 2300, 500, false, 500), 2300)
+  assert.ok(advanceReveal(80, 2300, 500, true, 500) < 2300)
+})
+
 test('StreamingText keeps its RAF loop continuous across deltas and defers splitSettledMarkdown until reveal settles', () => {
   const source = readFileSync(
     path.resolve(process.cwd(), 'src/renderer/src/components/conversation/StreamingText.tsx'),

@@ -344,6 +344,22 @@ test('abbreviated token counts always use an uppercase K', () => {
   assert.equal(formatTokens(undefined), '—')
 })
 
+test('a token count past a thousand million reads in B, not four digits of M', () => {
+  // 1,234,567,890 used to print "1234.5M" on every surface that counts tokens;
+  // the ladder's last rung is now billions.
+  assert.equal(formatTokens(1_000_000_000), '1.0B')
+  assert.equal(formatTokens(1_234_567_890), '1.2B')
+  assert.equal(formatUsageTokens(1_000_000_000), '1.0B')
+  assert.equal(formatUsageTokens(1_234_567_890), '1.2B')
+  assert.equal(formatUsageTokens(9_870_000_000), '9.9B')
+  // The boundary belongs to the rung above: 999.95M rounds to 1000.0M, so the
+  // reading steps to B instead of printing a thousand millions.
+  assert.equal(formatTokens(999_950_000), '1.0B')
+  assert.equal(formatTokens(999_949_999), '999.9M')
+  assert.equal(formatUsageTokens(999_950_000), '1.0B')
+  assert.equal(formatUsageTokens(999_949_999), '999.9M')
+})
+
 test('exact token counts keep their separators for a usage breakdown', () => {
   assert.equal(formatExactTokens(4173), `${(4173).toLocaleString()} tok`)
   assert.equal(formatExactTokens(4_354_048), `${(4_354_048).toLocaleString()} tok`)

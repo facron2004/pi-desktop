@@ -1664,6 +1664,31 @@ export interface BrowserUseStatus {
   error?: string
 }
 
+/** Where an action landed inside the page, in the page's own CSS pixels. */
+export interface BrowserTargetBox {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/**
+ * One action the agent took in a managed browser, as the Browser panel draws
+ * it: the name the tool used, the target that ran it, and where it landed.
+ *
+ * `in-app` is the page on screen in the right-hand panel — the only target this
+ * hint belongs to. A Chrome or Edge window is a window of its own, so the panel
+ * drops its actions instead of drawing over an unrelated page.
+ */
+export interface BrowserActivity {
+  action: string
+  browser: 'chrome' | 'edge' | 'in-app'
+  /** Epoch milliseconds, so a replay of an older action cannot re-light the pane. */
+  at: number
+  /** The element the action touched, when it named one. */
+  target?: BrowserTargetBox
+}
+
 export interface RemoteAccessDevice {
   id: string
   name: string
@@ -1747,6 +1772,10 @@ export interface RemoteSession {
   isRunning: boolean
 }
 
+/** Closed reasoning-effort levels exposed to the mobile companion. */
+export const THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh'] as const
+export type ThinkingLevel = (typeof THINKING_LEVELS)[number]
+
 /**
  * What the paired phone is told about the desktop, minus the pairing secret.
  *
@@ -1756,6 +1785,8 @@ export interface RemoteSession {
 export interface RemoteServerInfo {
   name: string
   version: string
+  /** Desktop computer name (`os.hostname()`), shown above the mobile composer. */
+  machineName?: string
   /** The phone that asked, not the registry: each pairing sees its own row. */
   device: RemoteAccessDevice
   /** Every paired phone, this one included. */
@@ -1763,6 +1794,25 @@ export interface RemoteServerInfo {
   /** How this phone reached the desktop: Wi-Fi, Tailscale, or a public tunnel. */
   network?: RemoteAccessAddressKind
   capabilities: { activity: true; rename: true }
+}
+
+/** One safe model choice exposed to the mobile companion (no secrets or endpoints). */
+export interface RemoteModelOption {
+  provider: string
+  id: string
+  /** Canonical key `provider/id`. */
+  key: string
+  /** Short human label for the compact mobile composer pill. */
+  name: string
+  reasoning: boolean
+  thinkingLevels: ThinkingLevel[]
+}
+
+/** Safe model catalog and desktop defaults returned by `GET /api/models`. */
+export interface RemoteModelsResponse {
+  models: RemoteModelOption[]
+  defaultModel: string | null
+  defaultThinkingLevel: ThinkingLevel | 'default'
 }
 
 /** One conversation the phone's home screen should surface as active. */
@@ -2672,6 +2722,8 @@ export interface PiDesktopBridge {
   browser: {
     /** Chords forwarded from a focused `<webview>` guest by the main process. */
     onShortcut(handler: (action: BrowserShortcutAction) => void): () => void
+    /** One action the agent took, for the Browser pane's own presence hint. */
+    onActivity(handler: (activity: BrowserActivity) => void): () => void
   }
 }
 

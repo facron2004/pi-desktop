@@ -1,4 +1,4 @@
-import type { ThreadItem, ToolItem } from './thread'
+import { previousThreadSnapshot, type ThreadItem, type ToolItem } from './thread'
 import { buildDiff, type DiffBlock } from './diff-fold'
 
 export interface FileChange {
@@ -20,17 +20,50 @@ function pathOf(args: Record<string, unknown> | undefined): string {
   return typeof value === 'string' ? value : ''
 }
 
+function successfulFileTool(item: ThreadItem | undefined): item is ToolItem & { toolName: 'edit' | 'write' } {
+  return item?.kind === 'tool' && item.status === 'ok' &&
+    (item.toolName === 'edit' || item.toolName === 'write')
+}
+
+const fileTools = new WeakMap<readonly ThreadItem[], readonly ToolItem[]>()
+
+/**
+ * The rail and Inspector subscribe to this slice of the live transcript.
+ * A command or child reporting progress leaves both lists mounted as they are.
+ * Check both sides of replacements so a removed edit also invalidates the slice.
+ * Replay and snapshots with no cached predecessor take the full filter.
+ */
+export function fileChangeTools(items: readonly ThreadItem[]): readonly ToolItem[] {
+  const cached = fileTools.get(items)
+  if (cached) return cached
+  const previous = previousThreadSnapshot(items)
+  if (previous) {
+    const { base, firstChangedIndex } = previous
+    const tools = fileTools.get(base)
+    if (tools) {
+      const end = Math.max(base.length, items.length)
+      let index = firstChangedIndex
+      for (; index < end; index++) {
+        if (base[index] === items[index]) continue
+        if (successfulFileTool(base[index]) || successfulFileTool(items[index])) break
+      }
+      if (index === end) {
+        fileTools.set(items, tools)
+        return tools
+      }
+    }
+  }
+  const tools = items.filter(successfulFileTool)
+  fileTools.set(items, tools)
+  return tools
+}
+
 /** Count distinct files changed by successful edit/write tool calls without building diffs. */
-export function countChangedFiles(items: ThreadItem[]): number {
+export function countChangedFiles(items: readonly ThreadItem[]): number {
   const paths = new Set<string>()
 
   for (const item of items) {
-    if (item.kind !== 'tool') continue
-    // A proposed call is only arguments the model wrote; an error or abort
-    // never produced a file change. Counting those would claim work that did
-    // not happen.
-    if (item.status !== 'ok') continue
-    if (item.toolName !== 'edit' && item.toolName !== 'write') continue
+    if (!successfulFileTool(item)) continue
     const path = pathOf(item.args)
     if (path) paths.add(path)
   }
@@ -59,9 +92,7 @@ export function changedFilePaths(items: readonly ThreadItem[]): ChangedFilePath[
   const changes = new Map<string, ChangedFilePath>()
 
   for (const item of items) {
-    if (item.kind !== 'tool') continue
-    if (item.status !== 'ok') continue
-    if (item.toolName !== 'edit' && item.toolName !== 'write') continue
+    if (!successfulFileTool(item)) continue
     const path = pathOf(item.args)
     if (!path) continue
     if (!changes.has(path)) changes.set(path, { path, at: item.timestamp })
@@ -78,11 +109,9 @@ export function changedFilePaths(items: readonly ThreadItem[]): ChangedFilePath[
  *
  * A line diff is the expensive part, and the reducer replaces a tool node
  * instead of mutating it (`patchTool`), so a node's diffs are built once and
- * kept under the node itself. The Changes panel calls this on every `items`
- * update — every animation frame while the agent streams — and rebuilding
- * every historical diff there froze the window for seconds. An unchanged node
- * now costs a WeakMap lookup, and a node whose arguments changed is a new
- * object, so its entry is rebuilt automatically.
+ * kept under the node itself. When a successful write invalidates the list,
+ * earlier edits still reuse their blocks. An edit whose arguments changed is
+ * a new object, so its entry is rebuilt automatically.
  */
 const editDiffs = new WeakMap<ToolItem, FileChange['diffs']>()
 
@@ -97,13 +126,11 @@ function diffsOfEdit(item: ToolItem): FileChange['diffs'] {
   return built
 }
 
-export function collectChanges(items: ThreadItem[]): FileChange[] {
+export function collectChanges(items: readonly ThreadItem[]): FileChange[] {
   const changes = new Map<string, FileChange>()
 
   for (const item of items) {
-    if (item.kind !== 'tool') continue
-    if (item.status !== 'ok') continue
-    if (item.toolName !== 'edit' && item.toolName !== 'write') continue
+    if (!successfulFileTool(item)) continue
     const path = pathOf(item.args)
     if (!path) continue
 

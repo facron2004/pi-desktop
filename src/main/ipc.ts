@@ -819,6 +819,14 @@ function matchPreverifiedStandbyCwd(
   return runtimeCwdStillRegistered(context, resolved, settingsSnapshot) ? resolved : null
 }
 
+/**
+ * Read the in-process settings snapshot when available (`SettingsStore.getCached`),
+ * falling back to `get()` for minimal test doubles that only implement `get()`.
+ */
+function readCachedSettings(store: Pick<SettingsStore, 'get'> & Partial<Pick<SettingsStore, 'getCached'>>): AppSettings {
+  return typeof store.getCached === 'function' ? store.getCached() : store.get()
+}
+
 const STANDBY_AFFECTING_SETTINGS = [
   'piPath',
   'trustProject',
@@ -862,6 +870,8 @@ async function buildStandbyBootOptions(
     thinkingLevel: latest.thinkingLevel,
     defaultAgentMode: latest.defaultPlanMode === true ? 'plan' : 'default',
     customInstructions: runtimeInstructions(context as IpcContext, cwd),
+    trustProject: effectiveTrust(latest, cwd),
+    piPath: latest.piPath?.trim() ?? '',
     configFingerprint: standbyConfigFingerprint(latest, cwd)
   }
 }
@@ -4082,7 +4092,7 @@ export function registerIpc(context: IpcContext): void {
     // hot path reads the in-process copy instead of stat-ing the settings file
     // for every conversation. Any path that goes on to touch the disk re-reads
     // a fresh snapshot below.
-    const initialSettings = context.settings.getCached()
+    const initialSettings = readCachedSettings(context.settings)
     const preverified = matchPreverifiedStandbyCwd(context, options.cwd, initialSettings)
     let didAsyncWork = false
     const resolvedCwd =
@@ -4168,6 +4178,10 @@ export function registerIpc(context: IpcContext): void {
       context.sideChatBindings?.noteSideAssociation(options.sessionKey, parentSessionKey, cwd)
     }
     const configFingerprint = standbyConfigFingerprint(latestSettings, cwd)
+    const skillScope = {
+      trustProject: effectiveTrust(latestSettings, cwd),
+      piPath: latestSettings.piPath?.trim() ?? ''
+    }
     return supervisor.ensure(
       {
         ...options,
@@ -4178,7 +4192,8 @@ export function registerIpc(context: IpcContext): void {
         customInstructions: runtimeInstructions(context, cwd, latestSettings)
       },
       undefined,
-      configFingerprint
+      configFingerprint,
+      skillScope
     )
   })
 
@@ -4203,8 +4218,11 @@ export function registerIpc(context: IpcContext): void {
   ipcMain.handle('runtime:skill-commands', () => {
     const current = settings.get()
     const root = workspaceRoot(context) || projectlessRoot()
-    return discoverSkillCommands(root, current.piPath, effectiveTrust(current, root), {
-      queryLiveCommands: () => supervisor.queryReadyRuntimeCommands?.(root) ?? Promise.resolve(undefined)
+    const trustProject = effectiveTrust(current, root)
+    const piPath = current.piPath?.trim() ?? ''
+    return discoverSkillCommands(root, current.piPath, trustProject, {
+      queryLiveCommands: () =>
+        supervisor.queryReadyRuntimeCommands?.(root, { trustProject, piPath }) ?? Promise.resolve(undefined)
     })
   })
 
@@ -4294,9 +4312,13 @@ export function registerIpc(context: IpcContext): void {
         const commands = (result as { commands?: PiCommand[] } | undefined)?.commands
         if (Array.isArray(commands)) {
           const info = supervisor.sessionInfo?.(key)
-          if (info?.cwd) {
+          if (info?.cwd && info.role === 'main') {
             const current = settings.get()
-            seedSkillCommandsCache(info.cwd, current.piPath, effectiveTrust(current, info.cwd), commands)
+            const currentTrust = effectiveTrust(current, info.cwd)
+            const currentPiPath = current.piPath?.trim() ?? ''
+            if (info.trustProject === currentTrust && (info.piPath ?? '') === currentPiPath) {
+              seedSkillCommandsCache(info.cwd, current.piPath, currentTrust, commands)
+            }
           }
         }
       }
@@ -4918,7 +4940,7 @@ export function bridgeRuntime(context: IpcContext): void {
   const describeNotificationSession = async (ownerId: string): Promise<string> => {
     if (!ownerId || ownerId.startsWith('draft:')) return ''
     try {
-      const meta = await getSessionMeta(ownerId, resolveSessionRoots(settings.getCached().externalChatFolder))
+      const meta = await getSessionMeta(ownerId, resolveSessionRoots(readCachedSettings(settings).externalChatFolder))
       const name = (meta?.name || meta?.preview || '').replace(/\s+/g, ' ').trim()
       return name.length > 60 ? `${name.slice(0, 59)}…` : name
     } catch {
@@ -4977,7 +4999,7 @@ export function bridgeRuntime(context: IpcContext): void {
       const started = runningShellCommands.get(shellKey)
       runningShellCommands.delete(shellKey)
       const shellDuration = end.durationMs
-      const shellPreferences = settings.getCached()
+      const shellPreferences = readCachedSettings(settings)
       const shellWindow = activeWindow()
       const windowFocused = Boolean(
         shellWindow && !shellWindow.isDestroyed() && shellWindow.isFocused()
@@ -4997,7 +5019,7 @@ export function bridgeRuntime(context: IpcContext): void {
         void describeNotificationSession(sessionKey).then((name) => {
           const currentWindow = activeWindow()
           if (
-            settings.getCached().desktopNotifications === false ||
+            readCachedSettings(settings).desktopNotifications === false ||
             (currentWindow && !currentWindow.isDestroyed() && currentWindow.isFocused())
           ) {
             return
@@ -5034,7 +5056,7 @@ export function bridgeRuntime(context: IpcContext): void {
       ['select', 'confirm', 'input', 'editor'].includes(String(event.method ?? ''))
     if (!settled && !needsInput) return
 
-    const preferences = settings.getCached()
+    const preferences = readCachedSettings(settings)
     const canNotify = Boolean(context.revealWindow || (window && !window.isDestroyed()))
     if (!canNotify || (window && !window.isDestroyed() && window.isFocused()) || preferences.desktopNotifications === false) return
 
@@ -5061,7 +5083,7 @@ export function bridgeRuntime(context: IpcContext): void {
       const currentWindow = activeWindow()
       if (
         (currentWindow && !currentWindow.isDestroyed() && currentWindow.isFocused()) ||
-        settings.getCached().desktopNotifications === false
+        readCachedSettings(settings).desktopNotifications === false
       ) return
       if (!context.revealWindow && (!currentWindow || currentWindow.isDestroyed())) return
       showDesktopNotification(currentWindow, {

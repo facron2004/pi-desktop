@@ -346,6 +346,12 @@ export function useConversationStream(
         loading: false,
         error: ''
       })
+      if (snapshot.model !== undefined || snapshot.thinkingLevel !== undefined) {
+        useAppStore.getState().setSessionModelSnapshot(key, {
+          model: snapshot.model ?? null,
+          thinkingLevel: snapshot.thinkingLevel ?? null
+        })
+      }
       for (const event of events) applyRuntimeState(event)
       for (const item of queued) applyRuntimeState(item.event)
     }

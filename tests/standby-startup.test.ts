@@ -625,3 +625,62 @@ test('replenishable standby warms next chat after claim, respects memory & idle 
     await supervisorStop.stop()
   }
 })
+
+test('queryReadyRuntimeCommands refuses runtimes whose spawn-time trustProject or piPath differs', async () => {
+  const trustedRt = new StandbyFakeRuntime()
+  const standbyRt = new StandbyFakeRuntime()
+  const supervisor = makeSupervisor([trustedRt, standbyRt])
+
+  try {
+    assert.deepEqual(
+      await supervisor.ensure(
+        { sessionKey: 'draft:trusted', cwd: 'C:/repo', prewarm: true },
+        undefined,
+        'fp-trust',
+        { trustProject: true, piPath: '/opt/pi-a' }
+      ),
+      { ok: true }
+    )
+    assert.equal(supervisor.sessionInfo('draft:trusted')?.trustProject, true)
+    assert.equal(supervisor.sessionInfo('draft:trusted')?.piPath, '/opt/pi-a')
+
+    // Exact scope match succeeds.
+    const matched = await supervisor.queryReadyRuntimeCommands('C:/repo', {
+      trustProject: true,
+      piPath: '/opt/pi-a'
+    })
+    assert.equal(matched?.[0]?.name, 'skill:from-standby')
+
+    // Toggling trustProject to false or changing piPath refuses reusing the old runtime.
+    assert.equal(
+      await supervisor.queryReadyRuntimeCommands('C:/repo', {
+        trustProject: false,
+        piPath: '/opt/pi-a'
+      }),
+      undefined
+    )
+    assert.equal(
+      await supervisor.queryReadyRuntimeCommands('C:/repo', {
+        trustProject: true,
+        piPath: '/opt/pi-b'
+      }),
+      undefined
+    )
+
+    // Standby slot with matching untrusted scope is reused when main runtime scope differs.
+    supervisor.prebootStandby({
+      cwd: 'C:/repo',
+      trustProject: false,
+      piPath: '/opt/pi-a',
+      configFingerprint: 'fp-untrusted'
+    })
+    await supervisor.waitForStandby()
+    const fromStandby = await supervisor.queryReadyRuntimeCommands('C:/repo', {
+      trustProject: false,
+      piPath: '/opt/pi-a'
+    })
+    assert.equal(fromStandby?.[0]?.name, 'skill:from-standby')
+  } finally {
+    await supervisor.stop()
+  }
+})

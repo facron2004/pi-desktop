@@ -12,6 +12,7 @@
  *
  *   node scripts/perf/store-update.mjs
  */
+import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -149,5 +150,34 @@ const readings = counts.map((count) => {
   return { items: count, medianNs: ns, perItemNs: Math.round(ns / count) }
 })
 
-console.log(JSON.stringify({ readings, ascending, descending }, null, 2))
+// Exercise the real send setup up to the bridge. A draft or live thread
+// knows its folder. A disk-only session should pay for its index only once.
+let pathReads = 0
+const sessions = Array.from({ length: 6000 }, (_, i) => ({
+  get file() { pathReads++; return 'E:/sessions/' + i + '.jsonl' },
+  cwd: 'E:/disk/' + i
+}))
+const draftId = 'draft:perf'
+const live = 'E:/sessions/5998.jsonl'
+const disk = 'E:/sessions/5999.jsonl'
+useAppStore.setState({
+  sessions, draftId, workspace: { path: 'E:/draft' },
+  threads: { [live]: { status: { cwd: 'E:/live' }, items: [] } }
+})
+let requested
+globalThis.window.pi.runtime.ensure = async options => { requested = options; return { ok: true } }
+async function checkFolder(key, cwd) {
+  requested = undefined
+  await useAppStore.getState().ensureRuntime(key, 'prompt-send')
+  assert.equal(requested.cwd, cwd)
+}
+pathReads = 0
+await checkFolder(draftId, 'E:/draft')
+await checkFolder(live, 'E:/live')
+assert.equal(pathReads, 0, 'draft or live prompt scanned the session list')
+await checkFolder(disk, 'E:/disk/5999')
+pathReads = 0
+await checkFolder(disk, 'E:/disk/5999')
+assert.equal(pathReads, 0, 'indexed prompt scanned the session list')
+console.log(JSON.stringify({ readings, ascending, descending, pathReads }, null, 2))
 rmSync(out, { recursive: true, force: true })

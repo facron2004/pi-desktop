@@ -11,8 +11,15 @@ import {
   ZoomIn,
   ZoomOut
 } from 'lucide-react'
+import type { BrowserActivity } from '@shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { useT } from '../lib/i18n'
+import {
+  agentActionChip,
+  agentRingPlacement,
+  BROWSER_AGENT_FLASH_MS,
+  BROWSER_AGENT_TAIL_MS
+} from '../lib/browser-agent'
 import '../styles/browser-and-images.css'
 
 /**
@@ -26,6 +33,12 @@ import '../styles/browser-and-images.css'
  * The history buttons follow the view's own events rather than a local guess —
  * a page can navigate itself. The mouse's back and forward keys are not clicks
  * the page owns; the main process walks this view's history for them.
+ *
+ * It is also the page the agent works in, so it answers for that work: the pane
+ * breathes while the agent is driving it and each action flashes a ring where
+ * it landed. Both marks come from `browser:activity`, which the main process
+ * sends after every action; a page changing under the reader's eyes with no
+ * sign of who changed it reads as the app moving on its own.
  */
 
 interface WebviewElement extends HTMLElement {
@@ -144,6 +157,13 @@ export function BrowserView({ request }: { request?: BrowserRequest | null } = {
   const [copiedUrl, setCopiedUrl] = useState(false)
   // A failure carries what the reader needs to judge it: the page and the reason.
   const [failure, setFailure] = useState<{ url: string; reason: string } | null>(null)
+  // The agent's presence. Two clocks, because a ring is one action's flash and
+  // the light is the whole visit: `agentAction` is the ring's action and
+  // `agentLit` is whether the pane is still breathing.
+  const [agentAction, setAgentAction] = useState<BrowserActivity | null>(null)
+  const [agentLit, setAgentLit] = useState(false)
+  const flashTimerRef = useRef<number | null>(null)
+  const glowTimerRef = useRef<number | null>(null)
 
   useEffect(
     () => () => {
@@ -364,9 +384,42 @@ export function BrowserView({ request }: { request?: BrowserRequest | null } = {
     return () => offShortcut?.()
   }, [applyZoomFactor, failure?.url, retryLoad, stepZoom])
 
+  // The agent working in this page. Only the in-app target belongs here: Chrome
+  // and Edge are windows of their own, and lighting this pane for them would
+  // point at a page nothing touched.
+  useEffect(() => {
+    const off = window.pi?.browser?.onActivity?.((activity) => {
+      if (activity.browser !== 'in-app') return
+      setAgentLit(true)
+      // An action with no target (a reload, a key to nothing focused) clears the
+      // ring instead of leaving the last one standing over a page that changed.
+      setAgentAction(activity.target ? activity : null)
+      if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current)
+      flashTimerRef.current = window.setTimeout(() => {
+        flashTimerRef.current = null
+        setAgentAction(null)
+      }, BROWSER_AGENT_FLASH_MS)
+      if (glowTimerRef.current !== null) window.clearTimeout(glowTimerRef.current)
+      glowTimerRef.current = window.setTimeout(() => {
+        glowTimerRef.current = null
+        setAgentLit(false)
+      }, BROWSER_AGENT_TAIL_MS)
+    })
+    return () => {
+      off?.()
+      if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current)
+      if (glowTimerRef.current !== null) window.clearTimeout(glowTimerRef.current)
+      flashTimerRef.current = null
+      glowTimerRef.current = null
+    }
+  }, [])
+
+  const ring = agentAction?.target ? agentRingPlacement(agentAction.target, zoomFactor) : null
+  const ringChip = agentAction ? agentActionChip(agentAction.action) : null
+
   return (
     <div
-      className="browser-pane"
+      className={agentLit ? 'browser-pane browser-pane--agent' : 'browser-pane'}
       onKeyDown={(event) => {
         const isMac = useAppStore.getState().info?.platform === 'darwin'
         const mod = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
@@ -524,6 +577,17 @@ export function BrowserView({ request }: { request?: BrowserRequest | null } = {
             src={activeSrc}
             partition="persist:browser"
           />
+        ) : null}
+        {ring ? (
+          <div
+            key={agentAction?.at}
+            className="browser-pane__agent-ring"
+            data-chip={ring.chip}
+            aria-hidden="true"
+            style={{ left: ring.left, top: ring.top, width: ring.width, height: ring.height }}
+          >
+            {ringChip ? <span className="browser-pane__agent-chip">{t(ringChip)}</span> : null}
+          </div>
         ) : null}
       </div>
 

@@ -33,8 +33,55 @@ const PREVIEW_TOKEN = 'preview-token'
 const PAIR_SECRET = 'preview'
 const DEVICE = { id: 'preview-phone', name: '预览手机', pairedAt: Date.now() }
 const SERVER_VERSION = '0.0.0-preview'
+const MACHINE_NAME = process.env.PI_REMOTE_PREVIEW_MACHINE || 'Feng-Laptop'
 const MAX_NAME_CHARS = 120
 const HEARTBEAT_MS = 20_000
+const THINKING_LEVELS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh'])
+const DEFAULT_MODEL = 'anthropic/claude-sonnet-4'
+const DEFAULT_THINKING_LEVEL = 'medium'
+
+const PREVIEW_MODELS = [
+  {
+    provider: 'anthropic',
+    id: 'claude-sonnet-4',
+    key: 'anthropic/claude-sonnet-4',
+    name: 'Claude Sonnet 4',
+    reasoning: true,
+    thinkingLevels: ['off', 'minimal', 'low', 'medium', 'high']
+  },
+  {
+    provider: 'anthropic',
+    id: 'claude-opus-4',
+    key: 'anthropic/claude-opus-4',
+    name: 'Claude Opus 4',
+    reasoning: true,
+    thinkingLevels: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh']
+  },
+  {
+    provider: 'openai',
+    id: 'gpt-5',
+    key: 'openai/gpt-5',
+    name: 'GPT-5',
+    reasoning: true,
+    thinkingLevels: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh']
+  },
+  {
+    provider: 'google',
+    id: 'gemini-2.5-pro',
+    key: 'google/gemini-2.5-pro',
+    name: 'Gemini 2.5 Pro',
+    reasoning: true,
+    thinkingLevels: ['off', 'low', 'medium', 'high']
+  },
+  {
+    provider: 'deepseek',
+    id: 'deepseek-chat',
+    key: 'deepseek/deepseek-chat',
+    name: 'DeepSeek V3',
+    reasoning: false,
+    thinkingLevels: ['off']
+  }
+]
 
 const requestedPort = Number.parseInt(process.env.PI_REMOTE_PREVIEW_PORT ?? '4173', 10)
 const previewPort = Number.isFinite(requestedPort) && requestedPort >= 0 ? requestedPort : 4173
@@ -415,8 +462,33 @@ const state = {
   running: new Map(),
   dialogs: new Map(),
   names: new Map(),
+  models: new Map(),
+  thinkingLevels: new Map(),
   streams: new Set(),
   scripted: new Set()
+}
+
+function normalizePreviewModel(raw) {
+  if (!raw || typeof raw !== 'string') return DEFAULT_MODEL
+  const trimmed = raw.trim()
+  if (!trimmed) return DEFAULT_MODEL
+  if (trimmed.includes('/')) return trimmed
+  const found = PREVIEW_MODELS.find((item) => item.id === trimmed)
+  return found ? found.key : trimmed
+}
+
+function validateModelSpec(value) {
+  if (typeof value !== 'string' || !value || value.length > 200 || /[\u0000-\u001f\u007f\s]/.test(value)) {
+    return null
+  }
+  const slash = value.indexOf('/')
+  if (slash <= 0 || slash >= value.length - 1) return null
+  const provider = value.slice(0, slash)
+  const modelId = value.slice(slash + 1)
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,100}$/.test(provider) || modelId.startsWith('-') || modelId.includes('..')) {
+    return null
+  }
+  return `${provider}/${modelId}`
 }
 
 function messagesFor(workspaceId, sessionId) {
@@ -444,15 +516,19 @@ function sessionName(workspaceId, session) {
 /** `/api/workspaces` and the activity answer both need the session list. */
 function remoteSessions(workspaceId) {
   return sessionsOf(workspaceId)
-    .map((session) => ({
-      id: session.id,
-      name: sessionName(workspaceId, session),
-      preview: session.preview,
-      updatedAt: session.updatedAt,
-      messageCount: session.messageCount,
-      ...(session.model ? { model: session.model } : {}),
-      isRunning: state.running.get(conversationKey(workspaceId, session.id)) === true
-    }))
+    .map((session) => {
+      const key = conversationKey(workspaceId, session.id)
+      const model = state.models.get(key) ?? session.model
+      return {
+        id: session.id,
+        name: sessionName(workspaceId, session),
+        preview: session.preview,
+        updatedAt: session.updatedAt,
+        messageCount: session.messageCount,
+        ...(model ? { model } : {}),
+        isRunning: state.running.get(key) === true
+      }
+    })
     .sort((left, right) => right.updatedAt - left.updatedAt)
 }
 
@@ -801,16 +877,22 @@ function openEventStream(url, response) {
 async function sessionPayload(url) {
   const workspaceId = url.searchParams.get('workspaceId') ?? ''
   const sessionId = url.searchParams.get('sessionId') ?? ''
-  requireSession(workspaceId, sessionId)
+  const session = requireSession(workspaceId, sessionId)
   const key = conversationKey(workspaceId, sessionId)
   const messages = messagesFor(workspaceId, sessionId)
   const pendingDialog = state.dialogs.get(key) ?? null
+  const model = state.models.has(key) ? state.models.get(key) : normalizePreviewModel(session.model)
+  const thinkingLevel = state.thinkingLevels.has(key)
+    ? state.thinkingLevels.get(key)
+    : DEFAULT_THINKING_LEVEL
   return {
     messages,
     truncated: false,
     isRunning: state.running.get(key) === true,
     waitingForDesktop: pendingDialog !== null,
-    pendingDialog
+    pendingDialog,
+    model,
+    thinkingLevel
   }
 }
 
@@ -821,6 +903,18 @@ async function sendMessage(request, response) {
   let sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : ''
   const text = typeof body.message === 'string' ? body.message.trim() : ''
   if (!text) throw new HttpError(400, 'Enter a message to send.')
+  let requestedModel
+  if (Object.prototype.hasOwnProperty.call(body, 'model') && body.model !== undefined) {
+    requestedModel = validateModelSpec(body.model)
+    if (!requestedModel) throw new HttpError(400, 'Invalid model specification.')
+  }
+  let requestedThinking
+  if (Object.prototype.hasOwnProperty.call(body, 'thinkingLevel') && body.thinkingLevel !== undefined) {
+    if (typeof body.thinkingLevel !== 'string' || !THINKING_LEVELS.has(body.thinkingLevel)) {
+      throw new HttpError(400, 'Invalid thinking level.')
+    }
+    requestedThinking = body.thinkingLevel
+  }
   requireWorkspace(workspaceId)
 
   const created = !sessionId
@@ -836,7 +930,7 @@ async function sendMessage(request, response) {
       preview: text.slice(0, 80),
       updatedAt: Date.now(),
       messageCount: 1,
-      model: 'preview/mock',
+      model: requestedModel ?? DEFAULT_MODEL,
       scenario: 'plain'
     })
     // A new conversation has no history, not even the fixture prompt: the
@@ -844,6 +938,11 @@ async function sendMessage(request, response) {
     state.messages.set(conversationKey(workspaceId, sessionId), [])
   }
   requireSession(workspaceId, sessionId)
+
+  const key = conversationKey(workspaceId, sessionId)
+  if (requestedModel) state.models.set(key, requestedModel)
+  if (requestedThinking) state.thinkingLevels.set(key, requestedThinking)
+  const activeModel = state.models.get(key) ?? DEFAULT_MODEL
 
   const messages = messagesFor(workspaceId, sessionId)
   const userMessage = { role: 'user', content: [{ type: 'text', text }], timestamp: Date.now() }
@@ -857,11 +956,10 @@ async function sendMessage(request, response) {
       }
     ],
     timestamp: Date.now() + 1,
-    model: 'preview/mock'
+    model: activeModel
   }
   messages.push(reply)
 
-  const key = conversationKey(workspaceId, sessionId)
   state.running.set(key, true)
   const replyText = reply.content[0].text
   const deltas = liveDeltas(replyText, 12)
@@ -948,6 +1046,43 @@ async function renameSession(request, response) {
   sendJson(response, 200, { ok: true, name })
 }
 
+async function updateSessionModel(request, response) {
+  requireSameOrigin(request)
+  const body = await readJson(request)
+  const workspaceId = typeof body.workspaceId === 'string' ? body.workspaceId : ''
+  const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : ''
+  const hasModel = Object.prototype.hasOwnProperty.call(body, 'model') && body.model !== undefined
+  const hasThinking = Object.prototype.hasOwnProperty.call(body, 'thinkingLevel') && body.thinkingLevel !== undefined
+  if (!hasModel && !hasThinking) throw new HttpError(400, 'Specify a model or thinking level.')
+
+  let nextModel
+  if (hasModel) {
+    if (body.model === null) nextModel = DEFAULT_MODEL
+    else {
+      const parsed = validateModelSpec(body.model)
+      if (!parsed) throw new HttpError(400, 'Invalid model specification.')
+      nextModel = parsed
+    }
+  }
+  let nextThinking
+  if (hasThinking) {
+    if (body.thinkingLevel === null) nextThinking = DEFAULT_THINKING_LEVEL
+    else if (typeof body.thinkingLevel === 'string' && THINKING_LEVELS.has(body.thinkingLevel)) {
+      nextThinking = body.thinkingLevel
+    } else {
+      throw new HttpError(400, 'Invalid thinking level.')
+    }
+  }
+
+  const session = requireSession(workspaceId, sessionId)
+  const key = conversationKey(workspaceId, sessionId)
+  if (hasModel) state.models.set(key, nextModel)
+  if (hasThinking) state.thinkingLevels.set(key, nextThinking)
+  const model = state.models.get(key) ?? normalizePreviewModel(session.model)
+  const thinkingLevel = state.thinkingLevels.get(key) ?? DEFAULT_THINKING_LEVEL
+  sendJson(response, 200, { ok: true, model, thinkingLevel })
+}
+
 async function handleRequest(request, response) {
   setSecurityHeaders(response)
   const url = new URL(request.url ?? '/', `http://${request.headers.host ?? '127.0.0.1'}`)
@@ -971,9 +1106,19 @@ async function handleRequest(request, response) {
     sendJson(response, 200, {
       name: 'Pi Desktop',
       version: SERVER_VERSION,
+      machineName: MACHINE_NAME,
       device: DEVICE,
       pairedDevices: 1,
       capabilities: { activity: true, rename: true }
+    })
+    return
+  }
+
+  if (request.method === 'GET' && url.pathname === '/api/models') {
+    sendJson(response, 200, {
+      models: PREVIEW_MODELS,
+      defaultModel: DEFAULT_MODEL,
+      defaultThinkingLevel: DEFAULT_THINKING_LEVEL
     })
     return
   }
@@ -1033,6 +1178,11 @@ async function handleRequest(request, response) {
 
   if (request.method === 'POST' && url.pathname === '/api/session/name') {
     await renameSession(request, response)
+    return
+  }
+
+  if (request.method === 'POST' && url.pathname === '/api/session/model') {
+    await updateSessionModel(request, response)
     return
   }
 

@@ -130,6 +130,11 @@ export interface ManagedSessionRuntime extends EventEmitter {
 
 export type SessionRuntimeFactory = () => ManagedSessionRuntime
 
+export interface RuntimeSkillScope {
+  trustProject: boolean
+  piPath?: string
+}
+
 export interface StandbyBootOptions {
   cwd: string
   /** Unresolved cwd string passed by the renderer (or '' for projectless) for fast IPC match. */
@@ -140,6 +145,9 @@ export interface StandbyBootOptions {
   thinkingLevel?: string
   customInstructions?: string
   defaultAgentMode?: AgentMode
+  /** Spawn-time trust & CLI path so Tier-2 skill reuse never leaks mismatched skills. */
+  trustProject?: boolean
+  piPath?: string
   /** Main-process fingerprint of runtime-baked settings so config changes never reuse a stale standby. */
   configFingerprint?: string
   /** Optional idle lifetime before an unclaimed standby retires (defaults to 30s). */
@@ -173,6 +181,8 @@ interface StandbySlot {
   thinkingLevel: string
   defaultAgentMode: AgentMode
   customInstructions: string
+  trustProject?: boolean
+  piPath: string
   configFingerprint: string
   runtime: ManagedSessionRuntime
   phase: 'starting' | 'ready' | 'claimed' | 'discarded'
@@ -218,6 +228,9 @@ interface RuntimeActivity {
   externalContext: boolean
   /** True while this runtime has only been speculatively prewarmed for viewing. */
   prewarmOnly?: boolean
+  /** Spawn-time project-trust flag and CLI path for skill-catalog reuse checks. */
+  trustProject?: boolean
+  piPath?: string
   binding?: Promise<void>
   finalizing?: boolean
   stopping?: Promise<void>
@@ -405,10 +418,19 @@ export class SessionSupervisor extends EventEmitter {
 
   /**
    * Read `get_commands` from an already-ready main runtime or ready standby
-   * matching `cwd`, avoiding a cold Pi CLI spawn for skill discovery.
+   * matching `cwd` (and spawn-time `trustProject` / `piPath` when supplied),
+   * avoiding a cold Pi CLI spawn for skill discovery.
    */
-  async queryReadyRuntimeCommands(cwd: string): Promise<PiCommand[] | undefined> {
+  async queryReadyRuntimeCommands(
+    cwd: string,
+    expected?: RuntimeSkillScope
+  ): Promise<PiCommand[] | undefined> {
     if (!cwd || this.shuttingDown || this.cliUpgradeInProgress) return undefined
+    const wantPiPath = expected ? (expected.piPath?.trim() ?? '') : undefined
+    const matchesScope = (trustProject: boolean | undefined, piPath: string | undefined): boolean => {
+      if (!expected) return true
+      return trustProject === expected.trustProject && (piPath ?? '') === wantPiPath
+    }
     let candidate: ManagedSessionRuntime | undefined
     for (const runtime of this.runtimes.values()) {
       const activity = this.activity.get(runtime)
@@ -418,7 +440,8 @@ export class SessionSupervisor extends EventEmitter {
         !activity ||
         activity.role !== 'main' ||
         activity.stopping ||
-        activity.changingSession
+        activity.changingSession ||
+        !matchesScope(activity.trustProject, activity.piPath)
       ) {
         continue
       }
@@ -429,7 +452,13 @@ export class SessionSupervisor extends EventEmitter {
     }
     if (!candidate) {
       const slot = this.standby
-      if (slot && slot.phase === 'ready' && slot.runtime.isRunning && sameWorkingDirectory(slot.cwd, cwd)) {
+      if (
+        slot &&
+        slot.phase === 'ready' &&
+        slot.runtime.isRunning &&
+        sameWorkingDirectory(slot.cwd, cwd) &&
+        matchesScope(slot.trustProject, slot.piPath)
+      ) {
         candidate = slot.runtime
       }
     }
@@ -594,6 +623,8 @@ export class SessionSupervisor extends EventEmitter {
       thinkingLevel: options.thinkingLevel ?? '',
       defaultAgentMode,
       customInstructions: options.customInstructions ?? '',
+      trustProject: options.trustProject,
+      piPath: options.piPath?.trim() ?? '',
       configFingerprint: options.configFingerprint ?? '',
       runtime,
       phase: 'starting',
@@ -794,6 +825,8 @@ export class SessionSupervisor extends EventEmitter {
     running: boolean
     waitingForInput: boolean
     pid?: number
+    trustProject?: boolean
+    piPath?: string
   } | undefined {
     const id = this.canonical(key)
     const runtime = this.runtimes.get(id)
@@ -807,7 +840,9 @@ export class SessionSupervisor extends EventEmitter {
       externalContext: activity.externalContext,
       running: activity.running || activity.writes > 0,
       waitingForInput: this.approvals.has(id),
-      pid: runtime.pid
+      pid: runtime.pid,
+      ...(activity.trustProject !== undefined ? { trustProject: activity.trustProject } : {}),
+      ...(activity.piPath !== undefined ? { piPath: activity.piPath } : {})
     }
   }
 
@@ -867,7 +902,8 @@ export class SessionSupervisor extends EventEmitter {
   async ensure(
     options: RuntimeEnsureOptions,
     scheduledRunIsCurrent?: () => boolean,
-    configFingerprint?: string
+    configFingerprint?: string,
+    skillScope?: RuntimeSkillScope
   ): Promise<{ ok: boolean; error?: string }> {
     markBoot('ensure', {
       key: options.sessionKey,
@@ -901,7 +937,7 @@ export class SessionSupervisor extends EventEmitter {
     const stopping = existing && this.activity.get(existing)?.stopping
     if (stopping) {
       await stopping
-      return this.ensure(options, scheduledRunIsCurrent, configFingerprint)
+      return this.ensure(options, scheduledRunIsCurrent, configFingerprint, skillScope)
     }
     if (existing?.isRunning && existing.currentStatus.phase === 'ready') {
       const activity = this.activity.get(existing)
@@ -926,7 +962,7 @@ export class SessionSupervisor extends EventEmitter {
           }
           // Startup flags apply the task's choices without rewriting Pi defaults.
           await this.stop(id)
-          return this.ensure(options, scheduledRunIsCurrent, configFingerprint)
+          return this.ensure(options, scheduledRunIsCurrent, configFingerprint, skillScope)
         }
       }
       if (activity) {
@@ -959,7 +995,7 @@ export class SessionSupervisor extends EventEmitter {
       }
       const res = await pending
       if (res.ok && scheduledRunIsCurrent && (options.model || options.thinkingLevel)) {
-        return this.ensure(options, scheduledRunIsCurrent, configFingerprint)
+        return this.ensure(options, scheduledRunIsCurrent, configFingerprint, skillScope)
       }
       const settledId = this.canonical(id)
       const settledRuntime = this.runtimes.get(settledId)
@@ -985,10 +1021,10 @@ export class SessionSupervisor extends EventEmitter {
     if (standby) {
       if (this.matchesStandby(standby, options, configFingerprint)) {
         if (standby.phase === 'ready' && standby.runtime.isRunning) {
-          return this.claimReadyStandby(standby, id, options, ensureStartedAt)
+          return this.claimReadyStandby(standby, id, options, ensureStartedAt, skillScope)
         }
         if (standby.phase === 'starting') {
-          return this.adoptStartingStandby(standby, id, options, ensureStartedAt)
+          return this.adoptStartingStandby(standby, id, options, ensureStartedAt, skillScope)
         }
       } else if (options.role !== 'side' && !isSideSessionKey(options.sessionKey) && !isSideSessionKey(options.sessionFile)) {
         // The first main conversation did not use the startup standby (for
@@ -999,7 +1035,7 @@ export class SessionSupervisor extends EventEmitter {
     }
     this.cancelledStarts.delete(id)
     this.startingCwds.set(id, options.cwd)
-    const init = this.boot(id, options)
+    const init = this.boot(id, options, skillScope)
     this.starting.set(id, init)
     try {
       const result = await init
@@ -1021,7 +1057,8 @@ export class SessionSupervisor extends EventEmitter {
     slot: StandbySlot,
     id: string,
     options: RuntimeEnsureOptions,
-    ensureStartedAt: number
+    ensureStartedAt: number,
+    skillScope?: RuntimeSkillScope
   ): Promise<{ ok: boolean; error?: string }> {
     if (slot.retireTimer !== undefined) {
       clearTimeout(slot.retireTimer)
@@ -1044,6 +1081,8 @@ export class SessionSupervisor extends EventEmitter {
       promptStarts: 0,
       externalContext: false,
       prewarmOnly: options.prewarm === true,
+      trustProject: slot.trustProject ?? skillScope?.trustProject,
+      piPath: slot.trustProject !== undefined ? slot.piPath : (skillScope?.piPath?.trim() ?? slot.piPath),
       lastAccessed: 0
     }
     this.runtimes.set(id, runtime)
@@ -1091,7 +1130,8 @@ export class SessionSupervisor extends EventEmitter {
     slot: StandbySlot,
     id: string,
     options: RuntimeEnsureOptions,
-    ensureStartedAt: number
+    ensureStartedAt: number,
+    skillScope?: RuntimeSkillScope
   ): Promise<{ ok: boolean; error?: string }> {
     if (slot.retireTimer !== undefined) {
       clearTimeout(slot.retireTimer)
@@ -1114,6 +1154,8 @@ export class SessionSupervisor extends EventEmitter {
       promptStarts: 0,
       externalContext: false,
       prewarmOnly: options.prewarm === true,
+      trustProject: slot.trustProject ?? skillScope?.trustProject,
+      piPath: slot.trustProject !== undefined ? slot.piPath : (skillScope?.piPath?.trim() ?? slot.piPath),
       lastAccessed: 0
     }
     this.runtimes.set(id, runtime)
@@ -1697,7 +1739,11 @@ export class SessionSupervisor extends EventEmitter {
     return requested
   }
 
-  private async boot(id: string, options: RuntimeEnsureOptions): Promise<{ ok: boolean; error?: string }> {
+  private async boot(
+    id: string,
+    options: RuntimeEnsureOptions,
+    skillScope?: RuntimeSkillScope
+  ): Promise<{ ok: boolean; error?: string }> {
     try {
       if (options.sessionFile) await this.acquireSessionFileLock(options.sessionFile, id)
     } catch (error) {
@@ -1739,6 +1785,9 @@ export class SessionSupervisor extends EventEmitter {
         promptStarts: 0,
         externalContext: false,
         prewarmOnly: options.prewarm === true,
+        ...(skillScope
+          ? { trustProject: skillScope.trustProject, piPath: skillScope.piPath?.trim() ?? '' }
+          : {}),
         lastAccessed: 0
       }
       this.activity.set(runtime, activity)

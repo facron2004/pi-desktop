@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { tmpdir } from 'node:os'
+import { hostname as osHostname, tmpdir } from 'node:os'
 import { Readable } from 'node:stream'
 import path from 'node:path'
 import {
@@ -13,6 +13,7 @@ import {
   DIALOG_EXPIRY_GRACE_MS,
   hasRemoteEventStreamCapacity,
   isPrivateClient,
+  isRemoteThinkingLevel,
   isTailscaleAddress,
   MAX_PAIR_ATTEMPT_SOURCES,
   MAX_REMOTE_EVENT_STREAMS,
@@ -22,7 +23,10 @@ import {
   readRemoteMessageImages,
   recordPairAttempt,
   RemoteAccessService,
-  safeRemoteValue
+  safeRemoteValue,
+  sanitizeRemoteModelOption,
+  splitRemoteModelSpec,
+  type RemoteModelCandidate
 } from '../src/main/remote-access'
 import { encodeWorkspaceDir, getSessionListStats, listSessions } from '../src/main/sessions'
 import { MAX_REMOTE_MESSAGE_CHARS, MAX_REMOTE_SESSION_NAME_CHARS } from '../src/shared/types'
@@ -1463,6 +1467,13 @@ function writeRemoteSessionFile(
 interface RemoteHarnessOptions {
   workspaces?: { id: string; path: string }[]
   version?: string
+  machineName?: () => string
+  listModels?: () =>
+    | Promise<readonly (RemoteModelCandidate | Record<string, unknown>)[]>
+    | readonly (RemoteModelCandidate | Record<string, unknown>)[]
+  defaultModel?: string
+  defaultProvider?: string
+  defaultThinkingLevel?: string
   supervisor?: EventEmitter & Record<string, unknown>
   devices?: { id: string; name: string; pairedAt: number; token: string }[]
   /** Network settings persisted before the service reads its state. */
@@ -1498,12 +1509,24 @@ function remoteHarness(
     JSON.stringify({ enabled: true, devices: stored, ...(options.network ?? {}) })
   )
 
-  const settings = { workspaces: options.workspaces ?? [] }
+  const settings: {
+    workspaces: { id: string; path: string }[]
+    model?: string
+    provider?: string
+    thinkingLevel?: string
+  } = {
+    workspaces: options.workspaces ?? [],
+    ...(options.defaultModel !== undefined ? { model: options.defaultModel } : {}),
+    ...(options.defaultProvider !== undefined ? { provider: options.defaultProvider } : {}),
+    ...(options.defaultThinkingLevel !== undefined ? { thinkingLevel: options.defaultThinkingLevel } : {})
+  }
   const supervisor = options.supervisor ?? Object.assign(new EventEmitter(), { sessionInfo: () => undefined })
   const service = new RemoteAccessService({
     userData,
     uiDirectory,
     version: options.version,
+    machineName: options.machineName,
+    listModels: options.listModels,
     settings: { get: () => settings } as never,
     supervisor: supervisor as never,
     customInstructions: () => undefined
@@ -1728,7 +1751,7 @@ test('GET /api/status answers the calling device and the app version, never the 
   // The key list is the whole contract: `status()` carries the pairing URL.
   assert.deepEqual(
     Object.keys(info).sort(),
-    ['capabilities', 'device', 'name', 'network', 'pairedDevices', 'version']
+    ['capabilities', 'device', 'machineName', 'name', 'network', 'pairedDevices', 'version']
   )
   assert.equal(answer.body.includes('pairingUrl'), false)
 
@@ -2500,4 +2523,441 @@ test('a phone can attach a picture, and only a real picture', () => {
     /at most 4 images/i
   )
   assert.throws(() => readRemoteMessageImages({}), /must be a list/)
+})
+
+/* ------------------------------------------------------------------ *
+ * Machine name, model catalog, and per-session model / thinking control
+ * ------------------------------------------------------------------ */
+
+test('model spec and thinking level validation enforces the closed allowlist and blocks unsafe input', () => {
+  assert.deepEqual(splitRemoteModelSpec('anthropic/claude-sonnet-4'), {
+    provider: 'anthropic',
+    modelId: 'claude-sonnet-4',
+    key: 'anthropic/claude-sonnet-4'
+  })
+  assert.deepEqual(splitRemoteModelSpec('openrouter/anthropic/claude-3.5-sonnet:beta'), {
+    provider: 'openrouter',
+    modelId: 'anthropic/claude-3.5-sonnet:beta',
+    key: 'openrouter/anthropic/claude-3.5-sonnet:beta'
+  })
+  for (const invalid of [
+    '',
+    'claude-sonnet-4',
+    '/claude-sonnet-4',
+    'anthropic/',
+    '-evil/model',
+    'anthropic/--flag',
+    'anthropic/../../etc/passwd',
+    'anthropic/model\n--approve',
+    'anthropic/model with space',
+    'constructor/model',
+    `anthropic/${'a'.repeat(250)}`,
+    null,
+    123
+  ]) {
+    assert.equal(splitRemoteModelSpec(invalid), null, `expected rejection for ${JSON.stringify(invalid)}`)
+  }
+
+  for (const valid of ['off', 'minimal', 'low', 'medium', 'high', 'xhigh']) {
+    assert.equal(isRemoteThinkingLevel(valid), true)
+  }
+  for (const invalid of ['default', 'max', 'HIGH', 'ultra', '', null, undefined, 42]) {
+    assert.equal(isRemoteThinkingLevel(invalid), false, `expected rejection for ${JSON.stringify(invalid)}`)
+  }
+
+  const sanitized = sanitizeRemoteModelOption({
+    provider: 'openai',
+    id: 'gpt-5',
+    name: 'GPT-5\nPro',
+    reasoning: true,
+    thinkingLevels: ['off', 'low', 'medium', 'high', 'xhigh', 'max', 'bogus', 'high'],
+    apiKey: 'sk-live-secret-123',
+    baseUrl: 'https://internal.corp/v1',
+    headers: { Authorization: 'Bearer secret-token' },
+    cost: { input: 99 }
+  })
+  assert.deepEqual(sanitized, {
+    provider: 'openai',
+    id: 'gpt-5',
+    key: 'openai/gpt-5',
+    name: 'GPT-5 Pro',
+    reasoning: true,
+    thinkingLevels: ['off', 'low', 'medium', 'high', 'xhigh']
+  })
+  assert.deepEqual(Object.keys(sanitized!).sort(), [
+    'id',
+    'key',
+    'name',
+    'provider',
+    'reasoning',
+    'thinkingLevels'
+  ])
+})
+
+test('GET /api/status reports machineName from os.hostname() and strips control characters', async (t) => {
+  const defaultHarness = remoteHarness(t, { version: '1.2.3' })
+  const res = await defaultHarness.request({ url: '/api/status', token: defaultHarness.token })
+  assert.equal(res.status, 200)
+  const payload = JSON.parse(res.body) as { machineName?: string }
+  const expectedHost = osHostname().replace(/[\r\n\u0000-\u001f\u007f]/g, ' ').trim()
+  assert.equal(payload.machineName, expectedHost || undefined)
+
+  const customHarness = remoteHarness(t, { machineName: () => '  Feng-Laptop\r\n  ' })
+  const custom = await customHarness.request({ url: '/api/status', token: customHarness.token })
+  assert.equal(custom.status, 200)
+  assert.equal((JSON.parse(custom.body) as { machineName?: string }).machineName, 'Feng-Laptop')
+})
+
+test('GET /api/models requires auth, strips secrets, deduplicates, and reports desktop defaults', async (t) => {
+  const h = remoteHarness(t, {
+    defaultProvider: 'anthropic',
+    defaultModel: 'claude-sonnet-4',
+    defaultThinkingLevel: 'high',
+    listModels: async () => [
+      {
+        provider: 'anthropic',
+        id: 'claude-sonnet-4',
+        name: 'Claude Sonnet 4',
+        reasoning: true,
+        thinkingLevels: ['off', 'minimal', 'low', 'medium', 'high', 'max'],
+        apiKey: 'sk-ant-super-secret',
+        baseUrl: 'https://private-proxy.internal/anthropic',
+        headers: { 'x-api-key': 'top-secret-header' }
+      },
+      // Duplicate key should be ignored.
+      {
+        provider: 'anthropic',
+        id: 'claude-sonnet-4',
+        name: 'Duplicate',
+        reasoning: false
+      },
+      {
+        provider: 'deepseek',
+        id: 'deepseek-chat',
+        name: 'DeepSeek V3',
+        reasoning: false,
+        apiKey: 'sk-ds-secret',
+        baseUrl: 'https://secret.deepseek.local'
+      }
+    ]
+  })
+
+  const unauth = await h.request({ url: '/api/models' })
+  assert.equal(unauth.status, 401)
+
+  const res = await h.request({ url: '/api/models', token: h.token })
+  assert.equal(res.status, 200, res.body)
+  assert.equal(res.body.includes('sk-ant-super-secret'), false)
+  assert.equal(res.body.includes('sk-ds-secret'), false)
+  assert.equal(res.body.includes('private-proxy.internal'), false)
+  assert.equal(res.body.includes('top-secret-header'), false)
+  assert.equal(res.body.includes('apiKey'), false)
+  assert.equal(res.body.includes('baseUrl'), false)
+  assert.equal(res.body.includes('headers'), false)
+
+  const parsed = JSON.parse(res.body) as {
+    models: Array<{
+      provider: string
+      id: string
+      key: string
+      name: string
+      reasoning: boolean
+      thinkingLevels: string[]
+    }>
+    defaultModel: string | null
+    defaultThinkingLevel: string
+  }
+  assert.equal(parsed.defaultModel, 'anthropic/claude-sonnet-4')
+  assert.equal(parsed.defaultThinkingLevel, 'high')
+  assert.deepEqual(parsed.models, [
+    {
+      provider: 'anthropic',
+      id: 'claude-sonnet-4',
+      key: 'anthropic/claude-sonnet-4',
+      name: 'Claude Sonnet 4',
+      reasoning: true,
+      thinkingLevels: ['off', 'minimal', 'low', 'medium', 'high']
+    },
+    {
+      provider: 'deepseek',
+      id: 'deepseek-chat',
+      key: 'deepseek/deepseek-chat',
+      name: 'DeepSeek V3',
+      reasoning: false,
+      thinkingLevels: ['off']
+    }
+  ])
+
+  // Revoking the device while listModels is awaiting must block the response.
+  let markStarted!: () => void
+  const listStarted = new Promise<void>((resolve) => { markStarted = resolve })
+  let releaseList!: () => void
+  const blocking = remoteHarness(t, {
+    listModels: () =>
+      new Promise((resolve) => {
+        releaseList = () => resolve([{ provider: 'openai', id: 'gpt-5', name: 'GPT-5', reasoning: true }])
+        markStarted()
+      })
+  })
+  const pending = blocking.request({ url: '/api/models', token: blocking.token })
+  await listStarted
+  writeFileSync(path.join(blocking.userData, 'remote-access.json'), JSON.stringify({ enabled: true, devices: [] }))
+  releaseList()
+  const revokedRes = await pending
+  assert.equal(revokedRes.status, 401)
+  assert.equal(revokedRes.body.includes('gpt-5'), false)
+})
+
+test('POST /api/session/model applies live to running runtimes and persists for cold sessions until next message', async (t) => {
+  const calls: Array<{ command: string; payload: Record<string, unknown> }> = []
+  const ensures: Array<Record<string, unknown>> = []
+  let isLive = false
+  let liveState: Record<string, unknown> = {
+    model: { provider: 'anthropic', id: 'claude-sonnet-4' },
+    thinkingLevel: 'medium'
+  }
+  const supervisor = Object.assign(new EventEmitter(), {
+    sessionInfo: () => undefined,
+    has: () => isLive,
+    ensure: async (options: Record<string, unknown>) => {
+      ensures.push(options)
+      isLive = true
+      return { ok: true }
+    },
+    request: async (_key: string, command: string, payload: Record<string, unknown> = {}) => {
+      calls.push({ command, payload })
+      if (command === 'get_state') return liveState
+      if (command === 'set_model') {
+        liveState = { ...liveState, model: { provider: payload.provider, id: payload.modelId } }
+      }
+      if (command === 'set_thinking_level') {
+        liveState = { ...liveState, thinkingLevel: payload.level }
+      }
+      return { ok: true }
+    }
+  })
+
+  const h = remoteHarness(t, {
+    supervisor,
+    defaultModel: 'anthropic/claude-sonnet-4',
+    defaultThinkingLevel: 'medium'
+  })
+  const workspacePath = path.join(h.userData, 'model-workspace')
+  mkdirSync(workspacePath, { recursive: true })
+  h.settings.workspaces = [{ id: 'ws-1', path: workspacePath }]
+  const sessionId = 'session-model-1'
+  writeRemoteSessionFile(h.sessionRoot, workspacePath, sessionId)
+
+  const postModel = (body: unknown) => h.request({
+    method: 'POST',
+    url: '/api/session/model',
+    token: h.token,
+    origin: 'http://127.0.0.1',
+    body
+  })
+
+  // Auth, same-origin, and input validation checks.
+  assert.equal((await h.request({
+    method: 'POST',
+    url: '/api/session/model',
+    origin: 'http://127.0.0.1',
+    body: { workspaceId: 'ws-1', sessionId, model: 'openai/gpt-5' }
+  })).status, 401)
+  assert.equal((await h.request({
+    method: 'POST',
+    url: '/api/session/model',
+    token: h.token,
+    origin: 'https://evil.example',
+    body: { workspaceId: 'ws-1', sessionId, model: 'openai/gpt-5' }
+  })).status, 403)
+  assert.equal((await postModel({ workspaceId: 'ws-1', sessionId })).status, 400)
+  assert.equal((await postModel({ workspaceId: 'ws-1', sessionId, model: 'no-slash' })).status, 400)
+  assert.equal((await postModel({ workspaceId: 'ws-1', sessionId, model: 'openai/--bad' })).status, 400)
+  assert.equal((await postModel({ workspaceId: 'ws-1', sessionId, thinkingLevel: 'max' })).status, 400)
+  assert.equal((await postModel({ workspaceId: 'ws-1', sessionId, thinkingLevel: 'default' })).status, 400)
+
+  // Cold session: stores override without spawning Pi, and GET /api/session reports it.
+  const coldUpdate = await postModel({
+    workspaceId: 'ws-1',
+    sessionId,
+    model: 'openai/gpt-5',
+    thinkingLevel: 'xhigh'
+  })
+  assert.equal(coldUpdate.status, 200, coldUpdate.body)
+  assert.deepEqual(JSON.parse(coldUpdate.body), {
+    ok: true,
+    model: 'openai/gpt-5',
+    thinkingLevel: 'xhigh'
+  })
+  assert.equal(ensures.length, 0, 'updating a cold session must not boot Pi')
+  assert.equal(calls.length, 0)
+
+  const coldSnapshot = await h.request({
+    url: `/api/session?workspaceId=ws-1&sessionId=${sessionId}`,
+    token: h.token
+  })
+  assert.equal(coldSnapshot.status, 200)
+  const coldData = JSON.parse(coldSnapshot.body) as { model?: string | null; thinkingLevel?: string | null }
+  assert.equal(coldData.model, 'openai/gpt-5')
+  assert.equal(coldData.thinkingLevel, 'xhigh')
+
+  // Next POST /api/message applies the stored cold override before sending the prompt.
+  const msgRes = await h.request({
+    method: 'POST',
+    url: '/api/message',
+    token: h.token,
+    origin: 'http://127.0.0.1',
+    body: { workspaceId: 'ws-1', sessionId, message: 'Hello with override' }
+  })
+  assert.equal(msgRes.status, 200, msgRes.body)
+  assert.equal(ensures.length, 1)
+  assert.equal(ensures[0]!.model, 'openai/gpt-5')
+  assert.equal(ensures[0]!.thinkingLevel, 'xhigh')
+  assert.deepEqual(calls.map((entry) => entry.command), [
+    'get_state',
+    'set_model',
+    'set_thinking_level',
+    'prompt'
+  ])
+  assert.deepEqual(calls[1]!.payload, { provider: 'openai', modelId: 'gpt-5' })
+  assert.deepEqual(calls[2]!.payload, { level: 'xhigh' })
+
+  // Live session: POST /api/session/model sends set_model and set_thinking_level immediately.
+  calls.length = 0
+  const liveUpdate = await postModel({
+    workspaceId: 'ws-1',
+    sessionId,
+    model: 'anthropic/claude-opus-4',
+    thinkingLevel: 'low'
+  })
+  assert.equal(liveUpdate.status, 200, liveUpdate.body)
+  assert.deepEqual(JSON.parse(liveUpdate.body), {
+    ok: true,
+    model: 'anthropic/claude-opus-4',
+    thinkingLevel: 'low'
+  })
+  assert.deepEqual(calls.slice(0, 2), [
+    { command: 'set_model', payload: { provider: 'anthropic', modelId: 'claude-opus-4' } },
+    { command: 'set_thinking_level', payload: { level: 'low' } }
+  ])
+
+  const liveSnapshot = await h.request({
+    url: `/api/session?workspaceId=ws-1&sessionId=${sessionId}`,
+    token: h.token
+  })
+  assert.equal(liveSnapshot.status, 200)
+  const liveData = JSON.parse(liveSnapshot.body) as { model?: string | null; thinkingLevel?: string | null }
+  assert.equal(liveData.model, 'anthropic/claude-opus-4')
+  assert.equal(liveData.thinkingLevel, 'low')
+})
+
+test('POST /api/message validates and applies model and thinkingLevel for new and existing chats', async (t) => {
+  const ensures: Array<Record<string, unknown>> = []
+  const requests: Array<{ key: string; command: string; payload: Record<string, unknown> }> = []
+  let createdFile = ''
+  const supervisor = Object.assign(new EventEmitter(), {
+    sessionInfo: () => undefined,
+    has: () => true,
+    ensure: async (options: Record<string, unknown>) => {
+      ensures.push(options)
+      return { ok: true }
+    },
+    request: async (key: string, command: string, payload: Record<string, unknown> = {}) => {
+      requests.push({ key, command, payload })
+      if (command === 'prompt' && key.startsWith('draft:') && createdFile) {
+        queueMicrotask(() => supervisor.emit('rekey', { from: key, to: createdFile }))
+      }
+      if (command === 'get_state') {
+        return { model: { provider: 'anthropic', id: 'claude-sonnet-4' }, thinkingLevel: 'medium' }
+      }
+      return { ok: true }
+    }
+  })
+
+  const h = remoteHarness(t, { supervisor })
+  const workspacePath = path.join(h.userData, 'msg-model-ws')
+  mkdirSync(workspacePath, { recursive: true })
+  h.settings.workspaces = [{ id: 'ws-msg', path: workspacePath }]
+  const existingId = 'existing-chat'
+  writeRemoteSessionFile(h.sessionRoot, workspacePath, existingId)
+  createdFile = writeRemoteSessionFile(h.sessionRoot, workspacePath, 'fresh-chat')
+
+  const postMsg = (body: unknown) => h.request({
+    method: 'POST',
+    url: '/api/message',
+    token: h.token,
+    origin: 'http://127.0.0.1',
+    body
+  })
+
+  // Reject invalid model & thinkingLevel before touching the supervisor.
+  assert.equal((await postMsg({
+    workspaceId: 'ws-msg',
+    sessionId: existingId,
+    message: 'hi',
+    model: 'bad-format'
+  })).status, 400)
+  assert.equal((await postMsg({
+    workspaceId: 'ws-msg',
+    sessionId: existingId,
+    message: 'hi',
+    model: 'openai/gpt-5\u0000'
+  })).status, 400)
+  assert.equal((await postMsg({
+    workspaceId: 'ws-msg',
+    sessionId: existingId,
+    message: 'hi',
+    thinkingLevel: 'default'
+  })).status, 400)
+  assert.equal((await postMsg({
+    workspaceId: 'ws-msg',
+    message: 'hi',
+    thinkingLevel: 'impossible'
+  })).status, 400)
+  assert.equal(ensures.length, 0)
+  assert.equal(requests.length, 0)
+
+  // New chat forwards model & thinkingLevel to supervisor.ensure spawn options.
+  const startRes = await postMsg({
+    workspaceId: 'ws-msg',
+    message: 'Start fresh',
+    model: 'openai/gpt-5',
+    thinkingLevel: 'high'
+  })
+  assert.equal(startRes.status, 200, startRes.body)
+  assert.equal((JSON.parse(startRes.body) as { sessionId?: string }).sessionId, 'fresh-chat')
+  assert.equal(ensures.length, 1)
+  assert.equal(ensures[0]!.model, 'openai/gpt-5')
+  assert.equal(ensures[0]!.thinkingLevel, 'high')
+
+  // Existing chat switches model/thinking when different from live state...
+  requests.length = 0
+  const switchRes = await postMsg({
+    workspaceId: 'ws-msg',
+    sessionId: existingId,
+    message: 'Use opus',
+    model: 'anthropic/claude-opus-4',
+    thinkingLevel: 'xhigh'
+  })
+  assert.equal(switchRes.status, 200, switchRes.body)
+  assert.deepEqual(requests.map((entry) => entry.command), [
+    'get_state',
+    'set_model',
+    'set_thinking_level',
+    'prompt'
+  ])
+  assert.deepEqual(requests[1]!.payload, { provider: 'anthropic', modelId: 'claude-opus-4' })
+  assert.deepEqual(requests[2]!.payload, { level: 'xhigh' })
+
+  // ...and skips redundant set_model / set_thinking_level when live state already matches.
+  requests.length = 0
+  const sameRes = await postMsg({
+    workspaceId: 'ws-msg',
+    sessionId: existingId,
+    message: 'Keep sonnet',
+    model: 'anthropic/claude-sonnet-4',
+    thinkingLevel: 'medium'
+  })
+  assert.equal(sameRes.status, 200, sameRes.body)
+  assert.deepEqual(requests.map((entry) => entry.command), ['get_state', 'prompt'])
 })

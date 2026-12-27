@@ -1,4 +1,4 @@
-import { Folder, MessageSquarePlus } from 'lucide-react'
+import { Check, Folder, MessageSquarePlus } from 'lucide-react'
 import { Sheet } from './Sheet'
 import { composeTarget } from '../lib/drawer'
 import { HOME_ROUTE } from '../lib/route'
@@ -24,6 +24,8 @@ export function NewChatSheet(): React.JSX.Element {
 
   if (sheet !== 'new-chat') return <></>
 
+  const activeId = composeTarget(workspaces, composeWorkspaceId)?.id
+
   return (
     <Sheet
       kind="new-chat"
@@ -34,7 +36,7 @@ export function NewChatSheet(): React.JSX.Element {
       {workspaces.length > 0 ? (
         <div className="m-sheet__menu">
           {workspaces.map((workspace) => {
-            const selected = workspace.id === composeTarget(workspaces, composeWorkspaceId)?.id
+            const selected = workspace.id === activeId
             return (
               <button
                 key={workspace.id}
@@ -48,11 +50,20 @@ export function NewChatSheet(): React.JSX.Element {
                   openSheet(null)
                 }}
               >
-                <span className="m-sheet__menu-glyph" aria-hidden="true">
+                <span
+                  className="m-sheet__menu-glyph"
+                  data-icon-color={workspace.iconColor}
+                  aria-hidden="true"
+                >
                   {workspace.icon || <Folder size={16} />}
                 </span>
-                {workspace.name}
-                {selected ? <span className="m-sheet__menu-check">当前</span> : null}
+                <span className="m-sheet__menu-label">{workspace.name}</span>
+                {selected ? (
+                  <span className="m-sheet__menu-check">
+                    <Check size={14} aria-hidden="true" />
+                    当前
+                  </span>
+                ) : null}
               </button>
             )
           })}

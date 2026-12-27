@@ -1,10 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type * as React from 'react'
-import { RefreshCw, ShieldAlert, Smartphone } from 'lucide-react'
+import { Check, Copy, RefreshCw, ShieldAlert, Smartphone } from 'lucide-react'
 import { Sheet } from './Sheet'
 import { CONNECTION_LABEL, connectionTone, networkLabel } from '../lib/connection-info'
 import { formatRowTime } from '../lib/format'
-import { deviceName } from '../lib/mobile'
+import { copyText, deviceName } from '../lib/mobile'
 import { useAppStore } from '../lib/store'
 
 /**
@@ -25,20 +25,60 @@ export function DeviceSheet(): React.JSX.Element {
   const showToast = useAppStore((state) => state.showToast)
   const unpair = useAppStore((state) => state.unpair)
   const [confirming, setConfirming] = useState(false)
+  const [reconnecting, setReconnecting] = useState(false)
   const [reconnectNote, setReconnectNote] = useState('')
+  const [copiedHost, setCopiedHost] = useState(false)
+  const mountedRef = useRef(true)
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+    }
+  }, [])
 
   if (sheet !== 'device') return <></>
 
-  const online = connection === 'online'
   const tone = connectionTone(connection)
+  const dotClass = tone === 'warn' ? 'm-dot m-dot--warn-live' : `m-dot m-dot--${tone}`
   const paired = serverInfo ? serverInfo.pairedDevices : 0
   const others = paired - 1
   const host = typeof window !== 'undefined' ? window.location.host : ''
 
+  const handleReconnect = async (): Promise<void> => {
+    if (reconnecting) return
+    setReconnecting(true)
+    setReconnectNote('正在重新连接…')
+    try {
+      await refreshHome()
+      if (!mountedRef.current) return
+      const next = useAppStore.getState().connection
+      setReconnectNote(next === 'online' ? '已刷新连接' : '暂时无法连接到工作电脑')
+    } finally {
+      if (mountedRef.current) setReconnecting(false)
+    }
+  }
+
+  const handleCopyHost = async (): Promise<void> => {
+    if (!host) return
+    const ok = await copyText(host)
+    if (!mountedRef.current) return
+    if (ok) {
+      setCopiedHost(true)
+      showToast('已复制连接地址')
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = setTimeout(() => {
+        if (mountedRef.current) setCopiedHost(false)
+      }, 1800)
+    }
+  }
+
   return (
     <Sheet kind="device" title="设备与连接" onClose={() => openSheet(null)}>
       <div className="m-sheet__stat">
-        <span className={online ? 'm-dot m-dot--live' : `m-dot m-dot--${tone}`} aria-hidden="true" />
+        <span className={dotClass} aria-hidden="true" />
         <span className="m-sheet__stat-body">
           <span className="m-sheet__stat-title">{CONNECTION_LABEL[connection]}</span>
           <span className="m-sheet__stat-sub">
@@ -52,45 +92,62 @@ export function DeviceSheet(): React.JSX.Element {
       <dl className="m-sheet__list">
         <div className="m-sheet__row">
           <dt>这台设备</dt>
-          <dd>{serverInfo?.device.name || deviceName()}</dd>
+          <dd>
+            <span className="m-sheet__row-value">{serverInfo?.device.name || deviceName()}</span>
+          </dd>
         </div>
         {host ? (
           <div className="m-sheet__row">
             <dt>连接地址</dt>
-            <dd>{host}</dd>
+            <dd>
+              <button
+                type="button"
+                className="m-sheet__copy-inline"
+                data-copied={copiedHost ? 'true' : undefined}
+                aria-label={`复制连接地址 ${host}`}
+                onClick={() => void handleCopyHost()}
+              >
+                <span className="m-sheet__row-value">{host}</span>
+                {copiedHost ? <Check size={14} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+              </button>
+            </dd>
           </div>
         ) : null}
         {serverInfo?.device.pairedAt ? (
           <div className="m-sheet__row">
             <dt>配对时间</dt>
-            <dd>{formatRowTime(serverInfo.device.pairedAt)}</dd>
+            <dd>
+              <span className="m-sheet__row-value">{formatRowTime(serverInfo.device.pairedAt)}</span>
+            </dd>
           </div>
         ) : null}
         {others > 0 ? (
           <div className="m-sheet__row">
             <dt>其它设备</dt>
-            <dd>另有 {others} 台设备已配对</dd>
+            <dd>
+              <span className="m-sheet__row-value">另有 {others} 台设备已配对</span>
+            </dd>
           </div>
         ) : null}
       </dl>
 
       <div className="m-sheet__actions">
-        <button
-          type="button"
-          className="m-sheet__action"
-          onClick={() => {
-            setReconnectNote('正在重新连接…')
-            void refreshHome()
-            showToast('正在重新连接…')
-          }}
-        >
-          <RefreshCw size={16} aria-hidden="true" />
-          重新连接
-        </button>
-        <button type="button" className="m-sheet__action" onClick={() => openSheet('install')}>
-          <Smartphone size={16} aria-hidden="true" />
-          安装到主屏幕
-        </button>
+        <div className="m-sheet__actions-grid">
+          <button
+            type="button"
+            className="m-sheet__action"
+            disabled={reconnecting}
+            aria-busy={reconnecting || undefined}
+            onClick={() => void handleReconnect()}
+          >
+            <RefreshCw size={15} className={reconnecting ? 'm-icon-spin' : undefined} aria-hidden="true" />
+            {reconnecting ? '连接中…' : '重新连接'}
+          </button>
+          <button type="button" className="m-sheet__action" onClick={() => openSheet('install')}>
+            <Smartphone size={15} aria-hidden="true" />
+            安装到主屏幕
+          </button>
+        </div>
         <button
           type="button"
           className="m-sheet__action m-sheet__action--danger"

@@ -404,12 +404,14 @@
 }
 
 /* The matrix running mark is the sidebar's own spinner variant: a 5×5 grid of
-   2px pixels with one pixel between them, lighting in a diagonal wave — the
-   same reading the startup screen's brand tiles give. The grid is 14px (five
-   2px pixels and four 1px gaps), so it fills the slot Loader2 uses and a
-   running row never shifts its title. The spinner waits hidden while the grid
-   runs and returns with reduced motion: a still grid would say nothing about
-   ongoing work. */
+   2px pixels with one pixel between them, turning a band of light around the
+   centre — a lighthouse sweep rather than the wave that used to cross the grid
+   on a diagonal. The phase lives on the pixels: RunningMark.tsx turns each
+   pixel's angle into a fraction of the 1.8s clock below, so the two have to
+   move together. The grid is 14px (five 2px pixels and four 1px gaps), so it
+   fills the slot Loader2 uses and a running row never shifts its title. The
+   spinner waits hidden while the grid runs and returns with reduced motion: a
+   still grid would say nothing about ongoing work. */
 .running-mark {
   display: grid;
   place-items: center;
@@ -440,9 +442,9 @@
   animation: running-pixel-matrix 1.8s ease-in-out infinite;
 }
 
-/* A narrow lit diagonal travels across a dim grid: each pixel starts later
-   along its row + column, and stays dim for most of its cycle, so the wave
-   reads as one band of light rather than a grid-wide blink. */
+/* One band of light travels around a dim grid: each pixel starts later by its
+   angle from the centre, and stays dim for most of its cycle, so the sweep
+   reads as one rotating band rather than a grid-wide blink. */
 @keyframes running-pixel-matrix {
   0%,
   10%,

@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { isIP } from 'node:net'
-import { networkInterfaces } from 'node:os'
+import { hostname as osHostname, networkInterfaces } from 'node:os'
 import { performance } from 'node:perf_hooks'
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
@@ -9,7 +9,9 @@ import path from 'node:path'
 import type {
   AgentMessage,
   ImageContent,
+  ModelInfo,
   PiEvent,
+  PiState,
   RemoteAccessAddress,
   RemoteAccessAddressKind,
   RemoteAccessDevice,
@@ -18,13 +20,21 @@ import type {
   RemoteActivity,
   RemoteActivityRun,
   RemoteDialogRequest,
+  RemoteModelOption,
+  RemoteModelsResponse,
   RemoteServerInfo,
   RemoteSession,
   RemoteWorkspace,
   RemoteWorkspaceActivity,
-  SessionMeta
+  SessionMeta,
+  ThinkingLevel
 } from '@shared/types'
-import { isSideSessionKey, MAX_REMOTE_MESSAGE_CHARS, MAX_REMOTE_SESSION_NAME_CHARS } from '@shared/types'
+import {
+  isSideSessionKey,
+  MAX_REMOTE_MESSAGE_CHARS,
+  MAX_REMOTE_SESSION_NAME_CHARS,
+  THINKING_LEVELS
+} from '@shared/types'
 import { getSessionRevision, listSessions, listSessionsForProjects, openSessionFile, readSessionConversation } from './sessions'
 import type { SessionSupervisor } from './pi/supervisor'
 import type { SettingsStore } from './settings'
@@ -128,6 +138,98 @@ const MAX_REMOTE_MESSAGE_WITH_IMAGES_BYTES =
   MAX_REMOTE_MESSAGE_BODY_BYTES + Math.ceil(MAX_REMOTE_IMAGE_TOTAL_BYTES * 4 / 3) + 16 * 1024
 /** A phone-created conversation waits this long for Pi to write its JSONL. */
 const REMOTE_REKEY_WAIT_MS = 15_000
+/** Maximum length of a `provider/modelId` specification accepted from a phone. */
+const MAX_REMOTE_MODEL_SPEC_CHARS = 200
+/** Maximum display label length exposed in `/api/models`. */
+const MAX_REMOTE_MODEL_NAME_CHARS = 120
+/** Maximum model entries returned by `/api/models`. */
+const MAX_REMOTE_MODELS = 500
+/** Maximum cold-session model overrides kept in memory at once. */
+const MAX_REMOTE_SESSION_MODEL_OVERRIDES = 128
+const REMOTE_THINKING_LEVEL_SET = new Set<string>(THINKING_LEVELS)
+const REMOTE_PROVIDER_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,100}$/
+const REMOTE_FORBIDDEN_PROVIDER_IDS = new Set(['constructor', 'prototype', '__proto__'])
+
+/** Closed allowlist check for mobile reasoning-effort parameters. */
+export function isRemoteThinkingLevel(value: unknown): value is ThinkingLevel {
+  return typeof value === 'string' && REMOTE_THINKING_LEVEL_SET.has(value)
+}
+
+/**
+ * Validate and split a `provider/modelId` specification from a mobile request.
+ *
+ * Refuses control characters, whitespace, leading dashes (CLI flag safety),
+ * path traversal fragments and malformed provider ids.
+ */
+export function splitRemoteModelSpec(
+  value: unknown
+): { provider: string; modelId: string; key: string } | null {
+  if (typeof value !== 'string') return null
+  if (value.length === 0 || value.length > MAX_REMOTE_MODEL_SPEC_CHARS) return null
+  if (/[\u0000-\u001f\u007f\s]/.test(value)) return null
+  const slash = value.indexOf('/')
+  if (slash <= 0 || slash >= value.length - 1) return null
+  const provider = value.slice(0, slash)
+  const modelId = value.slice(slash + 1)
+  if (!REMOTE_PROVIDER_ID_PATTERN.test(provider) || REMOTE_FORBIDDEN_PROVIDER_IDS.has(provider)) {
+    return null
+  }
+  if (!modelId || modelId.startsWith('-') || modelId.includes('..')) return null
+  return { provider, modelId, key: `${provider}/${modelId}` }
+}
+
+export interface RemoteModelCandidate {
+  provider: string
+  id: string
+  name?: string
+  reasoning?: boolean
+  thinkingLevels?: readonly string[]
+}
+
+/**
+ * Closed-API projection of one model entry for the mobile companion.
+ *
+ * Builds a fresh object with ONLY the six safe `RemoteModelOption` fields so
+ * API keys, baseUrls, custom headers or arbitrary provider metadata can never
+ * cross the remote HTTP boundary.
+ */
+export function sanitizeRemoteModelOption(candidate: unknown): RemoteModelOption | null {
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return null
+  const raw = candidate as Record<string, unknown>
+  const provider = typeof raw.provider === 'string' ? raw.provider.trim() : ''
+  const id = typeof raw.id === 'string' ? raw.id.trim() : ''
+  const parsed = splitRemoteModelSpec(`${provider}/${id}`)
+  if (!parsed) return null
+  const reasoning = raw.reasoning === true
+  const levels: ThinkingLevel[] = []
+  const seenLevels = new Set<ThinkingLevel>()
+  if (Array.isArray(raw.thinkingLevels)) {
+    for (const entry of raw.thinkingLevels) {
+      const normalized = typeof entry === 'string' ? entry.trim().toLowerCase() : ''
+      if (isRemoteThinkingLevel(normalized) && !seenLevels.has(normalized)) {
+        seenLevels.add(normalized)
+        levels.push(normalized)
+      }
+    }
+  }
+  const thinkingLevels: ThinkingLevel[] =
+    levels.length > 0
+      ? levels
+      : reasoning
+        ? ['off', 'minimal', 'low', 'medium', 'high']
+        : ['off']
+  const rawName = typeof raw.name === 'string'
+    ? raw.name.replace(/[\r\n\u0000-\u001f\u007f]/g, ' ').trim()
+    : ''
+  return {
+    provider: parsed.provider,
+    id: parsed.modelId,
+    key: parsed.key,
+    name: (rawName || parsed.modelId).slice(0, MAX_REMOTE_MODEL_NAME_CHARS),
+    reasoning,
+    thinkingLevels
+  }
+}
 /** Projects one `/api/activity` poll looks at; the home screen shows far fewer. */
 const MAX_REMOTE_ACTIVITY_WORKSPACES = 24
 /** Runs one `/api/activity` poll returns, newest first. */
@@ -264,6 +366,12 @@ interface SessionRef {
   sessionId: string
   cwd: string
   file: string
+  model?: string
+}
+
+interface SessionModelOverride {
+  model?: string | null
+  thinkingLevel?: ThinkingLevel | null
 }
 
 interface EventStream {
@@ -857,6 +965,12 @@ export class RemoteAccessService {
     { timer: ReturnType<typeof setTimeout>; keyRef: { key: string } }
   >()
   /**
+   * Per-session model & thinking overrides set from a paired phone while a
+   * conversation is cold (or recorded alongside a live change), keyed by
+   * `pathKey(file)`. Applied when the next message starts or reaches Pi.
+   */
+  private readonly sessionModelOverrides = new Map<string, SessionModelOverride>()
+  /**
    * The last activity answer, for the polls inside `ACTIVITY_ANSWER_TTL_MS`.
    *
    * `core` is the projection without `checkedAt`. After the TTL forces a
@@ -886,6 +1000,15 @@ export class RemoteAccessService {
       customInstructions: (cwd: string) => string | undefined
       /** App version `/api/status` reports. Optional so tests may omit it. */
       version?: string
+      /** Desktop hostname `/api/status` reports. Optional; defaults to `os.hostname()`. */
+      machineName?: () => string
+      /**
+       * Available models `/api/models` reports. Every entry is projected
+       * through `sanitizeRemoteModelOption` so secrets never leave main.
+       */
+      listModels?: () =>
+        | Promise<readonly (RemoteModelCandidate | Record<string, unknown>)[]>
+        | readonly (RemoteModelCandidate | Record<string, unknown>)[]
       /** The public tunnel; tests pass a fake one. */
       tunnel?: CloudflareTunnel
     }
@@ -1549,10 +1672,25 @@ export class RemoteAccessService {
     }
   }
 
+  private setSessionModelOverride(fileKey: string, override: SessionModelOverride): void {
+    this.sessionModelOverrides.delete(fileKey)
+    while (this.sessionModelOverrides.size >= MAX_REMOTE_SESSION_MODEL_OVERRIDES) {
+      const oldest = this.sessionModelOverrides.keys().next().value
+      if (oldest === undefined) break
+      this.sessionModelOverrides.delete(oldest)
+    }
+    this.sessionModelOverrides.set(fileKey, override)
+  }
+
   private readonly onRuntimeRekey = (change: { from: string; to: string }): void => {
     const fromKey = pathKey(change.from)
     const toKey = pathKey(change.to)
     if (fromKey === toKey) return
+    const override = this.sessionModelOverrides.get(fromKey)
+    if (override) {
+      this.sessionModelOverrides.delete(fromKey)
+      this.setSessionModelOverride(toKey, override)
+    }
     const queue = this.pendingDialogs.get(fromKey)
     if (!queue) return
     this.pendingDialogs.delete(fromKey)
@@ -1585,6 +1723,7 @@ export class RemoteAccessService {
     this.activeRekeys.clear()
     this.clearPendingStreamEvents()
     this.clearAllPendingDialogs()
+    this.sessionModelOverrides.clear()
     for (const stream of [...this.streams]) this.closeStream(stream)
     const server = this.server
     this.server = null
@@ -1902,9 +2041,13 @@ export class RemoteAccessService {
     if (request.method === 'GET' && url.pathname === '/api/status') {
       // Deliberately answers from the device row the token resolved to, never
       // `this.status()`: that carries the pairing URL and its one-time secret.
+      const rawMachineName = (this.options.machineName?.() ?? osHostname())
+        .replace(/[\r\n\u0000-\u001f\u007f]/g, ' ')
+        .trim()
       const info: RemoteServerInfo = {
         name: 'Pi Desktop',
         version: this.options.version ?? 'unknown',
+        ...(rawMachineName ? { machineName: rawMachineName.slice(0, MAX_REMOTE_MODEL_NAME_CHARS) } : {}),
         device,
         pairedDevices: this.devices.length,
         network: this.isPublicHostname(hostname)
@@ -1915,6 +2058,11 @@ export class RemoteAccessService {
         capabilities: { activity: true, rename: true }
       }
       this.sendJson(response, 200, info)
+      return
+    }
+
+    if (request.method === 'GET' && url.pathname === '/api/models') {
+      await this.sendModels(response, device.id)
       return
     }
 
@@ -2027,6 +2175,8 @@ export class RemoteAccessService {
         messages.length > MAX_REMOTE_MESSAGES ||
         safeMessages.length < recentMessages.length
       this.requireActiveSession(device.id, ref)
+      const sessionModel = await this.resolveSessionModelInfo(device.id, ref, messages)
+      this.requireActiveSession(device.id, ref)
       const sessionInfo = this.options.supervisor.sessionInfo(ref.file)
       const pendingDialogs = this.pendingDialogs.get(pathKey(ref.file)) ?? []
       this.sendJson(response, 200, {
@@ -2037,7 +2187,9 @@ export class RemoteAccessService {
         // The head keeps an older phone working; the list lets a reconnecting
         // phone show every open question, not just the newest.
         pendingDialog: pendingDialogs[0] ?? null,
-        pendingDialogs
+        pendingDialogs,
+        model: sessionModel.model,
+        thinkingLevel: sessionModel.thinkingLevel
       })
       return
     }
@@ -2073,6 +2225,12 @@ export class RemoteAccessService {
     if (request.method === 'POST' && url.pathname === '/api/session/name') {
       this.requireSameOrigin(request)
       await this.renameSession(request, response, device.id)
+      return
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/session/model') {
+      this.requireSameOrigin(request)
+      await this.updateSessionModel(request, response, device.id)
       return
     }
 
@@ -2353,11 +2511,165 @@ export class RemoteAccessService {
       (item) => item.id === sessionId
     )
     if (!session) throw new HttpError(404, 'Conversation not found in this project.')
-    return { workspaceId: workspace.id, sessionId: session.id, cwd: workspace.path, file: session.file }
+    return {
+      workspaceId: workspace.id,
+      sessionId: session.id,
+      cwd: workspace.path,
+      file: session.file,
+      model: session.model
+    }
   }
 
   private isSessionRunning(file: string): boolean {
     return this.options.supervisor.sessionInfo(file)?.running ?? false
+  }
+
+  private hasRunningRuntime(file: string): boolean {
+    return typeof this.options.supervisor.has === 'function' && this.options.supervisor.has(file)
+  }
+
+  private resolveDefaultModel(): string | null {
+    const current = this.options.settings.get()
+    const rawModel = typeof current.model === 'string' ? current.model.trim() : ''
+    const rawProvider = typeof current.provider === 'string' ? current.provider.trim() : ''
+    const spec = rawModel
+      ? (rawModel.includes('/') ? rawModel : rawProvider ? `${rawProvider}/${rawModel}` : '')
+      : ''
+    const parsed = splitRemoteModelSpec(spec)
+    return parsed ? parsed.key : null
+  }
+
+  private resolveDefaultThinkingLevel(): ThinkingLevel | 'default' {
+    const raw = typeof this.options.settings.get().thinkingLevel === 'string'
+      ? this.options.settings.get().thinkingLevel!.trim().toLowerCase()
+      : ''
+    return isRemoteThinkingLevel(raw) ? raw : 'default'
+  }
+
+  private defaultThinkingOrNull(): ThinkingLevel | null {
+    const level = this.resolveDefaultThinkingLevel()
+    return level === 'default' ? null : level
+  }
+
+  /** Collect raw model candidates from the host adapter or an already-live runtime. */
+  private async collectRemoteModelCandidates(): Promise<
+    readonly (RemoteModelCandidate | Record<string, unknown>)[]
+  > {
+    if (this.options.listModels) return await this.options.listModels()
+    const supervisor = this.options.supervisor
+    if (typeof supervisor.runningKeys !== 'function' || typeof supervisor.request !== 'function') {
+      return []
+    }
+    const keys = supervisor.runningKeys()
+    for (const key of keys) {
+      if (isSideSessionKey(key) || supervisor.sessionInfo?.(key)?.role === 'side') continue
+      try {
+        const data = await supervisor.request<{ models?: ModelInfo[] }>(
+          key,
+          'get_available_models',
+          {},
+          2_500,
+          { sourceAction: 'remote-models', uiSessionId: key }
+        )
+        if (Array.isArray(data?.models) && data.models.length > 0) return data.models
+      } catch {
+        // Try next running runtime or fall through to an empty list.
+      }
+    }
+    return []
+  }
+
+  /** GET /api/models: safe available model catalog plus desktop defaults. */
+  private async sendModels(response: ServerResponse, deviceId: string): Promise<void> {
+    const rawModels = await this.awaitDeviceAction(deviceId, () => this.collectRemoteModelCandidates())
+    const models: RemoteModelOption[] = []
+    const seen = new Set<string>()
+    for (const candidate of rawModels) {
+      const option = sanitizeRemoteModelOption(candidate)
+      if (!option || seen.has(option.key)) continue
+      seen.add(option.key)
+      models.push(option)
+      if (models.length >= MAX_REMOTE_MODELS) break
+    }
+    this.requireActiveDevice(deviceId)
+    const payload: RemoteModelsResponse = {
+      models,
+      defaultModel: this.resolveDefaultModel(),
+      defaultThinkingLevel: this.resolveDefaultThinkingLevel()
+    }
+    this.sendJson(response, 200, payload)
+  }
+
+  private async readLiveRuntimeState(deviceId: string, ref: SessionRef): Promise<PiState | undefined> {
+    if (!this.hasRunningRuntime(ref.file) || typeof this.options.supervisor.request !== 'function') {
+      return undefined
+    }
+    try {
+      return await this.awaitSessionAction(deviceId, ref, () =>
+        this.options.supervisor.request<PiState>(
+          ref.file,
+          'get_state',
+          {},
+          2_500,
+          { sourceAction: 'remote-session-state', uiSessionId: ref.file }
+        )
+      )
+    } catch (error) {
+      if (error instanceof HttpError) throw error
+      return undefined
+    }
+  }
+
+  private async resolveSessionModelInfo(
+    deviceId: string,
+    ref: SessionRef,
+    messages: readonly AgentMessage[] = []
+  ): Promise<{ model: string | null; thinkingLevel: ThinkingLevel | null }> {
+    const liveState = await this.readLiveRuntimeState(deviceId, ref)
+    const liveModel = liveState?.model?.provider && liveState.model.id
+      ? splitRemoteModelSpec(`${liveState.model.provider}/${liveState.model.id}`)?.key ?? null
+      : null
+    const liveThinking: ThinkingLevel | null = isRemoteThinkingLevel(liveState?.thinkingLevel)
+      ? liveState.thinkingLevel
+      : null
+
+    const override = this.sessionModelOverrides.get(pathKey(ref.file))
+    let historyModel: string | null = null
+    let historyThinking: ThinkingLevel | null = null
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const message = messages[index]
+      if (!historyModel && message.role === 'assistant' && typeof message.model === 'string' && message.model.trim()) {
+        const spec = typeof message.provider === 'string' && message.provider.trim()
+          ? `${message.provider.trim()}/${message.model.trim()}`
+          : message.model.trim()
+        historyModel = splitRemoteModelSpec(spec)?.key ?? null
+      }
+      if (!historyThinking && isRemoteThinkingLevel(message.thinkingLevel)) {
+        historyThinking = message.thinkingLevel
+      }
+      if (historyModel && historyThinking) break
+    }
+    const defaultModel = this.resolveDefaultModel()
+    let metaModel: string | null = null
+    if (typeof ref.model === 'string' && ref.model.trim()) {
+      const raw = ref.model.trim()
+      const parsed = splitRemoteModelSpec(raw)
+      if (parsed) metaModel = parsed.key
+      else if (defaultModel && defaultModel.endsWith(`/${raw}`)) metaModel = defaultModel
+      else metaModel = raw.slice(0, MAX_REMOTE_MODEL_SPEC_CHARS)
+    }
+
+    const model =
+      liveModel ??
+      (override && 'model' in override
+        ? (override.model === null ? defaultModel : override.model ?? null)
+        : historyModel ?? metaModel ?? defaultModel)
+    const thinkingLevel =
+      liveThinking ??
+      (override && 'thinkingLevel' in override
+        ? (override.thinkingLevel === null ? this.defaultThinkingOrNull() : override.thinkingLevel ?? null)
+        : historyThinking ?? this.defaultThinkingOrNull())
+    return { model, thinkingLevel }
   }
 
   /**
@@ -2596,6 +2908,19 @@ export class RemoteAccessService {
       throw new HttpError(400, `Enter a message up to ${MAX_REMOTE_MESSAGE_CHARS.toLocaleString()} characters.`)
     }
     const images = readRemoteMessageImages(body.images)
+    let parsedModel: { provider: string; modelId: string; key: string } | undefined
+    if (Object.prototype.hasOwnProperty.call(body, 'model') && body.model !== undefined) {
+      const parsed = splitRemoteModelSpec(body.model)
+      if (!parsed) throw new HttpError(400, 'Invalid model specification.')
+      parsedModel = parsed
+    }
+    let parsedThinking: ThinkingLevel | undefined
+    if (Object.prototype.hasOwnProperty.call(body, 'thinkingLevel') && body.thinkingLevel !== undefined) {
+      if (!isRemoteThinkingLevel(body.thinkingLevel)) {
+        throw new HttpError(400, 'Invalid thinking level.')
+      }
+      parsedThinking = body.thinkingLevel
+    }
     const clientGone = this.trackClientGone(response)
 
     const workspace = this.getWorkspace(workspaceId)
@@ -2603,10 +2928,32 @@ export class RemoteAccessService {
       // An empty session id starts a new conversation in the workspace: the
       // scheduled-task draft pattern, with the rekey hand-back so the phone
       // can open the conversation it just created instead of refreshing.
-      await this.sendToNewConversation(response, deviceId, workspace, message, images)
+      await this.sendToNewConversation(
+        response,
+        deviceId,
+        workspace,
+        message,
+        images,
+        parsedModel?.key,
+        parsedThinking
+      )
       return
     }
     const ref = await this.awaitWorkspaceAction(deviceId, workspace, () => this.resolveSession(workspaceId, sessionId))
+    const fileKey = pathKey(ref.file)
+    const storedOverride = this.sessionModelOverrides.get(fileKey)
+    const effectiveModelKey =
+      parsedModel?.key ??
+      (storedOverride && 'model' in storedOverride
+        ? (storedOverride.model === null ? this.resolveDefaultModel() : storedOverride.model)
+        : undefined)
+    const targetModel = effectiveModelKey ? splitRemoteModelSpec(effectiveModelKey) : null
+    const targetThinking =
+      parsedThinking ??
+      (storedOverride && 'thinkingLevel' in storedOverride
+        ? (storedOverride.thinkingLevel === null ? this.defaultThinkingOrNull() : storedOverride.thinkingLevel)
+        : undefined)
+
     const started = await this.awaitSessionAction(
       deviceId,
       ref,
@@ -2614,11 +2961,72 @@ export class RemoteAccessService {
         sessionKey: ref.file,
         cwd: ref.cwd,
         sessionFile: ref.file,
-        customInstructions: this.options.customInstructions(ref.cwd)
+        customInstructions: this.options.customInstructions(ref.cwd),
+        ...(targetModel ? { model: targetModel.key } : {}),
+        ...(targetThinking ? { thinkingLevel: targetThinking } : {})
       })
     )
     if (!started.ok) throw new HttpError(503, started.error ?? 'Pi could not start for this conversation.')
     if (clientGone()) throw new HttpError(499, 'The phone disconnected before the message was sent.')
+
+    if (targetModel || targetThinking) {
+      let liveState: PiState | undefined
+      try {
+        liveState = await this.awaitSessionAction(deviceId, ref, () =>
+          this.options.supervisor.request<PiState>(
+            ref.file,
+            'get_state',
+            {},
+            5_000,
+            { sourceAction: 'remote-get-state', uiSessionId: ref.file }
+          )
+        )
+      } catch (error) {
+        if (error instanceof HttpError) throw error
+        liveState = undefined
+      }
+      const liveModelKey = liveState?.model?.provider && liveState.model.id
+        ? `${liveState.model.provider}/${liveState.model.id}`
+        : undefined
+      if (targetModel && liveModelKey !== targetModel.key) {
+        if (clientGone()) throw new HttpError(499, 'The phone disconnected before the message was sent.')
+        try {
+          await this.awaitSessionAction(deviceId, ref, () =>
+            this.options.supervisor.request(
+              ref.file,
+              'set_model',
+              { provider: targetModel.provider, modelId: targetModel.modelId },
+              10_000,
+              { sourceAction: 'remote-set-model', uiSessionId: ref.file }
+            )
+          )
+        } catch (error) {
+          throw this.sessionActionError(error, 'Pi could not switch the model for this conversation.')
+        }
+      }
+      if (targetThinking && liveState?.thinkingLevel !== targetThinking) {
+        if (clientGone()) throw new HttpError(499, 'The phone disconnected before the message was sent.')
+        try {
+          await this.awaitSessionAction(deviceId, ref, () =>
+            this.options.supervisor.request(
+              ref.file,
+              'set_thinking_level',
+              { level: targetThinking },
+              10_000,
+              { sourceAction: 'remote-set-thinking', uiSessionId: ref.file }
+            )
+          )
+        } catch (error) {
+          throw this.sessionActionError(error, 'Pi could not switch the thinking level for this conversation.')
+        }
+      }
+      const nextOverride: SessionModelOverride = { ...(storedOverride ?? {}) }
+      if (parsedModel) nextOverride.model = parsedModel.key
+      if (parsedThinking) nextOverride.thinkingLevel = parsedThinking
+      if ('model' in nextOverride || 'thinkingLevel' in nextOverride) {
+        this.setSessionModelOverride(fileKey, nextOverride)
+      }
+    }
 
     try {
       await this.awaitSessionAction(
@@ -2640,6 +3048,114 @@ export class RemoteAccessService {
       throw this.sessionActionError(error, 'Pi could not take the message.')
     }
     this.sendJson(response, 200, { ok: true })
+  }
+
+  /**
+   * POST /api/session/model: update the model and/or thinking intensity for one
+   * conversation. Applies immediately to a running runtime; otherwise stores
+   * the validated override to apply when the next message runs.
+   */
+  private async updateSessionModel(
+    request: IncomingMessage,
+    response: ServerResponse,
+    deviceId: string
+  ): Promise<void> {
+    const body = await this.awaitDeviceAction(deviceId, () =>
+      this.readJson(request, MAX_PAIR_BODY_BYTES)
+    )
+    const workspaceId = typeof body.workspaceId === 'string' ? body.workspaceId : ''
+    const sessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : ''
+    const hasModel = Object.prototype.hasOwnProperty.call(body, 'model') && body.model !== undefined
+    const hasThinking =
+      Object.prototype.hasOwnProperty.call(body, 'thinkingLevel') && body.thinkingLevel !== undefined
+    if (!hasModel && !hasThinking) {
+      throw new HttpError(400, 'Specify a model or thinking level.')
+    }
+
+    let requestedModel: { provider: string; modelId: string; key: string } | null | undefined
+    if (hasModel) {
+      if (body.model === null) {
+        requestedModel = null
+      } else {
+        const parsed = splitRemoteModelSpec(body.model)
+        if (!parsed) throw new HttpError(400, 'Invalid model specification.')
+        requestedModel = parsed
+      }
+    }
+
+    let requestedThinking: ThinkingLevel | null | undefined
+    if (hasThinking) {
+      if (body.thinkingLevel === null) {
+        requestedThinking = null
+      } else if (isRemoteThinkingLevel(body.thinkingLevel)) {
+        requestedThinking = body.thinkingLevel
+      } else {
+        throw new HttpError(400, 'Invalid thinking level.')
+      }
+    }
+
+    const workspace = this.getWorkspace(workspaceId)
+    const ref = await this.awaitWorkspaceAction(deviceId, workspace, () =>
+      this.resolveSession(workspaceId, sessionId)
+    )
+
+    const running = this.hasRunningRuntime(ref.file)
+    const applyModel = hasModel
+      ? (requestedModel ?? splitRemoteModelSpec(this.resolveDefaultModel() ?? ''))
+      : null
+    const applyThinking = hasThinking
+      ? (requestedThinking ?? this.defaultThinkingOrNull())
+      : null
+
+    if (running && hasModel && applyModel) {
+      try {
+        await this.awaitSessionAction(deviceId, ref, () =>
+          this.options.supervisor.request(
+            ref.file,
+            'set_model',
+            { provider: applyModel.provider, modelId: applyModel.modelId },
+            10_000,
+            { sourceAction: 'remote-set-model', uiSessionId: ref.file }
+          )
+        )
+      } catch (error) {
+        throw this.sessionActionError(error, 'Pi could not switch the model for this conversation.')
+      }
+    }
+    if (running && hasThinking && applyThinking) {
+      try {
+        await this.awaitSessionAction(deviceId, ref, () =>
+          this.options.supervisor.request(
+            ref.file,
+            'set_thinking_level',
+            { level: applyThinking },
+            10_000,
+            { sourceAction: 'remote-set-thinking', uiSessionId: ref.file }
+          )
+        )
+      } catch (error) {
+        throw this.sessionActionError(
+          error,
+          'Pi could not switch the thinking level for this conversation.'
+        )
+      }
+    }
+
+    const fileKey = pathKey(ref.file)
+    const nextOverride: SessionModelOverride = { ...(this.sessionModelOverrides.get(fileKey) ?? {}) }
+    if (hasModel) nextOverride.model = requestedModel ? requestedModel.key : null
+    if (hasThinking) nextOverride.thinkingLevel = requestedThinking ?? null
+    this.setSessionModelOverride(fileKey, nextOverride)
+
+    const resolved = await this.resolveSessionModelInfo(deviceId, ref)
+    this.requireActiveSession(deviceId, ref)
+    this.sendJson(response, 200, {
+      ok: true,
+      model: hasModel ? (requestedModel ? requestedModel.key : this.resolveDefaultModel()) : resolved.model,
+      thinkingLevel: hasThinking
+        ? (requestedThinking ?? this.defaultThinkingOrNull())
+        : resolved.thinkingLevel
+    })
   }
 
   /** POST /api/stop: the same deliberate stop the desktop's session bar performs. */
@@ -2776,7 +3292,9 @@ export class RemoteAccessService {
     deviceId: string,
     workspace: ReturnType<RemoteAccessService['getWorkspace']>,
     message: string,
-    images: ImageContent[]
+    images: ImageContent[],
+    model?: string,
+    thinkingLevel?: ThinkingLevel
   ): Promise<void> {
     this.requireActiveDevice(deviceId)
     this.requireActiveWorkspace(workspace.id, workspace.path)
@@ -2787,7 +3305,9 @@ export class RemoteAccessService {
       const started = await this.options.supervisor.ensure({
         sessionKey: draftKey,
         cwd: workspace.path,
-        customInstructions: this.options.customInstructions(workspace.path)
+        customInstructions: this.options.customInstructions(workspace.path),
+        ...(model ? { model } : {}),
+        ...(thinkingLevel ? { thinkingLevel } : {})
       })
       if (!started.ok) throw new HttpError(503, started.error ?? 'Pi could not start for this conversation.')
       if (clientGone()) throw new HttpError(499, 'The phone disconnected before the message was sent.')
@@ -2818,6 +3338,12 @@ export class RemoteAccessService {
       const file = await rekey.promise
       let newSessionId: string | null = null
       if (file) {
+        if (model || thinkingLevel) {
+          this.setSessionModelOverride(pathKey(file), {
+            ...(model ? { model } : {}),
+            ...(thinkingLevel ? { thinkingLevel } : {})
+          })
+        }
         const listed = await this.awaitWorkspaceAction(deviceId, workspace, () =>
           listSessions(workspace.path, undefined, { reuse: true })
         )

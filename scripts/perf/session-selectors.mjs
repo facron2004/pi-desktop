@@ -9,13 +9,15 @@ const build = buildSync({
       export { findSessionMeta, sessionByFile } from './live-sessions'
       export { trayConversations } from './tray-conversations'
       export { deliverablesOfTurn } from './task-panel'
+      export { fileChangeTools } from './changes'
+      export { applyEvent } from './thread'
     `,
     resolveDir: path.resolve('src/renderer/src/lib')
   },
   alias: { '@shared': path.resolve('src/shared') },
   bundle: true, format: 'esm', platform: 'node', write: false
 })
-const { findSessionMeta, sessionByFile, trayConversations, deliverablesOfTurn } = await import(
+const { findSessionMeta, sessionByFile, trayConversations, deliverablesOfTurn, fileChangeTools, applyEvent } = await import(
   'data:text/javascript;base64,' + Buffer.from(build.outputFiles[0].contents).toString('base64')
 )
 
@@ -73,7 +75,19 @@ const coldTrayUs = trayRefreshUs(true)
 const deltaTrayUs = trayRefreshUs(false)
 const holderUs = medianUs(i => findSessionMeta(keys[i % 4], sessions, idle) === expected[i % 4], 4)
 const exactUs = medianUs(i => sessionByFile(sessions, keys[i % 4]) === expected[i % 4], 4)
+// Prompt setup used to look up even a draft or a live thread by scanning
+// disk metadata. Time the remaining disk-only case, alternating older rows.
+const older = sessions.slice(-32)
+const scanPromptUs = medianUs(i => {
+  const row = older[i % older.length]
+  return sessions.find(entry => entry.file === row.file) === row
+})
+const indexedPromptUs = medianUs(i => {
+  const row = older[i % older.length]
+  return sessionByFile(sessions, row.file) === row
+})
 const tools = Array.from({ length: 2000 }, (_, i) => ({
+  id: 'write-' + i, toolCallId: 'write-' + i, order: i,
   kind: 'tool', toolName: 'write', status: 'ok', timestamp: i,
   args: { path: `E:/work/src/group-${i}/index.ts` }
 }))
@@ -81,6 +95,59 @@ const deliverablesUs = medianUs(() => {
   const rows = deliverablesOfTurn(tools, 'E:/work')
   return rows.length === tools.length && rows.at(-1).dir === 'src/group-1999'
 })
+
+// Each update carries new child details, which used to invalidate the rail's
+// entire list. Feed both paths the same snapshots, once each. The initial list
+// is already visible. Exclude event reduction, rendering and the initial build.
+function childProgress(files) {
+  const base = applyEvent(files, {
+    type: 'tool_execution_start', toolCallId: 'child', toolName: 'subagent', args: { task: 'review' }
+  })
+  const initial = fileChangeTools(base)
+  const rows = deliverablesOfTurn(initial, 'E:/work')
+  const samples = []
+  const updates = 64
+  let rebuilds = 0
+  for (let round = 0; round < 9; round++) {
+    let current = base
+    const frames = Array.from({ length: updates }, (_, i) => {
+      current = applyEvent(current, {
+        type: 'tool_execution_update', toolCallId: 'child', toolName: 'subagent',
+        partialResult: { content: [], details: { results: [{ status: 'running', turns: i }] } }
+      })
+      return current
+    })
+    assert.equal(new Set(frames).size, updates)
+    let projected = initial
+    let visible = rows
+    let start = performance.now()
+    for (const frame of frames) {
+      const next = fileChangeTools(frame)
+      if (next !== projected) {
+        projected = next
+        visible = deliverablesOfTurn(next, 'E:/work')
+        rebuilds++
+      }
+    }
+    const reuseUs = (performance.now() - start) * 1000 / updates
+    start = performance.now()
+    let previous
+    for (const frame of frames) {
+      previous = deliverablesOfTurn(frame.filter(item => item.kind === 'tool'), 'E:/work')
+    }
+    const fullUs = (performance.now() - start) * 1000 / updates
+    assert.deepEqual(visible, previous)
+    samples.push({ reuseUs, fullUs })
+  }
+  const median = key => samples.map(s => s[key]).sort((a, b) => a - b)[4]
+  const fullUs = median('fullUs')
+  const reuseUs = median('reuseUs')
+  return {
+    files: files.length, updates, rounds: samples.length, rebuilds,
+    fullUs: +fullUs.toFixed(3), reuseUs: +reuseUs.toFixed(3), speedup: Math.round(fullUs / reuseUs)
+  }
+}
+const progress = [childProgress(tools.slice(0, 40)), childProgress(tools)]
 
 // Count path reads separately so instrumentation doesn't affect timings.
 let reads = 0
@@ -94,5 +161,6 @@ const lookupReads = reads
 reads = 0
 trayConversations(tracked, streaming)
 console.log(JSON.stringify({
-  size, coldTrayUs, deltaTrayUs, warmTrayUs, holderUs, exactUs, deliverablesUs, lookupReads, trayReads: reads
+  size, coldTrayUs, deltaTrayUs, warmTrayUs, holderUs, exactUs, scanPromptUs, indexedPromptUs,
+  deliverablesUs, progress, lookupReads, trayReads: reads
 }))

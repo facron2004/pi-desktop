@@ -13,16 +13,42 @@
  */
 import { useEffect } from 'react'
 
+/** Keyboards shrink `visualViewport.height` by far more than browser chrome bars. */
+const KEYBOARD_OPEN_THRESHOLD_PX = 120
+
 export function useAppViewportHeight(): void {
   useEffect(() => {
     const viewport = window.visualViewport
     if (!viewport) return
     const root = document.documentElement
+    let lastHeight = -1
+    let lastTop = -1
+    let lastKeyboardOpen: boolean | null = null
     const apply = (): void => {
       const height = Math.round(viewport.height)
-      if (height > 0) root.style.setProperty('--m-viewport-h', `${height}px`)
+      if (height > 0 && height !== lastHeight) {
+        lastHeight = height
+        root.style.setProperty('--m-viewport-h', `${height}px`)
+      }
       const top = Math.max(0, Math.round(viewport.offsetTop))
-      root.style.setProperty('--m-viewport-top', `${top}px`)
+      if (top !== lastTop) {
+        lastTop = top
+        root.style.setProperty('--m-viewport-top', `${top}px`)
+      }
+      // When the virtual keyboard is open, `visualViewport.height` already sits
+      // flush above the keyboard: adding `env(safe-area-inset-bottom)` (~34px on
+      // notched iPhones) would leave a dead gap above the keys.
+      const keyboardOpen = height > 0 && window.innerHeight - height > KEYBOARD_OPEN_THRESHOLD_PX
+      if (keyboardOpen !== lastKeyboardOpen) {
+        lastKeyboardOpen = keyboardOpen
+        if (keyboardOpen) {
+          root.style.setProperty('--m-composer-bottom', '0px')
+          root.dataset.keyboardOpen = 'true'
+        } else {
+          root.style.removeProperty('--m-composer-bottom')
+          delete root.dataset.keyboardOpen
+        }
+      }
     }
     apply()
     viewport.addEventListener('resize', apply)
@@ -35,6 +61,8 @@ export function useAppViewportHeight(): void {
       viewport.removeEventListener('scroll', apply)
       root.style.removeProperty('--m-viewport-h')
       root.style.removeProperty('--m-viewport-top')
+      root.style.removeProperty('--m-composer-bottom')
+      delete root.dataset.keyboardOpen
     }
   }, [])
 }

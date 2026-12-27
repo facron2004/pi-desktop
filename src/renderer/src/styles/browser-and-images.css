@@ -143,6 +143,9 @@
   flex: 1 1 auto;
   min-height: 0;
   background: var(--surface-canvas);
+  /* A ring belongs to the page it marks: one drawn around an element scrolled
+     just out of view must not paint over the address bar above it. */
+  overflow: hidden;
 }
 
 .browser-pane__view webview {
@@ -151,6 +154,104 @@
   width: 100%;
   height: 100%;
   border: 0;
+}
+
+/* The agent's presence in this page. Two marks, one idea: the pane breathes
+   while the agent is working in it, and each action flashes a ring where it
+   landed. Both are pointer-inert, so a page under them is still the reader's,
+   and neither takes an accessible name — the transcript already says what the
+   agent did, and this only says where. */
+.browser-pane--agent::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 58%, transparent),
+    inset 0 0 0 4px color-mix(in srgb, var(--accent) 10%, transparent),
+    inset 0 0 30px -6px color-mix(in srgb, var(--accent) 70%, transparent);
+  animation: browser-agent-breathe 2400ms ease-in-out infinite;
+}
+
+@keyframes browser-agent-breathe {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+
+  50% {
+    opacity: 1;
+  }
+}
+
+/* The ring is the element's own box, so a ring reads as "this element, just
+   now" even when the target is a whole table or a 16px icon. */
+.browser-pane__agent-ring {
+  position: absolute;
+  z-index: 3;
+  border-radius: 6px;
+  pointer-events: none;
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--accent) 85%, transparent),
+    0 0 0 6px color-mix(in srgb, var(--accent) 18%, transparent),
+    0 0 22px 2px color-mix(in srgb, var(--accent) 32%, transparent);
+  animation: browser-agent-flash 1200ms ease-out forwards;
+}
+
+@keyframes browser-agent-flash {
+  0% {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+
+  12% {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  70% {
+    opacity: 1;
+  }
+
+  100% {
+    opacity: 0;
+  }
+}
+
+.browser-pane__agent-chip {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 8px);
+  transform: translateX(-50%);
+  padding: 1px 8px;
+  border-radius: var(--r-full);
+  background: var(--accent);
+  color: var(--accent-contrast);
+  font-size: var(--text-assist);
+  line-height: 1.5;
+  white-space: nowrap;
+  box-shadow: var(--shadow-sm);
+}
+
+/* A target close to the top of the page has no room above it: the chip moves
+   under the ring instead of being clipped by the pane. */
+.browser-pane__agent-ring[data-chip='below'] .browser-pane__agent-chip {
+  top: calc(100% + 8px);
+  bottom: auto;
+}
+
+/* Motion here is decoration, not information: the ring still appears and still
+   leaves (the component unmounts it), it just does not breathe or scale. */
+@media (prefers-reduced-motion: reduce) {
+  .browser-pane--agent::after {
+    animation: none;
+  }
+
+  .browser-pane__agent-ring {
+    animation: none;
+    opacity: 1;
+  }
 }
 
 .browser-pane__note {

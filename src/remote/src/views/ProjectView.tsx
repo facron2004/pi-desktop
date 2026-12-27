@@ -1,8 +1,14 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type * as React from 'react'
-import { MessageSquarePlus, RefreshCw } from 'lucide-react'
+import { AlertCircle, ArrowDown, FolderX, MessageSquarePlus, RefreshCw } from 'lucide-react'
 import { AppBar } from '../components/AppBar'
 import { Composer } from '../components/Composer'
+import {
+  formatModelLabel,
+  formatThinkingLabel,
+  RemoteMachinePill,
+  resolveModelOption
+} from '../components/RemoteMachinePill'
 import { SessionRow } from '../components/SessionRow'
 import {
   clearAttachments,
@@ -30,6 +36,12 @@ const PROJECT_PAGE_ROWS = 40
  */
 const ProjectComposer = memo(function ProjectComposer({ workspaceId }: { workspaceId: string }) {
   const startError = useAppStore((state) => state.startConversationErrors[workspaceId] ?? '')
+  const models = useAppStore((state) => state.models)
+  const defaultModel = useAppStore((state) => state.defaultModel)
+  const defaultThinkingLevel = useAppStore((state) => state.defaultThinkingLevel)
+  const selectedModel = useAppStore((state) => state.selectedModel)
+  const selectedThinkingLevel = useAppStore((state) => state.selectedThinkingLevel)
+  const openSheet = useAppStore((state) => state.openSheet)
   const setDraft = useAppStore((state) => state.setDraft)
   const startConversation = useAppStore((state) => state.startConversation)
 
@@ -44,6 +56,14 @@ const ProjectComposer = memo(function ProjectComposer({ workspaceId }: { workspa
     setImages(loadAttachments(draftKey))
     setAttachError('')
   }, [draftKey])
+
+  const effectiveModelKey = selectedModel ?? defaultModel
+  const activeModel = resolveModelOption(effectiveModelKey, models)
+  const effectiveThinking =
+    selectedThinkingLevel !== 'default' ? selectedThinkingLevel : defaultThinkingLevel
+  const modelLabel = formatModelLabel(effectiveModelKey, models)
+  const thinkingLabel = formatThinkingLabel(effectiveThinking)
+  const thinkingDisabled = activeModel ? !activeModel.reasoning : false
 
   const text = draft.trim()
   const canSend = text.length > 0 && !busy
@@ -109,6 +129,16 @@ const ProjectComposer = memo(function ProjectComposer({ workspaceId }: { workspa
         attachError={attachError}
         placeholder="在这个项目里做什么？"
         inputId="remote-newchat"
+        aboveDock={
+          <div className="m-dock-pills">
+            <RemoteMachinePill />
+          </div>
+        }
+        modelLabel={modelLabel}
+        thinkingLabel={thinkingLabel}
+        thinkingDisabled={thinkingDisabled}
+        onPickModel={() => openSheet('model')}
+        onPickThinking={() => openSheet('thinking')}
       />
       {startError ? (
         <p className="m-conv__error" role="alert">
@@ -196,6 +226,9 @@ export function ProjectView({ workspaceId }: ProjectViewProps): React.JSX.Elemen
         <AppBar title="项目" subtitle="已移除" onBack={goBack} />
         <div className="m-scroll">
           <div className="m-list__state" role="alert">
+            <span className="m-list__state-icon" aria-hidden="true">
+              <FolderX size={20} />
+            </span>
             <p className="m-list__state-title">这个项目不存在或已被移除</p>
             <p>它可能已经在电脑上删除了，或者这台手机连接的是另一台电脑。</p>
             <button
@@ -210,6 +243,8 @@ export function ProjectView({ workspaceId }: ProjectViewProps): React.JSX.Elemen
       </>
     )
   }
+
+  const busyRefreshing = loading || activityLoading || refresh.refreshing
 
   return (
     <>
@@ -227,10 +262,16 @@ export function ProjectView({ workspaceId }: ProjectViewProps): React.JSX.Elemen
           <button
             type="button"
             className="m-bar__icon"
-            aria-label="刷新"
+            aria-label={busyRefreshing ? '正在刷新' : '刷新'}
+            aria-busy={busyRefreshing || undefined}
+            disabled={busyRefreshing}
             onClick={() => void refreshProject(workspaceId)}
           >
-            <RefreshCw size={18} aria-hidden="true" />
+            <RefreshCw
+              size={18}
+              className={busyRefreshing ? 'm-icon-spin' : undefined}
+              aria-hidden="true"
+            />
           </button>
         }
       />
@@ -244,16 +285,28 @@ export function ProjectView({ workspaceId }: ProjectViewProps): React.JSX.Elemen
         onTouchCancel={refresh.onTouchCancel}
       >
         {refresh.refreshing ? <div className="m-ptreload__bar" role="progressbar" aria-label="正在刷新" /> : null}
-        {refresh.pull > 0 ? (
-          <div className="m-ptreload" style={{ height: refresh.pull }} data-ready={refresh.ready ? 'true' : 'false'} aria-hidden="true">
-            <span className="m-ptreload__label">{refresh.ready ? '松开刷新' : '下拉刷新'}</span>
-          </div>
-        ) : null}
+        <div
+          className="m-ptreload"
+          style={{ height: refresh.pull }}
+          data-dragging={refresh.dragging ? 'true' : undefined}
+          data-ready={refresh.ready ? 'true' : 'false'}
+          aria-hidden="true"
+        >
+          {refresh.pull > 0 ? (
+            <span className="m-ptreload__label">
+              <ArrowDown size={14} className="m-ptreload__arrow" aria-hidden="true" />
+              {refresh.ready ? '松开刷新' : '下拉刷新'}
+            </span>
+          ) : null}
+        </div>
 
         <ProjectComposer workspaceId={workspaceId} />
 
         {error && rows.length === 0 ? (
           <div className="m-list__state" role="alert">
+            <span className="m-list__state-icon" aria-hidden="true">
+              <AlertCircle size={20} />
+            </span>
             <p className="m-list__state-title">无法加载对话</p>
             <p>{error}</p>
             <button type="button" className="m-list__retry" onClick={() => void refreshProject(workspaceId)}>
@@ -268,13 +321,18 @@ export function ProjectView({ workspaceId }: ProjectViewProps): React.JSX.Elemen
           </div>
         ) : rows.length === 0 ? (
           <div className="m-list__state">
-            <MessageSquarePlus size={22} aria-hidden="true" />
+            <span className="m-list__state-icon" aria-hidden="true">
+              <MessageSquarePlus size={20} />
+            </span>
             <p className="m-list__state-title">这个项目还没有对话</p>
             <p>在上面写下第一句，Pi 会在这个项目里开始。</p>
           </div>
         ) : (
           <section className="m-section">
-            <h2 className="m-section__head">对话</h2>
+            <h2 className="m-section__head">
+              对话
+              <span className="m-section__count">{rows.length}</span>
+            </h2>
             <div className="m-list">
               {shown.map((session) => {
                 const run = runsBySession.get(session.id)

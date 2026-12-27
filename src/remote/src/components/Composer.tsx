@@ -1,5 +1,6 @@
+import type { ReactNode } from 'react'
 import { useLayoutEffect, useRef } from 'react'
-import { ArrowUp, ImagePlus, Square, X } from 'lucide-react'
+import { ArrowUp, Plus, Square, X } from 'lucide-react'
 import { countComposerBreaks } from '@renderer/lib/composer-input'
 import type { DraftImage } from '../lib/attachments'
 
@@ -27,6 +28,16 @@ interface ComposerProps {
   picking?: boolean
   /** Why the last pick could not take every picture, shown over the box. */
   attachError?: string
+  /** Floating pill strip rendered directly above the composer card. */
+  aboveDock?: ReactNode
+  /** Compact model selector label rendered inside the composer toolbar. */
+  modelLabel?: string
+  /** Compact thinking intensity label rendered next to the model selector. */
+  thinkingLabel?: string
+  /** True when the active model does not support reasoning intensity. */
+  thinkingDisabled?: boolean
+  onPickModel?: () => void
+  onPickThinking?: () => void
   /** The textarea's id; the project page keeps its own name for the audit. */
   inputId?: string
 }
@@ -65,6 +76,12 @@ export function Composer({
   onRemoveImage,
   picking,
   attachError,
+  aboveDock,
+  modelLabel,
+  thinkingLabel,
+  thinkingDisabled,
+  onPickModel,
+  onPickThinking,
   inputId = 'remote-composer'
 }: ComposerProps) {
   const ref = useRef<HTMLTextAreaElement>(null)
@@ -117,6 +134,14 @@ export function Composer({
         ? '发送中…'
         : '发送'
 
+  const hasModel = Boolean(modelLabel && onPickModel)
+  const hasThinking = Boolean(thinkingLabel && onPickThinking)
+  const thinkingActive =
+    !thinkingDisabled &&
+    Boolean(thinkingLabel) &&
+    thinkingLabel !== '默认' &&
+    thinkingLabel !== 'default'
+
   return (
     <form
       className="m-composer"
@@ -126,61 +151,34 @@ export function Composer({
         if (!stopMode) press()
       }}
     >
+      {aboveDock ? <div className="m-composer__above">{aboveDock}</div> : null}
       {attachError ? (
         <p className="m-composer__attach-error" role="alert">
           {attachError}
         </p>
       ) : null}
-      {attached.length > 0 ? (
-        <div className="m-composer__attachments" aria-label="已附加的图片">
-          {attached.map((image) => (
-            <span className="m-composer__attachment" key={image.id}>
-              <img
-                src={`data:${image.mimeType};base64,${image.data}`}
-                alt="附加的图片"
-                width={48}
-                height={48}
-              />
-              <button
-                type="button"
-                className="m-composer__attachment-remove"
-                aria-label="移除这张图片"
-                onClick={() => onRemoveImage?.(image.id)}
-              >
-                <X size={11} aria-hidden="true" />
-              </button>
-            </span>
-          ))}
-        </div>
-      ) : null}
       <div className="m-composer__field">
-        {onAddImages ? (
-          <>
-            <button
-              type="button"
-              className="m-composer__attach"
-              aria-label={picking ? '正在处理图片…' : '添加图片'}
-              aria-busy={picking || undefined}
-              disabled={picking || disabled || attached.length >= 3}
-              onClick={() => fileRef.current?.click()}
-            >
-              {picking ? <span className="m-spinner" /> : <ImagePlus size={20} aria-hidden="true" />}
-            </button>
-            <input
-              ref={fileRef}
-              className="m-composer__file"
-              type="file"
-              accept="image/*"
-              multiple
-              tabIndex={-1}
-              aria-hidden="true"
-              onChange={(event) => {
-                const files = Array.from(event.currentTarget.files ?? [])
-                event.currentTarget.value = ''
-                if (files.length > 0) onAddImages(files)
-              }}
-            />
-          </>
+        {attached.length > 0 ? (
+          <div className="m-composer__attachments" aria-label="已附加的图片">
+            {attached.map((image) => (
+              <span className="m-composer__attachment" key={image.id}>
+                <img
+                  src={`data:${image.mimeType};base64,${image.data}`}
+                  alt="附加的图片"
+                  width={48}
+                  height={48}
+                />
+                <button
+                  type="button"
+                  className="m-composer__attachment-remove"
+                  aria-label="移除这张图片"
+                  onClick={() => onRemoveImage?.(image.id)}
+                >
+                  <X size={11} aria-hidden="true" />
+                </button>
+              </span>
+            ))}
+          </div>
         ) : null}
         <textarea
           ref={ref}
@@ -201,25 +199,95 @@ export function Composer({
             }
           }}
         />
-        <button
-          type={stopMode ? 'button' : 'submit'}
-          className="m-composer__send"
-          data-send
-          data-stop={stopMode ? 'true' : undefined}
-          disabled={stopMode ? stopping || !onStop : !canSend}
-          aria-busy={pressed || undefined}
-          aria-label={label}
-          title={label}
-          onClick={stopMode ? press : undefined}
-        >
-          {pressed ? (
-            <span className="m-spinner m-spinner--dark" />
-          ) : stopMode ? (
-            <Square size={12} fill="currentColor" strokeWidth={0} />
-          ) : (
-            <ArrowUp size={19} strokeWidth={2.4} />
-          )}
-        </button>
+        <div className="m-composer__toolbar">
+          <div className="m-composer__toolbar-left">
+            {onAddImages ? (
+              <>
+                <button
+                  type="button"
+                  className="m-composer__attach"
+                  aria-label={picking ? '正在处理图片…' : '添加图片'}
+                  aria-busy={picking || undefined}
+                  disabled={picking || disabled || attached.length >= 3}
+                  onClick={() => fileRef.current?.click()}
+                >
+                  {picking ? (
+                    <span className="m-spinner" />
+                  ) : (
+                    <Plus size={22} strokeWidth={1.85} aria-hidden="true" />
+                  )}
+                </button>
+                <input
+                  ref={fileRef}
+                  className="m-composer__file"
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  tabIndex={-1}
+                  aria-hidden="true"
+                  onChange={(event) => {
+                    const files = Array.from(event.currentTarget.files ?? [])
+                    event.currentTarget.value = ''
+                    if (files.length > 0) onAddImages(files)
+                  }}
+                />
+              </>
+            ) : null}
+          </div>
+          <div className="m-composer__toolbar-right">
+            {hasModel ? (
+              <button
+                type="button"
+                className="m-composer__picker m-composer__picker--model"
+                data-composer-model
+                disabled={disabled}
+                aria-label={`选择模型：${modelLabel}`}
+                title={modelLabel}
+                onClick={onPickModel}
+              >
+                <span className="m-composer__picker-label">{modelLabel}</span>
+              </button>
+            ) : null}
+            {hasThinking ? (
+              <button
+                type="button"
+                className="m-composer__picker m-composer__picker--thinking"
+                data-composer-thinking
+                data-active={thinkingActive ? 'true' : undefined}
+                data-muted={thinkingDisabled ? 'true' : undefined}
+                disabled={disabled || thinkingDisabled}
+                aria-label={
+                  thinkingDisabled
+                    ? '当前模型不支持思考强度调节'
+                    : `选择思考强度：${thinkingLabel}`
+                }
+                title={thinkingDisabled ? '当前模型不支持思考强度调节' : thinkingLabel}
+                onClick={onPickThinking}
+              >
+                <span className="m-composer__picker-label">{thinkingLabel}</span>
+              </button>
+            ) : null}
+            <button
+              type={stopMode ? 'button' : 'submit'}
+              className="m-composer__send"
+              data-send
+              data-stop={stopMode ? 'true' : undefined}
+              disabled={stopMode ? stopping || !onStop : !canSend}
+              aria-busy={pressed || undefined}
+              aria-label={label}
+              title={label}
+              onClick={stopMode ? press : undefined}
+            >
+              {pressed ? (
+                <span className="m-spinner m-spinner--dark" />
+              ) : stopMode ? (
+                <Square size={12} fill="currentColor" strokeWidth={0} />
+              ) : (
+                <ArrowUp size={19} strokeWidth={2.4} />
+              )}
+            </button>
+          </div>
+        </div>
       </div>
     </form>
   )

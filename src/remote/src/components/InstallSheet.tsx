@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type * as React from 'react'
-import { CircleCheck, Smartphone } from 'lucide-react'
+import { CircleCheck, Info, Smartphone } from 'lucide-react'
 import { Sheet } from './Sheet'
 import {
   androidShortcutSteps,
@@ -98,6 +98,7 @@ export function InstallSheet(): React.JSX.Element {
 
         {kind === 'android-shortcut' ? (
           <p className="m-sheet__warn">
+            <Info size={14} aria-hidden="true" />
             <span>局域网 HTTP 页面无法得到独立窗口；在电脑的远程访问设置里开启公共隧道（HTTPS）后即可完整安装。</span>
           </p>
         ) : null}

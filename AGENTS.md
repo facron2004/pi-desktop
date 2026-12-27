@@ -6662,6 +6662,33 @@ the same page. The panel mounts at `about:blank` when a tool opens it before it
 has a URL; `isAllowedWebviewUrl` admits exactly that one non-http document (an
 opaque blank page with no bridge), and every other `about:` address is refused.
 
+**The page the agent works in says so.** A page changing under the reader's eyes
+with no sign of who changed it reads as the app moving on its own, so the pane
+carries two marks: it breathes while the agent is driving it, and each action
+flashes a ring where it landed. Both come from `browser:activity`, sent by
+`BrowserUseService` after every action — a failed one too, because an attempt
+the page refused is still the agent working in the browser — carrying the
+action's name, the target that ran it, and the element's box in the page's own
+CSS pixels. `click`, `type` and `press` measure that box inside their own
+evaluation, after `scrollIntoView` and before the page can react, so the ring
+describes the element that was touched rather than whatever replaced it. An
+action with no element (`open`, `reload`, `scroll`, `snapshot`) lights the pane
+and draws nothing; a hidden element (0×0) or one that left the document is "no
+target", not a point at the origin. Only `in-app` reaches this pane — a Chrome or
+Edge window is a window of its own, and a glow here would point at a page
+nothing touched. The marks are ink, never controls: a generated `::after` layer
+for the breathe, and an absolutely positioned ring inside `.browser-pane__view`
+(clipped to it, `pointer-events: none`, `aria-hidden`, no Tab stop) whose chip
+flips under the ring when the target is too close to the top to label above it.
+`prefers-reduced-motion` keeps the appearance and drops the breathing and the
+scale. The box is the page's rect times the zoom the pane applied
+(`lib/browser-agent.ts`), and the light is a five-second tail so one burst reads
+as one visit; `tests/browser-agent-hint.test.ts` holds the arithmetic, the
+chip's translations, the announcement (with a target, without one, and on a
+failure) and the declarations, and `output/audit/check-agent-ring.mjs` draws it
+over a real `<webview>` in the built app to prove the ring lands on the box and
+paints above the guest.
+
 `auto`, `chrome` and `edge` are the other half: a shipped Chrome or Edge with
 an **isolated automation profile** under
 `<userData>/browser-use/<engine>-profile`, driven over the Chrome DevTools

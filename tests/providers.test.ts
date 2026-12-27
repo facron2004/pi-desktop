@@ -6,6 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'no
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { enrichModels, parseModel } from '../src/main/providers/metadata'
 import {
   fetchProviderModels,
@@ -633,6 +634,68 @@ test('401 failures redact secrets and HTTP 200 HTML or unrelated JSON never coun
     assert.equal(result.ok, false)
     assert.equal(result.error?.includes('private-secret-key'), false)
   }
+})
+
+test('only the active bundled API is warmed, once, with no provider calls', async () => {
+  const cli = path.resolve('test bundle', 'cli.js')
+  const folder = path.join(path.dirname(cli), 'chunks')
+  const imported: string[] = []
+  const entries = [
+    'openai-completions-ABC12345.js', 'openai-codex-responses-XYZ12345.js',
+    'openai-responses-ABC12345.js', 'openai-responses-DEF12345.js',
+    'openai-completions-local.js', 'google-generative-ai-XYZ12345.js', 'other-ABC12345.js'
+  ]
+  const load = async (name: string) => {
+    if (name === 'node:path') return path
+    if (name === 'node:url') return { pathToFileURL }
+    if (name === 'node:fs/promises') return {
+      readdir: async (dir: string) => {
+        assert.equal(dir, folder)
+        return entries.map(name => ({ name, isFile: () => !name.startsWith('google-') }))
+      }
+    }
+    imported.push(name)
+    if (name.includes('codex')) throw new Error('optional module unavailable')
+  }
+  const timers = new Set<() => void>()
+  const flush = async () => {
+    for (const fire of timers) fire()
+    timers.clear()
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  function register(entry: string) {
+    const hooks = new Map<string, (event: unknown, ctx?: unknown) => unknown>()
+    const source = providerControlsExtension().replace('export default function', 'return function')
+      .replaceAll('import(', 'load(')
+    const install = new Function('process', 'load', 'setTimeout', 'clearTimeout', source)({
+      argv: ['node', entry], env: { PI_DESKTOP_BUNDLED_CLI: cli }
+    }, load, (fire: () => void) => {
+      timers.add(fire)
+      return Object.assign(fire, { unref() {} })
+    }, (fire: () => void) => timers.delete(fire))
+    install({ on: hooks.set.bind(hooks), registerCommand() {} })
+    return hooks
+  }
+  assert.equal(register('custom.js').size, 0)
+  const hooks = register(cli)
+  const start = hooks.get('session_start')!
+  const select = hooks.get('model_select')!
+  for (const stop of ['before_agent_start', 'session_shutdown']) {
+    start({}, { model: { api: 'openai-completions' } })
+    hooks.get(stop)!({})
+    await flush()
+    assert.equal(imported.length, 0)
+  }
+  assert.equal(start({}, { model: { api: 'openai-completions' } }), undefined)
+  await flush()
+  for (const api of ['openai-completions', 'openai-responses', 'other', '../other', 'google-generative-ai']) {
+    select({ model: { api } })
+    await flush()
+  }
+  assert.deepEqual(imported, [pathToFileURL(path.join(folder, entries[0])).href])
+  assert.equal(select({ model: { api: 'openai-codex-responses' } }), undefined)
+  await flush()
+  assert.equal(imported[1], pathToFileURL(path.join(folder, entries[1])).href)
 })
 
 test('the provider reload command is idle-only and refreshes Pi without starting inference', async () => {

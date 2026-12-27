@@ -24,6 +24,10 @@ export function PairView() {
     void connectPairing(secret)
   }, [secret, connectPairing])
 
+  const isHttps = typeof window !== 'undefined' && window.location.protocol === 'https:'
+  const host = typeof window !== 'undefined' ? window.location.host : ''
+  const targetMeta = `Pi Desktop · ${isHttps ? 'HTTPS' : '局域网'}${host ? ` · ${host}` : ''}`
+
   return (
     <main className="m-pair">
       <div className="m-pair__brand">
@@ -34,6 +38,7 @@ export function PairView() {
       <h1>{pairing ? '正在连接…' : pairError ? '连接失败' : '连接到工作电脑'}</h1>
       <p
         className="m-pair__lead"
+        data-error={pairError ? 'true' : undefined}
         role={pairing ? 'status' : pairError ? 'alert' : undefined}
       >
         {pairing
@@ -47,9 +52,13 @@ export function PairView() {
         <span className="m-pair__device-icon" aria-hidden="true"><Monitor size={20} /></span>
         <span className="m-pair__device-body">
           <strong>工作电脑</strong>
-          <small>Pi Desktop · 局域网</small>
+          <small>{targetMeta}</small>
         </span>
-        <span className={pairing ? 'm-dot m-dot--live' : 'm-dot'} aria-hidden="true" />
+        {pairing ? (
+          <span className="m-spinner" aria-hidden="true" />
+        ) : (
+          <span className={pairError ? 'm-dot m-dot--danger' : 'm-dot'} aria-hidden="true" />
+        )}
       </div>
 
       {secret && (pairError || !pairing) ? (
@@ -62,16 +71,25 @@ export function PairView() {
       {!secret ? (
         <ol className="m-pair__steps">
           <li>
-            <span className="m-pair__step-icon" aria-hidden="true"><Wifi size={16} /></span>
-            手机与电脑连在同一个 Wi-Fi；不在同一网络时，两边都登录 Tailscale，或由电脑开启公共隧道
+            <span className="m-pair__step-icon" aria-hidden="true"><Wifi size={15} /></span>
+            <span className="m-pair__step-text">
+              <span className="m-pair__step-num">步骤 1</span>
+              <span>手机与电脑连在同一 Wi-Fi；跨网络时双方登录 Tailscale，或在电脑开启公共隧道</span>
+            </span>
           </li>
           <li>
-            <span className="m-pair__step-icon" aria-hidden="true"><Monitor size={16} /></span>
-            电脑上打开 Pi Desktop → 设置 → 远程访问，并启用
+            <span className="m-pair__step-icon" aria-hidden="true"><Monitor size={15} /></span>
+            <span className="m-pair__step-text">
+              <span className="m-pair__step-num">步骤 2</span>
+              <span>在电脑打开 Pi Desktop → 设置 → 远程访问，并启用服务</span>
+            </span>
           </li>
           <li>
-            <span className="m-pair__step-icon" aria-hidden="true"><ScanLine size={16} /></span>
-            用手机扫描「配对码」二维码，或打开电脑上显示的地址
+            <span className="m-pair__step-icon" aria-hidden="true"><ScanLine size={15} /></span>
+            <span className="m-pair__step-text">
+              <span className="m-pair__step-num">步骤 3</span>
+              <span>扫描电脑上的「配对码」二维码，或直接打开显示的访问地址</span>
+            </span>
           </li>
         </ol>
       ) : null}

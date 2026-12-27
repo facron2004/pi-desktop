@@ -19,6 +19,7 @@
   --m-bg-sunken: #0a0b0d;
   --m-surface: #1b1c21;
   --m-surface-2: #24252b;
+  --m-press: rgba(255, 255, 255, 0.075);
   --m-line: rgba(255, 255, 255, 0.075);
   --m-line-strong: rgba(255, 255, 255, 0.16);
 
@@ -38,19 +39,46 @@
   --m-code: #0b0c0e;
 
   --m-ok: #5bd08a;
+  --m-ok-soft: rgba(91, 208, 138, 0.14);
   --m-warn: #eab65c;
+  --m-warn-ink: #1e1404;
+  --m-warn-soft: rgba(234, 182, 92, 0.15);
   --m-danger: #ff6b6b;
   /* Ink that sits on the danger fill. Black on #ff6b6b is 7.3:1; white is
      2.7:1, so the stop button's glyph is dark in both themes. */
   --m-danger-ink: #1c0d0d;
   --m-danger-soft: rgba(255, 107, 107, 0.12);
 
+  --m-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --m-shadow-pill: 0 4px 16px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.05);
   --m-shadow-sheet: 0 -18px 50px rgba(0, 0, 0, 0.5);
   --m-shadow-float: 0 12px 32px rgba(0, 0, 0, 0.42);
+  --m-dock-glow: radial-gradient(
+    120% 90% at 50% 100%,
+    rgba(96, 148, 235, 0.16) 0%,
+    rgba(96, 148, 235, 0.05) 52%,
+    transparent 82%
+  );
   --m-scrim: rgba(0, 0, 0, 0.58);
   /* A picture is read on the same near-black ground in either theme. */
   --m-viewer: rgba(9, 10, 12, 0.94);
   --m-viewer-ink: #ffffff;
+
+  /* Subtle project icon tints matching desktop `ProjectIconColor`. */
+  --m-proj-yellow-bg: rgba(234, 182, 92, 0.16);
+  --m-proj-yellow-fg: #f0c46c;
+  --m-proj-orange-bg: rgba(255, 138, 76, 0.16);
+  --m-proj-orange-fg: #ff9f68;
+  --m-proj-green-bg: rgba(91, 208, 138, 0.15);
+  --m-proj-green-fg: #6cd898;
+  --m-proj-blue-bg: rgba(96, 165, 250, 0.16);
+  --m-proj-blue-fg: #7bb6fc;
+  --m-proj-purple-bg: rgba(178, 138, 255, 0.16);
+  --m-proj-purple-fg: #c4a3ff;
+  --m-proj-pink-bg: rgba(244, 114, 182, 0.16);
+  --m-proj-pink-fg: #f68cc2;
+  --m-proj-red-bg: rgba(255, 107, 107, 0.16);
+  --m-proj-red-fg: #ff8787;
 
   --m-r-1: 10px;
   --m-r-2: 14px;
@@ -88,6 +116,7 @@
     --m-bg-sunken: #f1f1ee;
     --m-surface: #ffffff;
     --m-surface-2: #f4f4f1;
+    --m-press: rgba(25, 26, 28, 0.06);
     --m-line: #e8e7e3;
     --m-line-strong: #d3d2cd;
 
@@ -110,13 +139,39 @@
 
     /* Status colours calibrated for >= 4.5:1 on white, #fbfbf9 and soft fills. */
     --m-ok: #146c43;
+    --m-ok-soft: #e6f5ed;
     --m-warn: #8a5300;
+    --m-warn-ink: #ffffff;
+    --m-warn-soft: #fdf3dc;
     --m-danger: #b42318;
     --m-danger-ink: #ffffff;
     --m-danger-soft: rgba(190, 40, 40, 0.08);
+    --m-shadow-sm: 0 1px 3px rgba(24, 24, 22, 0.06), 0 1px 1px rgba(24, 24, 22, 0.03);
+    --m-shadow-pill: 0 4px 16px rgba(24, 24, 22, 0.08), 0 1px 3px rgba(24, 24, 22, 0.04);
     --m-shadow-sheet: 0 -18px 50px rgba(24, 24, 24, 0.18);
     --m-shadow-float: 0 12px 32px rgba(24, 24, 24, 0.14);
+    --m-dock-glow: radial-gradient(
+      120% 90% at 50% 100%,
+      rgba(125, 185, 255, 0.28) 0%,
+      rgba(165, 210, 255, 0.14) 50%,
+      rgba(251, 251, 249, 0) 84%
+    );
     --m-scrim: rgba(24, 24, 22, 0.36);
+
+    --m-proj-yellow-bg: #fef5db;
+    --m-proj-yellow-fg: #8a5300;
+    --m-proj-orange-bg: #ffefe3;
+    --m-proj-orange-fg: #a64412;
+    --m-proj-green-bg: #e7f6ee;
+    --m-proj-green-fg: #146c43;
+    --m-proj-blue-bg: #e8f2ff;
+    --m-proj-blue-fg: #1d4ed8;
+    --m-proj-purple-bg: #f2ecff;
+    --m-proj-purple-fg: #6d28d9;
+    --m-proj-pink-bg: #fcebf3;
+    --m-proj-pink-fg: #be185d;
+    --m-proj-red-bg: #fdeceb;
+    --m-proj-red-fg: #b42318;
   }
 }
 
@@ -157,6 +212,9 @@ button {
   font: inherit;
   color: inherit;
   cursor: pointer;
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 input,
@@ -168,6 +226,7 @@ select {
 
 a {
   color: var(--m-accent);
+  touch-action: manipulation;
 }
 
 ::selection {
@@ -192,8 +251,46 @@ a {
 
 .m-dot--wait,
 .m-dot--warn { background: var(--m-warn); }
+.m-dot--warn-live {
+  background: var(--m-warn);
+  animation: m-dot-breathe 1.6s ease-in-out infinite;
+}
 .m-dot--ok { background: var(--m-ok); }
 .m-dot--danger { background: var(--m-danger); }
+
+.m-icon-spin {
+  animation: m-spin 800ms linear infinite;
+}
+
+/* Shared themed icon background tints keyed by `data-icon-color`. */
+:is(.m-drawer__project-icon, .m-home__target-icon, .m-target-pill__icon, .m-sheet__menu-glyph)[data-icon-color='yellow'] {
+  background: var(--m-proj-yellow-bg);
+  color: var(--m-proj-yellow-fg);
+}
+:is(.m-drawer__project-icon, .m-home__target-icon, .m-target-pill__icon, .m-sheet__menu-glyph)[data-icon-color='orange'] {
+  background: var(--m-proj-orange-bg);
+  color: var(--m-proj-orange-fg);
+}
+:is(.m-drawer__project-icon, .m-home__target-icon, .m-target-pill__icon, .m-sheet__menu-glyph)[data-icon-color='green'] {
+  background: var(--m-proj-green-bg);
+  color: var(--m-proj-green-fg);
+}
+:is(.m-drawer__project-icon, .m-home__target-icon, .m-target-pill__icon, .m-sheet__menu-glyph)[data-icon-color='blue'] {
+  background: var(--m-proj-blue-bg);
+  color: var(--m-proj-blue-fg);
+}
+:is(.m-drawer__project-icon, .m-home__target-icon, .m-target-pill__icon, .m-sheet__menu-glyph)[data-icon-color='purple'] {
+  background: var(--m-proj-purple-bg);
+  color: var(--m-proj-purple-fg);
+}
+:is(.m-drawer__project-icon, .m-home__target-icon, .m-target-pill__icon, .m-sheet__menu-glyph)[data-icon-color='pink'] {
+  background: var(--m-proj-pink-bg);
+  color: var(--m-proj-pink-fg);
+}
+:is(.m-drawer__project-icon, .m-home__target-icon, .m-target-pill__icon, .m-sheet__menu-glyph)[data-icon-color='red'] {
+  background: var(--m-proj-red-bg);
+  color: var(--m-proj-red-fg);
+}
 
 @keyframes m-dot-breathe {
   0%, 100% { opacity: 0.45; transform: scale(0.86); }
@@ -243,8 +340,13 @@ a {
     scroll-behavior: auto !important;
   }
 
-  .m-dot--live {
+  .m-dot--live,
+  .m-dot--warn-live {
     opacity: 1;
     transform: none;
+  }
+
+  .m-icon-spin {
+    animation: none;
   }
 }

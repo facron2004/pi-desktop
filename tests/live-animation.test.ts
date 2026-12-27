@@ -4,6 +4,13 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { translate } from '../src/renderer/src/lib/i18n'
 import { PROGRESS_ANIMATIONS } from '../src/shared/types'
+import {
+  MATRIX_CYCLE_MS,
+  MATRIX_PIXELS,
+  MATRIX_SIZE,
+  matrixDelay,
+  matrixTurn
+} from '../src/renderer/src/components/RunningMark'
 
 const read = (file: string) => readFileSync(path.resolve(process.cwd(), file), 'utf8')
 
@@ -50,13 +57,41 @@ test('the sidebar running mark can be the spinner or a pixel matrix', () => {
   )
 })
 
-test('the matrix is a pixel grid lighting in one diagonal wave and stops under reduced motion', () => {
+test('the matrix is a pixel grid turning one band of light around the centre, and stops under reduced motion', () => {
   const css = read('src/renderer/src/styles/sidebar-workspace.css')
   const component = read('src/renderer/src/components/RunningMark.tsx')
   const tokens = read('src/renderer/src/styles/tokens.css')
 
   assert.match(component, /MATRIX_SIZE = 5/, 'the matrix is five pixels square')
-  assert.match(component, /row \+ column/, 'each pixel starts later along its row and column')
+  assert.match(component, /Math\.atan2/, 'each pixel takes its phase from its angle around the centre')
+  assert.doesNotMatch(component, /row \+ column/, 'the diagonal phase is gone')
+
+  // Twelve o'clock starts the revolution, a quarter turn lands on three, and
+  // the centre — which lies on every ray at once — takes the start.
+  assert.equal(matrixTurn(0, 2), 0)
+  assert.equal(matrixTurn(0, 4), 0.125)
+  assert.equal(matrixTurn(2, 4), 0.25)
+  assert.equal(matrixTurn(4, 2), 0.5)
+  assert.equal(matrixTurn(2, 0), 0.75)
+  assert.equal(matrixTurn(2, 2), 0)
+  // The pixel further clockwise peaks later, so the band travels clockwise;
+  // pixels on one ray share a phase and light as one arm.
+  assert.equal(matrixDelay(0, 2), -MATRIX_CYCLE_MS)
+  assert.equal(matrixDelay(2, 4), -1350)
+  assert.equal(matrixDelay(4, 2), -900)
+  assert.equal(matrixDelay(2, 0), -450)
+  assert.equal(matrixDelay(0, 2), matrixDelay(1, 2), 'one ray, one phase')
+  assert.equal(MATRIX_PIXELS.length, MATRIX_SIZE * MATRIX_SIZE)
+  for (const { delay } of MATRIX_PIXELS) {
+    assert.ok(
+      delay <= 0 && delay >= -MATRIX_CYCLE_MS,
+      'every pixel starts inside the one revolution its delay is measured in'
+    )
+  }
+  // The delays are fractions of the clock the stylesheet actually animates, so
+  // the two have to agree or the sweep becomes a spiral.
+  const duration = css.match(/running-pixel-matrix ([\d.]+)s ease-in-out infinite/)?.[1]
+  assert.equal(Number(duration) * 1000, MATRIX_CYCLE_MS, 'the phase and the keyframes share one clock')
 
   assert.match(
     css,

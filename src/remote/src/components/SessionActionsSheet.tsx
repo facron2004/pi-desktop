@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import type * as React from 'react'
-import { ClipboardCopy, MessageSquarePlus, Pencil, RotateCw, Square } from 'lucide-react'
+import { ClipboardCopy, MessageSquarePlus, Pencil, RotateCw, Square, X } from 'lucide-react'
 import type { ThreadItem } from '@renderer/lib/thread'
 import { Sheet } from './Sheet'
 import { copyText } from '../lib/mobile'
@@ -82,6 +82,7 @@ export function SessionActionsSheet(): React.JSX.Element {
   const [saving, setSaving] = useState(false)
   const [sheetError, setSheetError] = useState('')
   const renameButtonRef = useRef<HTMLButtonElement>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
 
   if (sheet !== 'session-actions' || route.view !== 'conversation') return <></>
 
@@ -93,6 +94,7 @@ export function SessionActionsSheet(): React.JSX.Element {
     setSheetError('')
     setName(session ? sessionTitle(session) : '')
     setRenaming(true)
+    requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }))
   }
 
   const cancelRename = (): void => {
@@ -164,19 +166,42 @@ export function SessionActionsSheet(): React.JSX.Element {
             void save()
           }}
         >
-          <label className="m-sheet__label" htmlFor="m-sheet-rename">
-            对话名称
-          </label>
-          <input
-            id="m-sheet-rename"
-            className="m-sheet__input"
-            value={name}
-            maxLength={120}
-            autoFocus
-            readOnly={saving}
-            aria-busy={saving || undefined}
-            onChange={(event) => setName(event.target.value)}
-          />
+          <div className="m-sheet__label-row">
+            <label className="m-sheet__label" htmlFor="m-sheet-rename">
+              对话名称
+            </label>
+            {name.length > 90 ? (
+              <span className="m-sheet__counter" aria-live="polite">
+                {name.length}/120
+              </span>
+            ) : null}
+          </div>
+          <div className="m-sheet__input-wrap">
+            <input
+              ref={inputRef}
+              id="m-sheet-rename"
+              className="m-sheet__input"
+              value={name}
+              maxLength={120}
+              autoFocus
+              readOnly={saving}
+              aria-busy={saving || undefined}
+              onChange={(event) => setName(event.target.value)}
+            />
+            {name.length > 0 && !saving ? (
+              <button
+                type="button"
+                className="m-field__clear"
+                aria-label="清空名称"
+                onClick={() => {
+                  setName('')
+                  inputRef.current?.focus({ preventScroll: true })
+                }}
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
           {sheetError ? (
             <p className="m-conv__error" role="alert">
               {sheetError}
@@ -220,16 +245,19 @@ export function SessionActionsSheet(): React.JSX.Element {
             重新加载
           </button>
           {running ? (
-            <button
-              type="button"
-              className="m-sheet__menu-button m-sheet__menu-button--danger"
-              disabled={conversation?.stopping}
-              aria-busy={conversation?.stopping || undefined}
-              onClick={() => void stop()}
-            >
-              <Square size={14} aria-hidden="true" />
-              {conversation?.stopping ? '正在停止…' : '停止运行'}
-            </button>
+            <>
+              <div className="m-sheet__menu-divider" aria-hidden="true" />
+              <button
+                type="button"
+                className="m-sheet__menu-button m-sheet__menu-button--danger"
+                disabled={conversation?.stopping}
+                aria-busy={conversation?.stopping || undefined}
+                onClick={() => void stop()}
+              >
+                <Square size={14} aria-hidden="true" />
+                {conversation?.stopping ? '正在停止…' : '停止运行'}
+              </button>
+            </>
           ) : null}
         </div>
       )}

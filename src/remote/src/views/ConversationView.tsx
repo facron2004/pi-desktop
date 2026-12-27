@@ -1,9 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowDown, MoreHorizontal, Square } from 'lucide-react'
+import { ArrowDown, MessageSquare, MoreHorizontal, Square } from 'lucide-react'
 import type { ThreadItem } from '@renderer/lib/thread'
 import { AppBar } from '../components/AppBar'
 import { Composer } from '../components/Composer'
 import { DialogCard } from '../components/DialogCard'
+import {
+  formatModelLabel,
+  formatThinkingLabel,
+  RemoteMachinePill,
+  resolveModelOption
+} from '../components/RemoteMachinePill'
 import { MessageItem, PendingUserRow, RoundBreakRow } from '../components/message/MessageItem'
 import {
   clearAttachments,
@@ -210,6 +216,24 @@ function Transcript({ workspaceId, sessionId }: ConversationIdProps) {
     element.scrollTop = element.scrollHeight
   }, [items, loading, pendingUser])
 
+  // Keep the latest answer pinned above the composer when the soft keyboard
+  // opens or a docked dialog / tall draft shrinks the reading column.
+  useEffect(() => {
+    const element = scrollRef.current
+    if (!element || typeof ResizeObserver === 'undefined') return
+    let previousHeight = element.clientHeight
+    const observer = new ResizeObserver(() => {
+      const nextHeight = element.clientHeight
+      const shrank = nextHeight < previousHeight
+      previousHeight = nextHeight
+      if (shrank && stick.current) {
+        element.scrollTop = element.scrollHeight
+      }
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+
   useEffect(() => {
     // A new conversation starts at its bottom and fresh page window, whatever
     // the previous one left.
@@ -263,13 +287,23 @@ function Transcript({ workspaceId, sessionId }: ConversationIdProps) {
         ) : null}
 
         {loading && items.length === 0 ? (
-          <div className="m-conv__skeleton" aria-label="正在加载对话">
-            <span /><span /><span />
+          <div className="m-conv__skeleton" aria-label="正在加载对话" aria-busy="true">
+            <div className="m-conv__skel-user">
+              <span />
+            </div>
+            <div className="m-conv__skel-assistant">
+              <span className="m-conv__skel-line m-conv__skel-line--short" />
+              <span className="m-conv__skel-line" />
+              <span className="m-conv__skel-line m-conv__skel-line--mid" />
+            </div>
           </div>
         ) : null}
 
         {!loading && items.length === 0 && !error ? (
           <div className="m-conv__empty">
+            <span className="m-conv__empty-mark" aria-hidden="true">
+              <MessageSquare size={22} strokeWidth={1.7} />
+            </span>
             <p>这个对话还没有内容。</p>
             <p className="m-conv__hint">在下面输入第一条消息。</p>
           </div>
@@ -296,12 +330,35 @@ function Transcript({ workspaceId, sessionId }: ConversationIdProps) {
       </div>
 
       {!atBottom ? (
-        <button type="button" className="m-conv__jump" onClick={jumpToBottom} aria-label="回到最新">
-          <ArrowDown size={15} aria-hidden="true" />
-          回到最新
-        </button>
+        <JumpPill workspaceId={workspaceId} sessionId={sessionId} onJump={jumpToBottom} />
       ) : null}
     </div>
+  )
+}
+
+/**
+ * Floating return-to-latest pill. Subscribes independently to `running` so
+ * toggling a live cue never re-renders the transcript list above it.
+ */
+function JumpPill({
+  workspaceId,
+  sessionId,
+  onJump
+}: ConversationIdProps & { onJump: () => void }) {
+  const key = conversationKey(workspaceId, sessionId)
+  const running = useAppStore((state) => state.conversations[key]?.running === true)
+  return (
+    <button
+      type="button"
+      className="m-conv__jump"
+      data-live={running || undefined}
+      onClick={onJump}
+      aria-label="回到最新"
+    >
+      {running ? <span className="m-dot m-dot--live" aria-hidden="true" /> : <ArrowDown size={15} aria-hidden="true" />}
+      <span>{running ? '有新内容' : '回到最新'}</span>
+      {running ? <ArrowDown size={14} aria-hidden="true" /> : null}
+    </button>
   )
 }
 
@@ -337,9 +394,10 @@ function RunStatus({ workspaceId, sessionId }: ConversationIdProps) {
   const elapsed = useElapsed(running ? startedAt : 0)
 
   if (!running) return null
+  const waiting = Boolean(dialog)
   return (
-    <div className="m-conv__running" data-running>
-      <span className="m-dot m-dot--live" aria-hidden="true" />
+    <div className="m-conv__running" data-running data-waiting={waiting || undefined}>
+      <span className={waiting ? 'm-dot m-dot--warn' : 'm-dot m-dot--live'} aria-hidden="true" />
       <span>
         {dialog ? (answering ? '正在发送回答…' : '等待你的回答') : 'Pi 正在工作'}
       </span>
@@ -370,7 +428,15 @@ function ConversationDock({
   const sending = useAppStore((state) => state.conversations[key]?.sending === true)
   const stopping = useAppStore((state) => state.conversations[key]?.stopping === true)
   const dialog = useAppStore((state) => state.conversations[key]?.dialog ?? null)
+  const dialogCount = useAppStore((state) => state.conversations[key]?.dialogQueue.length ?? 0)
   const answering = useAppStore((state) => state.conversations[key]?.answeringDialog === true)
+  const models = useAppStore((state) => state.models)
+  const defaultModel = useAppStore((state) => state.defaultModel)
+  const defaultThinkingLevel = useAppStore((state) => state.defaultThinkingLevel)
+  const selectedModel = useAppStore((state) => state.selectedModel)
+  const selectedThinkingLevel = useAppStore((state) => state.selectedThinkingLevel)
+  const sessionModel = useAppStore((state) => state.sessionModels[key])
+  const openSheet = useAppStore((state) => state.openSheet)
   const setDraft = useAppStore((state) => state.setDraft)
   const sendMessage = useAppStore((state) => state.sendMessage)
   const stopRun = useAppStore((state) => state.stopRun)
@@ -426,11 +492,24 @@ function ConversationDock({
     }
   }
 
+  const activeModelKey = sessionModel?.model ?? selectedModel ?? defaultModel
+  const activeThinking =
+    sessionModel?.thinkingLevel ??
+    (selectedThinkingLevel !== 'default' ? selectedThinkingLevel : defaultThinkingLevel)
+  const activeModelOption = useMemo(
+    () => resolveModelOption(activeModelKey, models),
+    [activeModelKey, models]
+  )
+  const modelLabel = formatModelLabel(activeModelKey, models)
+  const thinkingLabel = formatThinkingLabel(activeThinking)
+  const thinkingDisabled = activeModelOption !== undefined && !activeModelOption.reasoning
+
   return (
     <>
       {dialog ? (
         <DialogCard
           dialog={dialog}
+          queueCount={dialogCount}
           busy={answering}
           onAnswer={(response) => void answerDialog(workspaceId, sessionId, dialog.id, response)}
         />
@@ -448,6 +527,18 @@ function ConversationDock({
         onRemoveImage={removeImage}
         picking={picking}
         attachError={attachError}
+        aboveDock={
+          dialog ? undefined : (
+            <div className="m-dock-pills">
+              <RemoteMachinePill />
+            </div>
+          )
+        }
+        modelLabel={modelLabel}
+        thinkingLabel={thinkingLabel}
+        thinkingDisabled={thinkingDisabled}
+        onPickModel={() => openSheet('model')}
+        onPickThinking={() => openSheet('thinking')}
         placeholder="继续这个对话…"
       />
     </>

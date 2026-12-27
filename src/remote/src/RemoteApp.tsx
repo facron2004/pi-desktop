@@ -7,8 +7,10 @@ import { ConnectionBanner } from './components/ConnectionBanner'
 import { Toast } from './components/Toast'
 import { DeviceSheet } from './components/DeviceSheet'
 import { InstallSheet } from './components/InstallSheet'
+import { ModelSheet } from './components/ModelSheet'
 import { NewChatSheet } from './components/NewChatSheet'
 import { SessionActionsSheet } from './components/SessionActionsSheet'
+import { ThinkingSheet } from './components/ThinkingSheet'
 import { captureInstallPrompt } from './lib/mobile'
 import { useActivityPolling } from './lib/use-activity'
 import { useAppViewportHeight } from './lib/viewport'
@@ -48,6 +50,12 @@ export function RemoteApp() {
   useEffect(() => {
     void boot()
   }, [boot])
+
+  useEffect(() => {
+    if (!token) return
+    const state = useAppStore.getState()
+    if (!state.modelsLoaded && !state.modelsLoading) void state.loadModels()
+  }, [token])
 
   useEffect(() => {
     const sync = () => useAppStore.getState().syncRouteFromLocation()
@@ -106,6 +114,7 @@ export function RemoteApp() {
       data-view={route.view}
       data-connection={connection}
       data-banner-open={reconnecting ? 'true' : undefined}
+      data-sheet-open={sheet ? 'true' : undefined}
     >
       <div className="m-sr-only" role="status" aria-live="polite" aria-atomic="true">
         {bannerAnnouncement}
@@ -131,6 +140,8 @@ export function RemoteApp() {
       {sheet === 'install' ? <InstallSheet /> : null}
       {sheet === 'session-actions' ? <SessionActionsSheet /> : null}
       {sheet === 'new-chat' ? <NewChatSheet /> : null}
+      {sheet === 'model' ? <ModelSheet /> : null}
+      {sheet === 'thinking' ? <ThinkingSheet /> : null}
     </div>
   )
 }

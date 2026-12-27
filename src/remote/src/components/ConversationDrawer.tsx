@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type TouchEvent as ReactTouchEvent } from 'react'
 import { ChevronRight, Folder, RefreshCw, Search, SquarePen, X } from 'lucide-react'
 import type { RemoteSession, RemoteWorkspace } from '@shared/types'
 import { SessionRow } from './SessionRow'
@@ -36,6 +36,14 @@ export function ConversationDrawer({
   const dialogRef = useRef<HTMLDialogElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const unmountingRef = useRef(false)
+  const snapTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const swipeRef = useRef<{
+    startX: number
+    startY: number
+    startedAt: number
+    claimed: boolean
+    dx: number
+  } | null>(null)
   const workspaces = useAppStore((state) => state.workspaces)
   const sessions = useAppStore((state) => state.sessions)
   const sessionsTruncated = useAppStore((state) => state.sessionsTruncated)
@@ -62,6 +70,7 @@ export function ConversationDrawer({
     panelRef.current?.focus()
     return () => {
       unmountingRef.current = true
+      if (snapTimerRef.current) clearTimeout(snapTimerRef.current)
       if (dialog.open) dialog.close()
     }
   }, [])
@@ -82,6 +91,10 @@ export function ConversationDrawer({
   const totalSessions = useMemo(
     () => workspaces.reduce((sum, workspace) => sum + (sessions[workspace.id]?.length ?? 0), 0),
     [workspaces, sessions]
+  )
+  const matchedSessions = useMemo(
+    () => (searching ? projects.reduce((sum, entry) => sum + entry.sessions.length, 0) : totalSessions),
+    [searching, projects, totalSessions]
   )
   const firstLoad = workspacesLoading && workspaces.length === 0
 
@@ -136,6 +149,66 @@ export function ConversationDrawer({
     onClose()
   }
 
+  const onSwipeStart = (event: ReactTouchEvent<HTMLDivElement>): void => {
+    if (event.touches.length !== 1) return
+    if (event.target instanceof Element && event.target.closest('input, textarea, select')) return
+    const touch = event.touches[0]
+    if (!touch) return
+    swipeRef.current = {
+      startX: touch.clientX,
+      startY: touch.clientY,
+      startedAt: Date.now(),
+      claimed: false,
+      dx: 0
+    }
+  }
+
+  const onSwipeMove = (event: ReactTouchEvent<HTMLDivElement>): void => {
+    const state = swipeRef.current
+    if (!state || event.touches.length !== 1) {
+      swipeRef.current = null
+      return
+    }
+    const touch = event.touches[0]
+    if (!touch) return
+    const dx = touch.clientX - state.startX
+    const dy = touch.clientY - state.startY
+    if (!state.claimed) {
+      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return
+      if (dx >= 0 || Math.abs(dx) < Math.abs(dy) * 1.4) {
+        swipeRef.current = null
+        return
+      }
+      state.claimed = true
+      panelRef.current?.setAttribute('data-dragging', 'true')
+      panelRef.current?.removeAttribute('data-snapping')
+    }
+    state.dx = Math.min(0, dx)
+    if (panelRef.current) {
+      panelRef.current.style.transform = `translateX(${Math.round(state.dx)}px)`
+    }
+  }
+
+  const onSwipeEnd = (): void => {
+    const state = swipeRef.current
+    swipeRef.current = null
+    const panel = panelRef.current
+    if (!state || !state.claimed || !panel) return
+    panel.removeAttribute('data-dragging')
+    const elapsed = Math.max(1, Date.now() - state.startedAt)
+    const velocity = Math.abs(state.dx) / elapsed
+    if (state.dx <= -84 || (state.dx <= -36 && velocity >= 0.45)) {
+      onClose()
+      return
+    }
+    panel.setAttribute('data-snapping', 'true')
+    panel.style.transform = ''
+    if (snapTimerRef.current) clearTimeout(snapTimerRef.current)
+    snapTimerRef.current = setTimeout(() => {
+      panel.removeAttribute('data-snapping')
+    }, 220)
+  }
+
   return (
     <dialog
       ref={dialogRef}
@@ -154,12 +227,22 @@ export function ConversationDrawer({
         if (event.target === dialogRef.current) onClose()
       }}
     >
-      <div className="m-drawer__panel" ref={panelRef} tabIndex={-1}>
+      <div
+        className="m-drawer__panel"
+        ref={panelRef}
+        tabIndex={-1}
+        onTouchStart={onSwipeStart}
+        onTouchMove={onSwipeMove}
+        onTouchEnd={onSwipeEnd}
+        onTouchCancel={onSwipeEnd}
+      >
         <header className="m-drawer__head">
           <div className="m-drawer__title">
             <h2>对话</h2>
             <p>
-              {workspaces.length} 个项目 · {totalSessions} 个对话
+              {searching
+                ? `找到 ${matchedSessions} 个对话`
+                : `${workspaces.length} 个项目 · ${totalSessions} 个对话`}
             </p>
           </div>
           <div className="m-drawer__actions">
@@ -171,7 +254,11 @@ export function ConversationDrawer({
               disabled={workspacesLoading}
               onClick={() => void refreshHome()}
             >
-              <RefreshCw size={18} aria-hidden="true" />
+              <RefreshCw
+                size={18}
+                className={workspacesLoading ? 'm-icon-spin' : undefined}
+                aria-hidden="true"
+              />
             </button>
             <button type="button" className="m-bar__icon" aria-label="关闭对话列表" onClick={onClose}>
               <X size={18} aria-hidden="true" />
@@ -233,12 +320,17 @@ export function ConversationDrawer({
             <div className="m-drawer__projects">
               {projects.map(({ workspace, sessions: rows }) => {
                 const wsRuns = runsByWorkspace.get(workspace.id)
-                let activeRuns = 0
+                let runningRuns = 0
+                let waitingRuns = 0
                 if (wsRuns && wsRuns.size > 0) {
                   for (let index = 0; index < rows.length; index += 1) {
-                    if (wsRuns.has(rows[index].id)) activeRuns += 1
+                    const run = wsRuns.get(rows[index].id)
+                    if (!run) continue
+                    if (run.waitingForDesktop) waitingRuns += 1
+                    else if (run.isRunning) runningRuns += 1
                   }
                 }
+                const partial = sessionsTruncated[workspace.id] === true
                 return (
                 <ProjectGroup
                   key={workspace.id}
@@ -247,7 +339,8 @@ export function ConversationDrawer({
                   open={searching || !collapsed.has(workspace.id)}
                   searching={searching}
                   target={workspace.id === targetWorkspaceId}
-                  runs={activeRuns}
+                  runningRuns={runningRuns}
+                  waitingRuns={waitingRuns}
                   unreadOf={(session) => isSessionUnread(session, seenAt, workspace.id)}
                   runFor={(sessionId) => wsRuns?.get(sessionId)}
                   onToggle={() => {
@@ -259,10 +352,17 @@ export function ConversationDrawer({
                     onNewChatIn(workspace.id)
                     onClose()
                   }}
-                  partial={sessionsTruncated[workspace.id] === true}
+                  partial={partial}
+                  loadingMore={partial && sessionsLoading[workspace.id] === true}
+                  loadError={partial ? sessionsError[workspace.id] ?? '' : ''}
                   onLoad={() => {
-                    const partial = sessionsTruncated[workspace.id] === true
-                    if ((!sessions[workspace.id] || partial) && !useAppStore.getState().sessionsLoading[workspace.id]) {
+                    const isPartial = sessionsTruncated[workspace.id] === true
+                    if ((!sessions[workspace.id] || isPartial) && !useAppStore.getState().sessionsLoading[workspace.id]) {
+                      void loadSessions(workspace.id)
+                    }
+                  }}
+                  onRetryLoad={() => {
+                    if (!useAppStore.getState().sessionsLoading[workspace.id]) {
                       void loadSessions(workspace.id)
                     }
                   }}
@@ -284,16 +384,21 @@ interface ProjectGroupProps {
   searching: boolean
   /** The project the home composer is starting in. */
   target: boolean
-  /** How many of this project's drawn conversations have work in flight. */
-  runs: number
+  /** Conversations actively executing in this project (excluding waiting). */
+  runningRuns: number
+  /** Conversations paused on a blocking question in this project. */
+  waitingRuns: number
   unreadOf: (session: RemoteSession) => boolean
   runFor: (sessionId: string) => { isRunning: boolean; waitingForDesktop: boolean } | undefined
   /** The list is the newest page, not the whole project. */
   partial: boolean
+  loadingMore: boolean
+  loadError: string
   onToggle: () => void
   onOpen: (sessionId: string) => void
   onNewChat: () => void
   onLoad: () => void
+  onRetryLoad: () => void
 }
 
 /** A drawer group mounts a page, not a library: a 3 000-row project is a list to scroll, not to build. */
@@ -305,14 +410,18 @@ function ProjectGroup({
   open,
   searching,
   target,
-  runs,
+  runningRuns,
+  waitingRuns,
   unreadOf,
   runFor,
   partial,
+  loadingMore,
+  loadError,
   onToggle,
   onOpen,
   onNewChat,
-  onLoad
+  onLoad,
+  onRetryLoad
 }: ProjectGroupProps): React.JSX.Element {
   const bodyId = `drawer-project-${workspace.id}`
   const count = sessions.length
@@ -333,32 +442,43 @@ function ProjectGroup({
             onToggle()
           }}
         >
-          <span className="m-drawer__project-icon" aria-hidden="true">
+          <span
+            className="m-drawer__project-icon"
+            data-icon-color={workspace.iconColor}
+            aria-hidden="true"
+          >
             {workspace.icon || <Folder size={16} />}
           </span>
           <span className="m-drawer__project-body">
-            <span className="m-drawer__project-name">{workspace.name}</span>
+            <span className="m-drawer__project-name-row">
+              <span className="m-drawer__project-name">{workspace.name}</span>
+              {target ? <span className="m-drawer__project-tag">当前</span> : null}
+            </span>
             <span className="m-drawer__project-meta">
-              {partial ? `${count}+ 个对话` : `${count} 个对话`}
-              {runs > 0 ? (
+              <span>{partial ? `${count}+ 个对话` : `${count} 个对话`}</span>
+              {waitingRuns > 0 ? (
                 <>
                   <span className="m-row__sep" aria-hidden="true">
                     ·
                   </span>
-                  <span>{runs} 个在运行</span>
+                  <span className="m-drawer__project-meta-wait">{waitingRuns} 个待回答</span>
                 </>
               ) : null}
-              {target ? (
+              {runningRuns > 0 ? (
                 <>
                   <span className="m-row__sep" aria-hidden="true">
                     ·
                   </span>
-                  <span>新对话在这里</span>
+                  <span className="m-drawer__project-meta-live">{runningRuns} 个运行中</span>
                 </>
               ) : null}
             </span>
           </span>
-          {runs > 0 ? <span className="m-dot m-dot--live" aria-hidden="true" /> : null}
+          {waitingRuns > 0 ? (
+            <span className="m-dot m-dot--wait" aria-hidden="true" />
+          ) : runningRuns > 0 ? (
+            <span className="m-dot m-dot--live" aria-hidden="true" />
+          ) : null}
           <ChevronRight
             size={16}
             aria-hidden="true"
@@ -405,6 +525,20 @@ function ProjectGroup({
                   onClick={() => setVisible((current) => current + DRAWER_PAGE_ROWS * 5)}
                 >
                   再显示 {count - shown.length} 个对话
+                </button>
+              ) : null}
+              {loadingMore ? (
+                <div className="m-drawer__status" aria-busy="true">
+                  <span className="m-spinner" aria-hidden="true" />
+                  <span>正在加载全部对话…</span>
+                </div>
+              ) : loadError ? (
+                <button
+                  type="button"
+                  className="m-drawer__status m-drawer__status--retry"
+                  onClick={onRetryLoad}
+                >
+                  加载全部失败 · 点击重试
                 </button>
               ) : null}
             </>

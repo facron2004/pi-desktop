@@ -7,6 +7,8 @@ import type { DialogResponse } from '../lib/api'
 
 interface DialogCardProps {
   dialog: RemoteDialogRequest
+  /** Total open blocking questions queued for this conversation. */
+  queueCount?: number
   busy: boolean
   onAnswer: (response: DialogResponse) => void
 }
@@ -29,7 +31,7 @@ interface DialogCardProps {
  * row shows the words and a tag, and the answer still sends the string as Pi
  * offered it, marker included.
  */
-export function DialogCard({ dialog, busy, onAnswer }: DialogCardProps) {
+export function DialogCard({ dialog, queueCount = 1, busy, onAnswer }: DialogCardProps) {
   const cardRef = useRef<HTMLElement>(null)
   const [text, setText] = useState(dialog.prefill ?? '')
   const [pending, setPending] = useState<string | null>(null)
@@ -85,7 +87,13 @@ export function DialogCard({ dialog, busy, onAnswer }: DialogCardProps) {
       <header className="m-dialog-card__head">
         <MessageCircleQuestion size={16} aria-hidden="true" />
         <h2>{dialog.title || 'Pi 在等待你的回答'}</h2>
+        {queueCount > 1 ? (
+          <span className="m-dialog-card__queue" aria-label={`还有 ${queueCount} 个问题待回答`}>
+            1 / {queueCount}
+          </span>
+        ) : null}
       </header>
+      <div className="m-dialog-card__scroll">
       {dialog.summary ? (
         <p className="m-dialog-card__summary" data-dialog-summary>{dialog.summary}</p>
       ) : null}
@@ -157,21 +165,6 @@ export function DialogCard({ dialog, busy, onAnswer }: DialogCardProps) {
               </button>
             </div>
           </form>
-
-          <button
-            type="button"
-            className="m-dialog-card__option m-dialog-card__option--muted"
-            disabled={busy}
-            aria-busy={(busy && pending === 'cancel') || undefined}
-            onClick={() => {
-              if (busy) return
-              setPending('cancel')
-              onAnswer({ cancelled: true })
-            }}
-          >
-            <span className="m-dialog-card__number" aria-hidden="true">×</span>
-            {busy && pending === 'cancel' ? '发送中…' : '取消'}
-          </button>
         </>
       ) : null}
 
@@ -192,7 +185,9 @@ export function DialogCard({ dialog, busy, onAnswer }: DialogCardProps) {
               }}
             >
               <span className="m-dialog-card__number" aria-hidden="true">{index + 1}</span>
-              {busy && pending === `confirm:${index}` ? `${action.label} · 发送中…` : action.label}
+              <span className="m-dialog-card__option-label">
+                {busy && pending === `confirm:${index}` ? `${action.label} · 发送中…` : action.label}
+              </span>
             </button>
           ))}
         </div>
@@ -257,6 +252,24 @@ export function DialogCard({ dialog, busy, onAnswer }: DialogCardProps) {
             </button>
           </div>
         </form>
+      ) : null}
+      </div>
+      {choice && dialog.options ? (
+        <div className="m-dialog-card__foot">
+          <button
+            type="button"
+            className="m-dialog-card__cancel"
+            disabled={busy}
+            aria-busy={(busy && pending === 'cancel') || undefined}
+            onClick={() => {
+              if (busy) return
+              setPending('cancel')
+              onAnswer({ cancelled: true })
+            }}
+          >
+            {busy && pending === 'cancel' ? '正在取消…' : '取消'}
+          </button>
+        </div>
       ) : null}
     </section>
   )

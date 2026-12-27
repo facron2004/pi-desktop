@@ -3,14 +3,20 @@ import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync } from 'node:fs'
 import { readdir, rm, unlink } from 'node:fs/promises'
 import { createRequire } from 'node:module'
+import os from 'node:os'
 import path from 'node:path'
 import type * as pty from 'node-pty'
 import {
+  isSideSessionKey,
   SIDE_CHAT_DIR_NAME,
+  type ModelInfo,
   type SessionRuntimeRole
 } from '@shared/types'
+import { modelsFromProfiles, selectableModels } from '@shared/provider-models'
 import { bridgeRuntime, prebootStartupConversation, registerIpc, sendToWindow } from './ipc'
 import { markBoot } from './pi/boot-timing'
+import { getModelThinkingLevels } from './pi/model-catalog'
+import { ProviderStore } from './providers/store'
 import { WindowMessageQueue } from './desktop-notification'
 import { syncApplicationMenu } from './menu'
 import { MemoryService } from './memory/service'
@@ -848,6 +854,9 @@ async function initCoreServicesAndStandby(): Promise<CoreServices | null> {
     // is assigned before any tool can call this; the callback reads it live.
     openPanel: (url) =>
       sendToWindow(mainWindow, 'browser:open-panel', { url: url || 'about:blank' }),
+    // Every action reaches the panel as it finishes, so the page on screen can
+    // say where the agent just worked. `mainWindow` is read live, like above.
+    onActivity: (activity) => sendToWindow(mainWindow, 'browser:activity', activity),
     environment: () => {
       const environment = { ...process.env }
       for (const [key, value] of Object.entries(realUserEnvironment)) {
@@ -1084,12 +1093,58 @@ async function start(): Promise<void> {
     (channel, payload) => sendToWindow(mainWindow, channel, payload),
     lazyPtySpawn
   )
+  const remoteProviderStore = new ProviderStore(
+    process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), '.pi', 'agent')
+  )
   remoteAccess = new RemoteAccessService({
     userData: app.getPath('userData'),
     uiDirectory: path.join(app.getAppPath(), 'out', 'remote'),
     version: app.getVersion(),
     settings: settingsStore,
     supervisor: sup,
+    listModels: async () => {
+      const profiles = await remoteProviderStore.listAsync().catch(() => [])
+      const catalogModels = modelsFromProfiles(profiles)
+      const disabledSpecs = profiles
+        .filter((profile) => !profile.external)
+        .flatMap((profile) =>
+          profile.models
+            .filter((model) => model.enabled === false)
+            .map((model) => `${profile.id}/${model.id}`)
+        )
+      let runtimeModels: ModelInfo[] = []
+      for (const key of sup.runningKeys()) {
+        if (isSideSessionKey(key) || sup.sessionInfo(key)?.role === 'side') continue
+        try {
+          const data = await sup.request<{ models?: ModelInfo[] }>(
+            key,
+            'get_available_models',
+            {},
+            2_500,
+            { sourceAction: 'remote-models', uiSessionId: key }
+          )
+          if (Array.isArray(data?.models) && data.models.length > 0) {
+            runtimeModels = data.models
+            break
+          }
+        } catch {
+          // Try the next live runtime or fall back to models.json.
+        }
+      }
+      const merged = selectableModels(runtimeModels, catalogModels, disabledSpecs)
+      return Promise.all(
+        merged.map(async (model) => {
+          const levels = await getModelThinkingLevels(model.provider, model.id).catch(() => [])
+          return {
+            provider: model.provider,
+            id: model.id,
+            name: model.name,
+            reasoning: model.reasoning === true,
+            thinkingLevels: levels
+          }
+        })
+      )
+    },
     customInstructions: (cwd) => {
       const user = settingsStore.get().customInstructions?.trim()
       const memory = mem.promptFor(cwd).trim()

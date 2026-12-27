@@ -8,6 +8,7 @@ import { draftKeyOf, PROJECT_GIT_FRESH_MS, useAppStore } from '../store/useAppSt
 import { useGitLineCounts } from '../lib/use-git-line-counts'
 import { basename } from '../lib/path'
 import { extractPlan } from '../lib/plan'
+import { fileChangeTools } from '../lib/changes'
 import type { SubagentTreeTask } from '../lib/subagents'
 import { deliverablesOfTurn, listSubagentTasks, summariseDiff, type Deliverable } from '../lib/task-panel'
 import { openProducedFile } from '../lib/open-artifact'
@@ -290,6 +291,30 @@ const DeliverableRow = memo(function DeliverableRow({
   )
 })
 
+const DeliverablesSection = memo(function DeliverablesSection() {
+  const t = useT()
+  const tools = useAppStore((state) => fileChangeTools(state.items))
+  const workspacePath = useAppStore((state) => state.workspace?.path)
+  const deliverables = useMemo(() => deliverablesOfTurn(tools, workspacePath), [tools, workspacePath])
+  const openFile = useCallback((file: Deliverable) => {
+    openProducedFile(file.name, file.target ?? file.path)
+  }, [])
+
+  return (
+    <TaskSection title={t('Deliverables')}>
+      {deliverables.length > 0 ? (
+        <ul className="task-panel__tree">
+          {deliverables.map((file) => (
+            <DeliverableRow key={file.path} file={file} onOpenFile={openFile} />
+          ))}
+        </ul>
+      ) : (
+        <p className="task-panel__empty">{t('No task artifacts in this conversation yet')}</p>
+      )}
+    </TaskSection>
+  )
+})
+
 /** A step's rank cycles through this many hues (`--plan-step-*` in tokens). */
 const PLAN_RANK_HUES = 6
 
@@ -362,10 +387,6 @@ export const TaskPanel = memo(function TaskPanel({ onOpenTask, onOpenCommand }: 
   // The rail's diff badge shows ± line counts, which a background status read
   // skips: ask for them while a badge is on screen.
   useGitLineCounts()
-  const toolItems = useMemo(
-    () => useAppStore.getState().items.filter((item) => item.kind === 'tool'),
-    [activeToolsRevision]
-  )
   // The registry is the one projection of a shell call. It reads the untooled
   // items too, because an inline `!` command is a bash item, not a tool call;
   // the rail below shows only this conversation's agent shell work.
@@ -379,10 +400,9 @@ export const TaskPanel = memo(function TaskPanel({ onOpenTask, onOpenCommand }: 
       }),
     [activeToolsRevision, settled, runId, outcome, threadKey]
   )
-  const subagents = useMemo(() => listSubagentTasks(toolItems), [toolItems])
-  const deliverables = useMemo(
-    () => deliverablesOfTurn(toolItems, workspacePath),
-    [toolItems, workspacePath]
+  const subagents = useMemo(
+    () => listSubagentTasks(useAppStore.getState().items),
+    [activeToolsRevision]
   )
   const diff = useMemo(() => summariseDiff(git), [git])
   const created = useCreatedPullRequests(threadKey, workspacePath)
@@ -446,10 +466,6 @@ export const TaskPanel = memo(function TaskPanel({ onOpenTask, onOpenCommand }: 
     window.dispatchEvent(
       new CustomEvent<InspectorRequest>('pi:open-inspector', { detail: { tab: 'changes' } })
     )
-  }, [])
-
-  const openFile = useCallback((file: Deliverable) => {
-    openProducedFile(file.name, file.target ?? file.path)
   }, [])
 
   return (
@@ -568,17 +584,7 @@ export const TaskPanel = memo(function TaskPanel({ onOpenTask, onOpenCommand }: 
 
         <TaskProgressSection />
 
-        <TaskSection title={t('Deliverables')}>
-          {deliverables.length > 0 ? (
-            <ul className="task-panel__tree">
-              {deliverables.map((file) => (
-                <DeliverableRow key={file.path} file={file} onOpenFile={openFile} />
-              ))}
-            </ul>
-          ) : (
-            <p className="task-panel__empty">{t('No task artifacts in this conversation yet')}</p>
-          )}
-        </TaskSection>
+        <DeliverablesSection />
       </div>
       {commitOpen ? (
         <Suspense fallback={null}>

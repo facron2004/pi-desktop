@@ -428,6 +428,9 @@ export class PiRuntime extends EventEmitter {
     const scheduleBridge = this.options.getScheduleBridge?.()
     const childEnv = {
       ...launch.env,
+      // Only the app's bundled Pi has a known module layout. Never infer an
+      // import path from a project, custom executable or inherited environment.
+      PI_DESKTOP_BUNDLED_CLI: launch.source === 'bundled' ? launch.prefixArgs[0] : '',
       PI_DESKTOP_IMAGE_OUTPUT_DIR: normaliseImageOutputDir(this.options.getImageOutputDir?.()),
       // The generated hooks extension reads the settings page's file at event
       // time; the page and the extension share this path, not a second copy.

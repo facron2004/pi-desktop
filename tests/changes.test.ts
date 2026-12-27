@@ -1,7 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { changedFilePaths, collectChanges, countChangedFiles } from '../src/renderer/src/lib/changes'
-import type { ToolItem } from '../src/renderer/src/lib/thread'
+import { changedFilePaths, collectChanges, countChangedFiles, fileChangeTools } from '../src/renderer/src/lib/changes'
+import { applyEvent, applyEvents, type ToolItem } from '../src/renderer/src/lib/thread'
+import { deliverablesOfTurn } from '../src/renderer/src/lib/task-panel'
 
 function tool(overrides: Partial<ToolItem>): ToolItem {
   return {
@@ -16,6 +17,40 @@ function tool(overrides: Partial<ToolItem>): ToolItem {
     ...overrides
   }
 }
+
+test('child progress keeps file rows stable, including when another tool finishes in the same batch', () => {
+  const base = applyEvents([tool({})], [
+    { type: 'tool_execution_start', toolCallId: 'child', toolName: 'subagent', args: {} },
+    { type: 'tool_execution_start', toolCallId: 'new', toolName: 'write', args: { path: 'E:/work/note.md', content: 'new' } }
+  ])
+  const initial = fileChangeTools(base)
+  assert.deepEqual(initial, [base[0]])
+  const progress = {
+    type: 'tool_execution_update' as const, toolCallId: 'child', toolName: 'subagent',
+    partialResult: { content: [], details: { results: [{ status: 'running' }] } }
+  }
+  const frame = applyEvent(base, progress)
+  assert.notEqual(frame, base)
+  assert.equal(fileChangeTools(frame), initial)
+  const finish = {
+    type: 'tool_execution_end' as const, toolCallId: 'new', toolName: 'write',
+    result: { content: [] }, isError: false
+  }
+  assert.equal(fileChangeTools(applyEvents(frame, [progress, { ...finish, isError: true }])), initial)
+  const done = applyEvents(frame, [progress, finish])
+  const current = fileChangeTools(done)
+  assert.equal(fileChangeTools(done), current)
+  assert.notEqual(current, initial)
+  assert.equal(countChangedFiles(current), 2)
+  assert.deepEqual(collectChanges(current), collectChanges(done))
+  assert.equal(deliverablesOfTurn(current, 'E:/work')[1].path, 'note.md')
+  assert.equal(deliverablesOfTurn(current, 'E:/work/other')[1].path, 'E:/work/note.md')
+  assert.equal(fileChangeTools(frame), initial)
+  // A replay has no reducer link, even when its length and last item match.
+  const replay = [tool({ status: 'aborted' }), ...done.slice(1)]
+  assert.deepEqual(fileChangeTools(replay), [done[2]])
+  assert.deepEqual(fileChangeTools([]), [])
+})
 
 test('a proposed edit is not a file change', () => {
   const items = [tool({ status: 'proposed' })]

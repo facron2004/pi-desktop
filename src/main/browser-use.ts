@@ -6,6 +6,8 @@ import { readFile, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { webContents, type WebContents } from 'electron'
 import type {
+  BrowserActivity,
+  BrowserTargetBox,
   BrowserUseEngine,
   BrowserUseStatus,
   BrowserUseTab
@@ -67,6 +69,26 @@ export interface BrowserActionResult {
   image?: { data: string; mimeType: string }
 }
 
+/**
+ * One step inside the page: what to tell the model, and where it landed.
+ *
+ * The box is measured while the step's own script is still holding the
+ * element — after `scrollIntoView` and before the page can react — because
+ * asking again afterwards would describe an element the page may have already
+ * replaced. It is the panel's hint, not the model's: nothing in the tool result
+ * carries it.
+ */
+interface BrowserStep {
+  message: string
+  target?: BrowserTargetBox
+}
+
+/** What one action produced: the model's result, and where it landed. */
+interface BrowserActionOutcome {
+  result: BrowserActionResult
+  target?: BrowserTargetBox
+}
+
 export interface BrowserUseSettings {
   engine: BrowserUseEngine
   visible: boolean
@@ -101,6 +123,12 @@ export interface BrowserUseServiceOptions {
    * in its own so the adoption path runs without a real browser installed.
    */
   findExecutable?: (engine: BrowserUseEngine) => BrowserCandidate | null
+  /**
+   * Every action, as it finishes, for the Browser panel's presence hint. The
+   * panel drops anything that is not the in-app page: a Chrome or Edge window
+   * is a window of its own.
+   */
+  onActivity?: (activity: BrowserActivity) => void
 }
 
 export interface BrowserCandidate {
@@ -365,6 +393,33 @@ function asRecord(value: unknown): Record<string, unknown> {
 function asString(value: unknown, fallback = ''): string {
   return typeof value === 'string' ? value : fallback
 }
+
+/**
+ * The box a step reported, or nothing when the page gave back something a ring
+ * cannot be drawn on. An element that left the document measures `NaN` and a
+ * hidden one measures 0×0; both mean "no target", not a point at the origin.
+ */
+function asTargetBox(value: unknown): BrowserTargetBox | null {
+  const record = asRecord(value)
+  const x = Number(record.x)
+  const y = Number(record.y)
+  const width = Number(record.width)
+  const height = Number(record.height)
+  if (![x, y, width, height].every((number) => Number.isFinite(number))) return null
+  if (width <= 0 || height <= 0) return null
+  return { x, y, width, height }
+}
+
+/**
+ * The page-side box reader the element steps inline into their own scripts.
+ *
+ * It runs after `scrollIntoView` and before the page can react, inside the same
+ * evaluation that performs the step, so the box describes the element that was
+ * actually touched rather than whatever replaced it afterwards.
+ */
+const PAGE_BOX =
+  '(node) => { const rect = node.getBoundingClientRect(); ' +
+  'return { x: rect.x, y: rect.y, width: rect.width, height: rect.height }; }'
 
 function asBrowserSnapshot(value: unknown): BrowserSnapshot | null {
   const record = asRecord(value)
@@ -967,19 +1022,25 @@ class BrowserSession {
     })
   }
 
-  async click(params: Record<string, unknown>): Promise<string> {
+  async click(params: Record<string, unknown>): Promise<BrowserStep> {
     const selector = this.clickSelector(params)
     const message = selector.includes('[data-pi-ref=')
       ? `No element with that ref. Take a new snapshot.`
       : 'No element matches that selector.'
-    await this.evaluate(`(() => {
+    const box = await this.evaluate<unknown>(`(() => {
+      const box = ${PAGE_BOX};
       const el = ${selector};
       if (!el) throw new Error(${JSON.stringify(message)});
       el.scrollIntoView({ block: 'center', inline: 'center' });
+      const target = box(el);
       el.click();
-      return true;
+      return target;
     })()`)
-    return `Clicked ${selector}. Take a new snapshot to see the result.`
+    const target = asTargetBox(box)
+    return {
+      message: `Clicked ${selector}. Take a new snapshot to see the result.`,
+      ...(target ? { target } : {})
+    }
   }
 
   private clickSelector(params: Record<string, unknown>): string {
@@ -995,7 +1056,7 @@ class BrowserSession {
     return `document.querySelector('[data-pi-ref="${ref}"]')`
   }
 
-  async typeText(params: Record<string, unknown>): Promise<string> {
+  async typeText(params: Record<string, unknown>): Promise<BrowserStep> {
     const text = typeof params.text === 'string' ? params.text : ''
     if (!text) throw new Error('Type needs some text.')
     if (text.length > 8_000) throw new Error('That text is too long.')
@@ -1007,7 +1068,8 @@ class BrowserSession {
     // is a normal state for a background run. The native value setter plus the
     // input/change events is what a React field listens for; `clear` replaces
     // instead of appending.
-    const typed = await this.evaluate<boolean>(`(() => {
+    const typed = asRecord(await this.evaluate<unknown>(`(() => {
+      const box = ${PAGE_BOX};
       const el = ${selector};
       if (!el) throw new Error('That field is not on the page any more. Take a new snapshot.');
       el.scrollIntoView({ block: 'center', inline: 'center' });
@@ -1020,22 +1082,22 @@ class BrowserSession {
         else el.value = next;
         el.dispatchEvent(new Event('input', { bubbles: true }));
         el.dispatchEvent(new Event('change', { bubbles: true }));
-        return true;
+        return { typed: true, target: box(el) };
       }
       if (el instanceof HTMLSelectElement) {
         el.value = value;
         el.dispatchEvent(new Event('input', { bubbles: true }));
         el.dispatchEvent(new Event('change', { bubbles: true }));
-        return true;
+        return { typed: true, target: box(el) };
       }
       if (el.isContentEditable) {
         el.textContent = (replacing ? '' : el.textContent || '') + value;
         el.dispatchEvent(new Event('input', { bubbles: true }));
-        return true;
+        return { typed: true, target: box(el) };
       }
-      return false;
-    })()`)
-    if (!typed) throw new Error('That element is not a text field.')
+      return { typed: false };
+    })()`))
+    if (typed.typed !== true) throw new Error('That element is not a text field.')
     if (params.submit === true) {
       // A form's own submit is what Enter would do, without a synthetic key
       // event the page might not see as trusted.
@@ -1046,12 +1108,28 @@ class BrowserSession {
       })()`)
       if (!submitted) await this.press('enter')
     }
-    return `${clear ? 'Replaced the field with' : 'Typed'} ${text.length} characters${params.submit === true ? ' and submitted' : ''}.`
+    const target = asTargetBox(typed.target)
+    return {
+      message: `${clear ? 'Replaced the field with' : 'Typed'} ${text.length} characters${
+        params.submit === true ? ' and submitted' : ''
+      }.`,
+      ...(target ? { target } : {})
+    }
   }
 
-  async press(combo: string): Promise<string> {
+  async press(combo: string): Promise<BrowserStep> {
     const input = browserKeyInput(combo)
     if (!input) throw new Error('That key combo is not supported. Use a key such as enter, tab, escape or ctrl+a.')
+    // Where the key lands is the field the page has focused; a key sent to a
+    // page with nothing focused has no target, and the pane only lights.
+    const target = asTargetBox(
+      await this.evaluate<unknown>(`(() => {
+        const box = ${PAGE_BOX};
+        const el = document.activeElement;
+        if (!el || el === document.body) return null;
+        return box(el);
+      })()`).catch(() => null)
+    )
     const base = {
       key: input.key,
       code: input.code,
@@ -1065,7 +1143,7 @@ class BrowserSession {
       ...(input.text ? { text: input.text } : {})
     })
     await this.pageSend('Input.dispatchKeyEvent', { ...base, type: 'keyUp' })
-    return `Pressed ${combo}.`
+    return { message: `Pressed ${combo}.`, ...(target ? { target } : {}) }
   }
 
   async scroll(direction: string, amount: number): Promise<string> {
@@ -1725,34 +1803,71 @@ export class BrowserUseService {
     if (name === 'open' && !openUrl) throw new Error('Open needs an http or https URL.')
     const session = await this.ensure(openUrl ?? undefined)
     this.armIdle()
+    let outcome: BrowserActionOutcome | null = null
+    try {
+      outcome = await this.runAction(session, name, params, openUrl)
+      return outcome.result
+    } finally {
+      // A failed action announces too: an attempt the page refused is still the
+      // agent working in the browser, and the pane says so even when there is no
+      // element to draw a ring around.
+      this.announce(name, session.browser, outcome?.target)
+    }
+  }
+
+  /**
+   * Tell the window one action finished. The panel is the only listener: it
+   * keeps the in-app page's hint and drops the rest, because a Chrome or Edge
+   * window is a window of its own and drawing over the panel would describe a
+   * page the agent never touched.
+   */
+  private announce(
+    action: BrowserActionName,
+    browser: BrowserSession['browser'],
+    target?: BrowserTargetBox
+  ): void {
+    this.options.onActivity?.({
+      action,
+      browser,
+      at: Date.now(),
+      ...(target ? { target } : {})
+    })
+  }
+
+  private async runAction(
+    session: BrowserSession,
+    name: BrowserActionName,
+    params: Record<string, unknown>,
+    openUrl: string | null
+  ): Promise<BrowserActionOutcome> {
     switch (name) {
       case 'open': {
         const snapshot = await session.navigate(openUrl as string)
-        return { text: formatBrowserSnapshot(snapshot), details: { action, url: snapshot.url } }
+        return { result: { text: formatBrowserSnapshot(snapshot), details: { action: name, url: snapshot.url } } }
       }
       case 'snapshot': {
         const snapshot = await session.snapshot()
-        return { text: formatBrowserSnapshot(snapshot), details: { action, url: snapshot.url } }
+        return { result: { text: formatBrowserSnapshot(snapshot), details: { action: name, url: snapshot.url } } }
       }
       case 'screenshot': {
         const shot = await session.screenshot()
-        return { text: shot.text, image: shot.image, details: { action } }
+        return { result: { text: shot.text, image: shot.image, details: { action: name } } }
       }
       case 'click': {
-        const message = await session.click(params)
-        return { text: message, details: { action } }
+        const step = await session.click(params)
+        return { result: { text: step.message, details: { action: name } }, ...(step.target ? { target: step.target } : {}) }
       }
       case 'type': {
-        const message = await session.typeText(params)
-        return { text: message, details: { action } }
+        const step = await session.typeText(params)
+        return { result: { text: step.message, details: { action: name } }, ...(step.target ? { target: step.target } : {}) }
       }
       case 'press': {
-        const message = await session.press(String(params.key ?? ''))
-        return { text: message, details: { action } }
+        const step = await session.press(String(params.key ?? ''))
+        return { result: { text: step.message, details: { action: name } }, ...(step.target ? { target: step.target } : {}) }
       }
       case 'scroll': {
         const message = await session.scroll(String(params.direction ?? 'down'), Number(params.amount) || 3)
-        return { text: message, details: { action } }
+        return { result: { text: message, details: { action: name } } }
       }
       case 'evaluate': {
         const expression = typeof params.expression === 'string' ? params.expression : ''
@@ -1760,49 +1875,53 @@ export class BrowserUseService {
         const value = await session.evaluate<unknown>(expression)
         const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2) ?? 'undefined'
         return {
-          text: text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT - 1)}…` : text,
-          details: { action }
+          result: {
+            text: text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT - 1)}…` : text,
+            details: { action: name }
+          }
         }
       }
       case 'tabs': {
         const tabs = await session.refreshTargets()
         const lines = tabs.map((tab) => `${tab.active ? '*' : ' '} ${tab.id}  ${tab.title}  ${tab.url}`)
         return {
-          text: lines.length ? lines.join('\n') : 'No tabs are open.',
-          details: { action, tabs }
+          result: {
+            text: lines.length ? lines.join('\n') : 'No tabs are open.',
+            details: { action: name, tabs }
+          }
         }
       }
       case 'switch': {
         const targetId = typeof params.targetId === 'string' ? params.targetId : ''
         if (!targetId) throw new Error('Switch needs a tab id from the tabs action.')
         const snapshot = await session.switchTo(targetId)
-        return { text: formatBrowserSnapshot(snapshot), details: { action, targetId } }
+        return { result: { text: formatBrowserSnapshot(snapshot), details: { action: name, targetId } } }
       }
       case 'close': {
         const targetId = typeof params.targetId === 'string' ? params.targetId : ''
         if (!targetId) throw new Error('Close needs a tab id from the tabs action.')
         await session.closeTarget(targetId)
-        return { text: `Closed ${targetId}.`, details: { action, targetId } }
+        return { result: { text: `Closed ${targetId}.`, details: { action: name, targetId } } }
       }
       case 'back':
       case 'forward': {
         const snapshot = await session.history(name)
-        return { text: formatBrowserSnapshot(snapshot), details: { action } }
+        return { result: { text: formatBrowserSnapshot(snapshot), details: { action: name } } }
       }
       case 'reload': {
         const snapshot = await session.reload()
-        return { text: formatBrowserSnapshot(snapshot), details: { action } }
+        return { result: { text: formatBrowserSnapshot(snapshot), details: { action: name } } }
       }
       case 'wait': {
         const snapshot = await session.waitFor(params)
-        return { text: formatBrowserSnapshot(snapshot), details: { action } }
+        return { result: { text: formatBrowserSnapshot(snapshot), details: { action: name } } }
       }
       case 'console': {
         const limit = Number(params.limit) || 50
-        return { text: await session.consoleText(limit), details: { action } }
+        return { result: { text: await session.consoleText(limit), details: { action: name } } }
       }
     }
-    throw new Error(`Unknown browser action: ${action}`)
+    throw new Error(`Unknown browser action: ${name}`)
   }
 }
 

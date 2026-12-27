@@ -1,9 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type * as React from 'react'
 import type { RefObject, TouchEvent as ReactTouchEvent } from 'react'
-import { ChevronDown, ChevronRight, Folder, Menu, Settings2, Smartphone, X } from 'lucide-react'
+import { AlertCircle, ChevronDown, ChevronRight, Folder } from 'lucide-react'
 import { Composer } from '../components/Composer'
 import { ConversationDrawer } from '../components/ConversationDrawer'
+import {
+  formatModelLabel,
+  formatThinkingLabel,
+  RemoteMachinePill,
+  resolveModelOption
+} from '../components/RemoteMachinePill'
 import {
   clearAttachments,
   draftImageLimit,
@@ -12,9 +18,7 @@ import {
   saveAttachments,
   type DraftImage
 } from '../lib/attachments'
-import { CONNECTION_LABEL, connectionTone, machineLine } from '../lib/connection-info'
 import { composeTarget } from '../lib/drawer'
-import { isStandalone } from '../lib/mobile'
 import { useAppStore } from '../lib/store'
 
 /* ------------------------------------------------------------------ *
@@ -41,6 +45,7 @@ const PULL_RESISTANCE = 0.65
 
 export interface PullToRefresh {
   pull: number
+  dragging: boolean
   ready: boolean
   refreshing: boolean
   onTouchStart: (event: ReactTouchEvent<HTMLDivElement>) => void
@@ -55,6 +60,7 @@ export function usePullToRefresh(
   busy: boolean
 ): PullToRefresh {
   const [pull, setPull] = useState(0)
+  const [dragging, setDragging] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const gesture = useRef<{ x: number; y: number; claimed: boolean; distance: number } | null>(null)
   const busyRef = useRef(busy)
@@ -70,6 +76,7 @@ export function usePullToRefresh(
 
   const reset = useCallback(() => {
     gesture.current = null
+    setDragging(false)
     setPull(0)
   }, [])
 
@@ -117,6 +124,7 @@ export function usePullToRefresh(
           return
         }
         state.claimed = true
+        setDragging(true)
       }
       const element = ref.current
       if (!element || element.scrollTop > 0) {
@@ -132,6 +140,7 @@ export function usePullToRefresh(
   const onTouchEnd = useCallback(() => {
     const state = gesture.current
     gesture.current = null
+    setDragging(false)
     setPull(0)
     if (!state || !state.claimed) return
     if (state.distance < PULL_THRESHOLD) return
@@ -145,6 +154,7 @@ export function usePullToRefresh(
 
   return {
     pull,
+    dragging,
     ready: pull >= PULL_THRESHOLD,
     refreshing,
     onTouchStart,
@@ -175,7 +185,6 @@ export function usePullToRefresh(
  * drawer's project head says how much is moving inside it.
  */
 export function HomeView(): React.JSX.Element {
-  const serverInfo = useAppStore((state) => state.serverInfo)
   const connection = useAppStore((state) => state.connection)
   const workspaces = useAppStore((state) => state.workspaces)
   const workspacesLoading = useAppStore((state) => state.workspacesLoading)
@@ -183,11 +192,14 @@ export function HomeView(): React.JSX.Element {
   const activity = useAppStore((state) => state.activity)
   const composeWorkspaceId = useAppStore((state) => state.composeWorkspaceId)
   const setComposeWorkspace = useAppStore((state) => state.setComposeWorkspace)
-  const installHintDismissed = useAppStore((state) => state.installHintDismissed)
+  const models = useAppStore((state) => state.models)
+  const defaultModel = useAppStore((state) => state.defaultModel)
+  const defaultThinkingLevel = useAppStore((state) => state.defaultThinkingLevel)
+  const selectedModel = useAppStore((state) => state.selectedModel)
+  const selectedThinkingLevel = useAppStore((state) => state.selectedThinkingLevel)
   const refreshHome = useAppStore((state) => state.refreshHome)
   const openConversation = useAppStore((state) => state.openConversation)
   const openSheet = useAppStore((state) => state.openSheet)
-  const dismissInstallHint = useAppStore((state) => state.dismissInstallHint)
   const setDraft = useAppStore((state) => state.setDraft)
   const startConversation = useAppStore((state) => state.startConversation)
 
@@ -235,9 +247,14 @@ export function HomeView(): React.JSX.Element {
   const waiting = runs.filter((run) => run.waitingForDesktop).length
   const firstLoad = workspacesLoading && workspaces.length === 0
   const online = connection === 'online'
-  const tone = connectionTone(connection)
-  const host = typeof window !== 'undefined' ? window.location.host : ''
-  const meta = machineLine({ version: serverInfo?.version ?? '', network: serverInfo?.network, host })
+
+  const effectiveModelKey = selectedModel ?? defaultModel
+  const activeModel = resolveModelOption(effectiveModelKey, models)
+  const effectiveThinking =
+    selectedThinkingLevel !== 'default' ? selectedThinkingLevel : defaultThinkingLevel
+  const modelLabel = formatModelLabel(effectiveModelKey, models)
+  const thinkingLabel = formatThinkingLabel(effectiveThinking)
+  const thinkingDisabled = activeModel ? !activeModel.reasoning : false
 
   const text = draft.trim()
   const canSend = Boolean(target) && text.length > 0 && !busy
@@ -301,14 +318,13 @@ export function HomeView(): React.JSX.Element {
 
   const drawerLabel =
     waiting > 0
-      ? `打开对话列表，${waiting} 个对话在等你回答`
+      ? `打开项目与对话列表，${waiting} 个对话在等你回答`
       : runs.length > 0
-        ? `打开对话列表，${runs.length} 个对话正在运行`
-        : '打开对话列表'
-  const showInstall = !installHintDismissed && !isStandalone()
+        ? `打开项目与对话列表，${runs.length} 个对话正在运行`
+        : '打开项目与对话列表'
 
   return (
-    <>
+    <div className="m-home">
       <header className="m-home__top">
         <button
           ref={drawerButtonRef}
@@ -319,79 +335,90 @@ export function HomeView(): React.JSX.Element {
           aria-haspopup="dialog"
           onClick={() => setDrawerOpen(true)}
         >
-          <Menu size={21} aria-hidden="true" />
+          <svg
+            width="20"
+            height="20"
+            viewBox="0 0 20 20"
+            fill="none"
+            aria-hidden="true"
+          >
+            <line x1="4" y1="7.25" x2="16" y2="7.25" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
+            <line x1="4" y1="12.75" x2="16" y2="12.75" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
+          </svg>
           {runs.length > 0 ? (
-            <span className="m-home__badge" aria-hidden="true">
+            <span className="m-home__badge" data-waiting={waiting > 0 ? 'true' : undefined} aria-hidden="true">
               {runs.length}
             </span>
           ) : null}
         </button>
-        <button
-          type="button"
-          className="m-home__corner"
-          data-device-button
-          aria-label="设备与连接"
-          onClick={() => openSheet('device')}
-        >
-          <Settings2 size={19} aria-hidden="true" />
-        </button>
       </header>
 
-      <div className="m-home__stage">
-        <button
-          type="button"
-          className="m-home__machine"
-          data-machine-info
-          aria-label={`设备与连接：Pi Desktop，${CONNECTION_LABEL[connection]}${meta ? `，${meta}` : ''}`}
-          onClick={() => openSheet('device')}
-        >
-          <span className="m-home__machine-mark" aria-hidden="true">Pi</span>
-          <span className="m-home__machine-text">
-            <span className="m-home__machine-title">
-              <span>Pi Desktop</span>
-              <span className={`m-dot m-dot--${tone}`} aria-hidden="true" />
-              <span className="m-home__machine-state">{CONNECTION_LABEL[connection]}</span>
+      <main className="m-home__hero">
+        {target ? (
+          <>
+            <span className="m-home__emblem" aria-hidden="true">
+              <svg width="46" height="46" viewBox="0 0 48 48" fill="none">
+                <rect x="8" y="10" width="32" height="6.5" rx="3.25" fill="currentColor" />
+                <rect x="13" y="12" width="6.5" height="26" rx="3.25" fill="currentColor" />
+                <rect x="25.5" y="16" width="6" height="22" rx="3" fill="currentColor" />
+                <circle cx="38" cy="34.5" r="3.5" fill="var(--m-accent)" />
+              </svg>
             </span>
-            {meta ? <span className="m-home__machine-meta">{meta}</span> : null}
-          </span>
-        </button>
-
-        {runs.length > 0 ? (
-          <button
-            type="button"
-            className="m-home__runs"
-            data-home-runs
-            onClick={() => setDrawerOpen(true)}
-          >
-            <span className={waiting > 0 ? 'm-dot m-dot--wait' : 'm-dot m-dot--live'} aria-hidden="true" />
-            <span className="m-home__runs-text">
-              {waiting > 0 ? `${waiting} 个对话在等你回答` : `${runs.length} 个对话正在运行`}
-            </span>
-            {waiting > 0 && runs.length > waiting ? (
-              <span className="m-home__runs-extra">另有 {runs.length - waiting} 个运行中</span>
+            <h1 className="m-home__greeting">有什么可以帮忙的</h1>
+            {runs.length > 0 ? (
+              <button
+                type="button"
+                className="m-home__runs"
+                data-active-summary
+                data-home-runs
+                data-waiting={waiting > 0 ? 'true' : undefined}
+                onClick={() => setDrawerOpen(true)}
+              >
+                <span className={waiting > 0 ? 'm-dot m-dot--wait' : 'm-dot m-dot--live'} aria-hidden="true" />
+                <span className="m-home__runs-text">
+                  {waiting > 0 ? `${waiting} 个对话在等你回答` : `${runs.length} 个对话正在运行`}
+                </span>
+                {waiting > 0 && runs.length > waiting ? (
+                  <span className="m-home__runs-extra">+{runs.length - waiting}</span>
+                ) : null}
+                <ChevronRight size={14} aria-hidden="true" />
+              </button>
             ) : null}
-            <ChevronRight size={15} aria-hidden="true" />
-          </button>
-        ) : null}
+          </>
+        ) : firstLoad ? (
+          <div className="m-list__state m-home__hero-state" aria-busy="true">
+            <span className="m-list__state-icon" aria-hidden="true">
+              <span className="m-spinner" />
+            </span>
+            <p className="m-list__state-title">正在连接工作电脑…</p>
+            <p>{online ? '正在读取项目列表。' : '正在等待这台电脑回答。'}</p>
+          </div>
+        ) : workspacesError ? (
+          <div className="m-list__state m-home__hero-state" role="alert">
+            <span className="m-list__state-icon" aria-hidden="true">
+              <AlertCircle size={20} />
+            </span>
+            <p className="m-list__state-title">无法加载项目</p>
+            <p>{workspacesError}</p>
+            <button type="button" className="m-list__retry" onClick={() => void refreshHome()}>
+              重试
+            </button>
+          </div>
+        ) : (
+          <div className="m-list__state m-home__hero-state">
+            <span className="m-list__state-icon" aria-hidden="true">
+              <Folder size={20} />
+            </span>
+            <p className="m-list__state-title">还没有项目</p>
+            <p>在电脑上的 Pi Desktop 里添加一个项目，就能从这里开始对话。</p>
+          </div>
+        )}
+      </main>
 
+      <div className="m-home__dock">
         <div className="m-home__compose" data-home-compose>
           {target ? (
             <>
-              <div className="m-home__target-row">
-                <button
-                  type="button"
-                  className="m-home__target"
-                  data-compose-target
-                  aria-label={`新对话在「${target.name}」中开始，点击更换项目`}
-                  onClick={() => openSheet('new-chat')}
-                >
-                  <span className="m-home__target-icon" aria-hidden="true">
-                    {target.icon || <Folder size={14} />}
-                  </span>
-                  <span className="m-home__target-name">{target.name}</span>
-                  <ChevronDown size={14} aria-hidden="true" />
-                </button>
-              </div>
               <Composer
                 value={draft}
                 onChange={(value) => setDraft(draftKey, value)}
@@ -402,54 +429,45 @@ export function HomeView(): React.JSX.Element {
                 onRemoveImage={removeImage}
                 picking={picking}
                 attachError={attachError}
-                placeholder={`在「${target.name}」里做点什么…`}
+                placeholder={`在「${target.name}」里发消息…`}
                 inputId="remote-home-compose"
+                aboveDock={
+                  <div className="m-dock-pills">
+                    <RemoteMachinePill />
+                    <button
+                      type="button"
+                      className="m-target-pill"
+                      data-compose-target
+                      aria-label={`新对话在「${target.name}」中开始，点击更换项目`}
+                      onClick={() => openSheet('new-chat')}
+                    >
+                      <span
+                        className="m-target-pill__icon"
+                        data-icon-color={target.iconColor}
+                        aria-hidden="true"
+                      >
+                        {target.icon || <Folder size={12} />}
+                      </span>
+                      <span className="m-target-pill__name">{target.name}</span>
+                      <ChevronDown size={13} aria-hidden="true" />
+                    </button>
+                  </div>
+                }
+                modelLabel={modelLabel}
+                thinkingLabel={thinkingLabel}
+                thinkingDisabled={thinkingDisabled}
+                onPickModel={() => openSheet('model')}
+                onPickThinking={() => openSheet('thinking')}
               />
               {startError ? (
-                <p className="m-conv__error" role="alert">
+                <p className="m-conv__error m-home__error" role="alert">
                   {startError}
                 </p>
               ) : null}
-              {showInstall ? (
-                <div className="m-home__install" data-install-card>
-                  <Smartphone size={17} aria-hidden="true" className="m-home__install-icon" />
-                  <p className="m-home__install-text">把 Pi 装到主屏幕，打开即用</p>
-                  <button
-                    type="button"
-                    className="m-home__install-action"
-                    data-install-action
-                    onClick={() => openSheet('install')}
-                  >
-                    安装
-                  </button>
-                  <button
-                    type="button"
-                    className="m-home__install-close"
-                    aria-label="关闭安装提示"
-                    onClick={dismissInstallHint}
-                  >
-                    <X size={15} aria-hidden="true" />
-                  </button>
-                </div>
-              ) : null}
             </>
-          ) : firstLoad ? (
-            <div className="m-list__state" aria-busy="true">
-              <p className="m-list__state-title">正在连接工作电脑…</p>
-              <p>{online ? '正在读取项目列表。' : '正在等待这台电脑回答。'}</p>
-            </div>
-          ) : workspacesError ? (
-            <div className="m-list__state" role="alert">
-              <p className="m-list__state-title">无法加载项目</p>
-              <p>{workspacesError}</p>
-              <button type="button" className="m-list__retry" onClick={() => void refreshHome()}>
-                重试
-              </button>
-            </div>
           ) : (
-            <div className="m-list__state">
-              <p className="m-list__state-title">还没有项目</p>
-              <p>在电脑上的 Pi Desktop 里添加一个项目，就能从这里开始对话。</p>
+            <div className="m-dock-pills m-dock-pills--solo">
+              <RemoteMachinePill />
             </div>
           )}
         </div>
@@ -463,6 +481,6 @@ export function HomeView(): React.JSX.Element {
           onNewChatIn={newChatIn}
         />
       ) : null}
-    </>
+    </div>
   )
 }

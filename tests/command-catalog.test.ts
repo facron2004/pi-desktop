@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { PiCommand } from '@shared/types'
@@ -260,4 +260,90 @@ test('Tier 2 queryLiveCommands and seedSkillCommandsCache reuse warm runtime ans
     }
   })
   assert.deepEqual(seeded.map((c) => c.name), ['skill:seeded'])
+})
+
+test('symlink directory cycles terminate cleanly and Tier 2 watches baseDir parent for sibling additions', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'pi-cmd-cycle-'))
+  const fakeHome = path.join(root, 'home')
+  const agentDir = path.join(fakeHome, '.pi', 'agent')
+  const skillsDir = path.join(agentDir, 'skills')
+  const pkgSkillsDir = path.join(root, 'pkg', 'skills')
+  const workspace = path.join(root, 'workspace')
+  mkdirSync(skillsDir, { recursive: true })
+  mkdirSync(pkgSkillsDir, { recursive: true })
+  mkdirSync(workspace, { recursive: true })
+
+  const prevAgentDir = process.env.PI_CODING_AGENT_DIR
+  const prevHome = process.env.HOME
+  process.env.PI_CODING_AGENT_DIR = agentDir
+  process.env.HOME = fakeHome
+  configureSkillCommandsCache(null)
+  invalidateSkillCommandsCache()
+  t.after(() => {
+    if (prevAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = prevAgentDir
+    if (prevHome === undefined) delete process.env.HOME
+    else process.env.HOME = prevHome
+    configureSkillCommandsCache(null)
+    invalidateSkillCommandsCache()
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  writeSkill(skillsDir, 'real-skill', 'name: real-skill\ndescription: Survives symlink cycle')
+  const nested = path.join(skillsDir, 'nested')
+  mkdirSync(nested, { recursive: true })
+  // Create a cycle pointing back to the skills root (junction works without admin on Windows).
+  const cycleLink = path.join(nested, 'loop-back')
+  symlinkSync(skillsDir, cycleLink, process.platform === 'win32' ? 'junction' : 'dir')
+
+  const discovered = await discoverSkillCommands(workspace, undefined, false)
+  assert.deepEqual(discovered.map((c) => c.name), ['skill:real-skill'])
+
+  // Tier 2 / Tier 4 watched paths include dirname(baseDir) so adding a sibling
+  // skill directory inside a package invalidates the cached list immediately.
+  invalidateSkillCommandsCache()
+  const pkgSkillFile = writeSkill(pkgSkillsDir, 'one', 'name: pkg-one\ndescription: First pkg skill')
+  let liveCalls = 0
+  const first = await discoverSkillCommands(workspace, undefined, false, {
+    queryLiveCommands: async () => {
+      liveCalls += 1
+      return [
+        {
+          name: 'skill:pkg-one',
+          description: 'First pkg skill',
+          source: 'skill',
+          sourceInfo: { path: pkgSkillFile, baseDir: path.dirname(pkgSkillFile) }
+        }
+      ]
+    }
+  })
+  assert.equal(liveCalls, 1)
+  assert.deepEqual(first.map((c) => c.name), ['skill:pkg-one'])
+
+  // Add a sibling skill directory under pkg/skills -> mtime of dirname(baseDir) changes -> cache misses!
+  writeSkill(pkgSkillsDir, 'two', 'name: pkg-two\ndescription: Second pkg skill')
+  const future = new Date(Date.now() + 5000)
+  utimesSync(pkgSkillsDir, future, future)
+
+  const second = await discoverSkillCommands(workspace, undefined, false, {
+    queryLiveCommands: async () => {
+      liveCalls += 1
+      return [
+        {
+          name: 'skill:pkg-one',
+          description: 'First pkg skill',
+          source: 'skill',
+          sourceInfo: { path: pkgSkillFile, baseDir: path.dirname(pkgSkillFile) }
+        },
+        {
+          name: 'skill:pkg-two',
+          description: 'Second pkg skill',
+          source: 'skill',
+          sourceInfo: { path: path.join(pkgSkillsDir, 'two', 'SKILL.md'), baseDir: path.join(pkgSkillsDir, 'two') }
+        }
+      ]
+    }
+  })
+  assert.equal(liveCalls, 2, 'adding a sibling skill under dirname(baseDir) must invalidate Tier 2 cache')
+  assert.deepEqual(second.map((c) => c.name).sort(), ['skill:pkg-one', 'skill:pkg-two'])
 })

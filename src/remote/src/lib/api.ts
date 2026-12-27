@@ -12,9 +12,11 @@ import type {
   RemoteActivity,
   RemoteHome,
   RemoteDialogRequest,
+  RemoteModelsResponse,
   RemoteServerInfo,
   RemoteSession,
-  RemoteWorkspace
+  RemoteWorkspace,
+  ThinkingLevel
 } from '@shared/types'
 
 export class ApiError extends Error {
@@ -41,6 +43,18 @@ export interface SessionDetail {
   pendingDialog: RemoteDialogRequest | null
   /** Every open question, oldest first. */
   pendingDialogs?: RemoteDialogRequest[]
+  model?: string | null
+  thinkingLevel?: ThinkingLevel | null
+}
+
+export interface MessageOptions {
+  model?: string
+  thinkingLevel?: ThinkingLevel
+}
+
+export interface SessionModelPatch {
+  model?: string | null
+  thinkingLevel?: ThinkingLevel | null
 }
 
 export interface DialogResponse {
@@ -128,6 +142,11 @@ const SERVER_ERROR_MESSAGES: Record<string, string> = {
   'Enter a name for this conversation.': '请输入对话名称。',
   'That name is too long.': '对话名称过长。',
   'Pi could not rename this conversation.': '无法重命名这个对话。',
+  'Invalid model specification.': '模型标识格式无效。',
+  'Invalid thinking level.': '思考强度参数无效。',
+  'Specify a model or thinking level.': '请指定要切换的模型或思考强度。',
+  'Pi could not switch the model for this conversation.': '无法为这个对话切换模型。',
+  'Pi could not switch the thinking level for this conversation.': '无法为这个对话切换思考强度。',
   'A dialog id is required.': '缺少问题标识。',
   'A dialog response object is required.': '回答数据格式无效。',
   'The dialog value must be a string.': '回答内容必须是文本。',
@@ -220,6 +239,10 @@ export const api = {
     return request<RemoteServerInfo>('/api/status', token)
   },
 
+  models(token: string): Promise<RemoteModelsResponse> {
+    return request<RemoteModelsResponse>('/api/models', token)
+  },
+
   workspaces(token: string): Promise<{ workspaces: RemoteWorkspace[] }> {
     return request<{ workspaces: RemoteWorkspace[] }>('/api/workspaces', token)
   },
@@ -295,13 +318,16 @@ export const api = {
     workspaceId: string,
     sessionId: string,
     message: string,
-    images: MessageImage[] = []
+    images: MessageImage[] = [],
+    options?: MessageOptions
   ): Promise<{ ok: boolean }> {
     return post<{ ok: boolean }>('/api/message', token, {
       workspaceId,
       sessionId,
       message,
-      ...(images.length ? { images } : {})
+      ...(images.length ? { images } : {}),
+      ...(options?.model ? { model: options.model } : {}),
+      ...(options?.thinkingLevel ? { thinkingLevel: options.thinkingLevel } : {})
     })
   },
 
@@ -310,13 +336,34 @@ export const api = {
     token: string,
     workspaceId: string,
     message: string,
-    images: MessageImage[] = []
+    images: MessageImage[] = [],
+    options?: MessageOptions
   ): Promise<{ ok: boolean; sessionId: string | null }> {
     return post<{ ok: boolean; sessionId: string | null }>('/api/message', token, {
       workspaceId,
       message,
-      ...(images.length ? { images } : {})
+      ...(images.length ? { images } : {}),
+      ...(options?.model ? { model: options.model } : {}),
+      ...(options?.thinkingLevel ? { thinkingLevel: options.thinkingLevel } : {})
     })
+  },
+
+  setSessionModel(
+    token: string,
+    workspaceId: string,
+    sessionId: string,
+    patch: SessionModelPatch
+  ): Promise<{ ok: boolean; model: string | null; thinkingLevel: ThinkingLevel | null }> {
+    return post<{ ok: boolean; model: string | null; thinkingLevel: ThinkingLevel | null }>(
+      '/api/session/model',
+      token,
+      {
+        workspaceId,
+        sessionId,
+        ...('model' in patch && patch.model !== undefined ? { model: patch.model } : {}),
+        ...('thinkingLevel' in patch && patch.thinkingLevel !== undefined ? { thinkingLevel: patch.thinkingLevel } : {})
+      }
+    )
   },
 
   stop(token: string, workspaceId: string, sessionId: string): Promise<{ ok: boolean }> {
