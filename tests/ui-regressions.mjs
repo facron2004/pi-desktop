@@ -474,6 +474,9 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   // one road the app stopped taking, and failed on every machine whose emoji
   // already work — this check asked CI for a 10 MB parse it had just optimised
   // away.
+  const emojiFaceRegistered = () =>
+    [...document.fonts].some((face) =>
+      face.family.replace(/['"]/g, '') === 'Pi Desktop Emoji')
   const emojiFaceLoaded = () =>
     [...document.fonts].some((face) =>
       face.family.replace(/['"]/g, '') === 'Pi Desktop Emoji' && face.status === 'loaded')
@@ -502,12 +505,19 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
       return false
     }
   }
-  await until(
-    () => emojiFaceLoaded() || systemDrawsEmoji(),
-    'Emoji would draw as tofu: the system has no glyph and no face was registered',
-    15000
-  )
-  passed.push('emoji draw, from the system font or from the face the app registers')
+  if (systemDrawsEmoji()) {
+    check(
+      !emojiFaceRegistered(),
+      'Pi Desktop Emoji font face was registered even though the system already draws emoji'
+    )
+  } else {
+    await until(
+      () => emojiFaceLoaded(),
+      'Emoji would draw as tofu: the system has no glyph and no face was registered',
+      15000
+    )
+  }
+  passed.push('emoji draw, from the system font or from the face the app registers without duplicate load')
 
   // The mark follows a live theme switch: its fills are stylesheet classes
   // rather than presentation attributes, because an attribute naming a custom

@@ -308,9 +308,19 @@ const CHECKS = [
     baseline: 'a batch writes 0 payload bytes and one 207-byte journal line; a 3.8 MB union loads capped at 128 entries a field a session; a restart applies the line; quit writes 1.28 MB of payload and drops the journal',
     check: (data) => {
       if (!data) return 'the measurement did not run'
-      // The cap first: an uncapped union is what the launch transfers.
-      if (!(data.load?.entriesPerFieldAfterLoad <= data.cap)) {
+      // The cap first: an uncapped union is what the launch transfers, and it
+      // must keep all seeded sessions and the newest `cap` entries per field.
+      if (data.load?.sessions !== data.seeded?.sessions) {
+        return `the union loaded ${data.load?.sessions} sessions (expected ${data.seeded?.sessions})`
+      }
+      if (!(data.load?.entriesPerFieldAfterLoad > 0 && data.load?.entriesPerFieldAfterLoad <= data.cap)) {
         return `the union kept ${data.load?.entriesPerFieldAfterLoad} entries a field (cap ${data.cap})`
+      }
+      if (data.load?.smallestPerFieldAfterLoad !== data.cap) {
+        return `the union kept as few as ${data.load?.smallestPerFieldAfterLoad} entries a field (expected ${data.cap})`
+      }
+      if (data.load?.keptNewest !== true) {
+        return `the union did not retain the newest ${data.cap} entries (retained id-${data.load?.minRetainedIndex}..id-${data.load?.maxRetainedIndex})`
       }
       // A batch is a journal line, not a payload write.
       if (data.batch?.payloadBytes !== 0) return `a batch rewrote ${data.batch?.payloadBytes} bytes of the payload`

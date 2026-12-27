@@ -21,11 +21,13 @@ import type {
 
 export class ApiError extends Error {
   readonly status: number
+  readonly data?: Record<string, unknown>
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, data?: Record<string, unknown>) {
     super(message)
     this.name = 'ApiError'
     this.status = status
+    this.data = data
   }
 }
 
@@ -167,6 +169,8 @@ export function localizeServerError(raw: string | undefined, status: number): st
   if (imageLimit) return `最多只能附加 ${imageLimit[1]} 张图片。`
   const messageLimit = /^Enter a message up to ([\d,]+) characters\.$/.exec(text)
   if (messageLimit) return `请输入不超过 ${messageLimit[1]} 个字符的消息。`
+  const unavailableModel = /^Model "(.+)" is not available\.$/.exec(text)
+  if (unavailableModel) return `模型「${unavailableModel[1]}」当前不可用。`
   return text
 }
 
@@ -208,7 +212,8 @@ async function request<T>(
     }
     if (!response.ok) {
       rethrowCallerAbort(failed, init.signal ?? undefined)
-      throw new ApiError(localizeServerError(value?.error, response.status), response.status)
+      const data = value && typeof value === 'object' ? (value as Record<string, unknown>) : undefined
+      throw new ApiError(localizeServerError(value?.error, response.status), response.status, data)
     }
     if (failed || !value) {
       // A 2xx whose body did not arrive intact is not a success: the callers

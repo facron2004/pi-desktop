@@ -14,15 +14,19 @@ export function providerControlsExtension(): string {
     async function warm(api) {
       if (!supported.has(api) || attempted.has(api)) return;
       attempted.add(api);
-      const { dirname, join } = await import('node:path');
-      const { readdir } = await import('node:fs/promises');
-      const { pathToFileURL } = await import('node:url');
-      const folder = join(dirname(cli), 'chunks');
-      const entries = await readdir(folder, { withFileTypes: true });
-      const matches = entries.filter(entry => entry.isFile() &&
-        entry.name.startsWith(api + '-') && /^[A-Z0-9]{8}\.js$/.test(entry.name.slice(api.length + 1)));
-      // Unrecognized bundle layouts and ambiguous builds stay on Pi's own path.
-      if (matches.length === 1) await import(pathToFileURL(join(folder, matches[0].name)).href);
+      try {
+        const { dirname, join } = await import('node:path');
+        const { readdir } = await import('node:fs/promises');
+        const { pathToFileURL } = await import('node:url');
+        const folder = join(dirname(cli), 'chunks');
+        const entries = await readdir(folder, { withFileTypes: true });
+        const matches = entries.filter(entry => entry.isFile() &&
+          entry.name.startsWith(api + '-') && /^[A-Z0-9]{8}\.js$/.test(entry.name.slice(api.length + 1)));
+        // Unrecognized bundle layouts and ambiguous builds stay on Pi's own path.
+        if (matches.length === 1) await import(pathToFileURL(join(folder, matches[0].name)).href);
+      } catch {
+        attempted.delete(api);
+      }
     }
     // Leave the initial get_state and any immediate send alone. A fast send
     // uses Pi's normal import. Do not keep a closing runtime alive for this.

@@ -78,13 +78,39 @@ let stderr = ''
 child.stderr.on('data', (chunk) => {
   stderr += chunk.toString()
 })
-await new Promise((resolve) => setTimeout(resolve, RUN_MS))
-try {
-  execFileSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
-} catch {
-  /* already gone */
+const startedAt = Date.now()
+let stopping = false
+let exitedEarly = null
+await new Promise((resolve) => {
+  const timer = setTimeout(resolve, RUN_MS)
+  child.once('exit', (code, signal) => {
+    if (!stopping) {
+      exitedEarly = { code, signal, atMs: Date.now() - startedAt }
+    }
+    clearTimeout(timer)
+    resolve()
+  })
+})
+stopping = true
+if (!exitedEarly) {
+  try {
+    if (process.platform === 'win32') {
+      execFileSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
+    } else {
+      child.kill('SIGTERM')
+    }
+  } catch {
+    /* already gone */
+  }
+  await new Promise((resolve) => setTimeout(resolve, 600))
 }
-await new Promise((resolve) => setTimeout(resolve, 600))
+assert.equal(
+  exitedEarly,
+  null,
+  exitedEarly
+    ? `the app exited early after ${exitedEarly.atMs} ms (code=${exitedEarly.code}, signal=${exitedEarly.signal}) before the ${RUN_MS} ms idle window finished`
+    : ''
+)
 
 const calls = stderr
   .split('\n')
@@ -95,6 +121,13 @@ const calls = stderr
   })
 assert.ok(calls.length > 0, 'the trace printed nothing: is the build current?')
 const first = Math.min(...calls.map((call) => call.at))
+const launchChannels = new Set(calls.filter((call) => call.at - first <= LAUNCH_WINDOW_MS).map((call) => call.channel))
+for (const expected of ['settings:get', 'sessions:list']) {
+  assert.ok(
+    launchChannels.has(expected),
+    `expected startup handler "${expected}" was not recorded during launch (saw: ${[...launchChannels].join(', ')})`
+  )
+}
 const idle = calls.filter((call) => call.at - first > LAUNCH_WINDOW_MS)
 const idleTotals = new Map()
 for (const call of idle) {
