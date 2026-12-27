@@ -663,7 +663,7 @@ export function editableComposerDraft(state: AppStore, key: string): ComposerDra
   const draft = state.drafts[key]
   if (!draft) return
   const thread = state.threads[key]
-  if (!thread?.items.length) return draft
+  if (!thread?.items.length || thread.run.settled || thread.run.phase === 'aborting') return draft
   const submission = state.submittingDrafts[thread.clientKey]
   return submission?.draft === draft && submission.nextDraft
     ? submission.nextDraft
@@ -674,6 +674,14 @@ function opensDraft(key: string, thread: SessionThread | undefined, text: string
   // A mode change may have already given the empty draft a file name.
   // A cold file awaiting history must never be mistaken for an empty draft.
   if (!thread?.run.settled || thread.items.length || text.startsWith('/') || text.startsWith('!')) return false
+  return key.startsWith('draft:') || thread.historyLoaded === true
+}
+
+function previewsIdleSend(key: string, thread: SessionThread | undefined, text: string): boolean {
+  // Any settled conversation sending a normal prompt puts its bubble on screen
+  // and clears the composer right away, even while a cold Pi process boots.
+  if (!thread?.run.settled || text.startsWith('/') || text.startsWith('!')) return false
+  if (thread.items.length > 0) return true
   return key.startsWith('draft:') || thread.historyLoaded === true
 }
 
@@ -6072,8 +6080,8 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     if (!isActiveMain && !isActiveSide) return false
     const client = composerClientKey(state, key)
     if (state.submittingDrafts[client]) return false
-    const opening = isActiveMain && opensDraft(key, state.threads[key], text.trim())
-    const pending = opening
+    const previews = isActiveMain && previewsIdleSend(key, state.threads[key], text.trim())
+    const pending = previews
       ? { ...submission, nextDraft: composerDraftAfterSend(draft, text, imageOptions) }
       : submission
     set({ submittingDrafts: { ...state.submittingDrafts, [client]: pending } })
@@ -6206,6 +6214,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     // screen with the queued run, before ensureRuntime, and reuse its id if
     // the folder lock also reports a wait.
     const opening = opensDraft(key, view.threads[key], trimmed)
+    const previews = previewsIdleSend(key, view.threads[key], trimmed)
     const pendingPrompt: UserItem = {
       id: nextId('user'),
       kind: 'user',
@@ -6214,7 +6223,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       timestamp: Date.now(),
       order: nextOrder(),
       pending: true,
-      ...(opening ? { opening: true } : {})
+      ...(previews ? { opening: true } : {})
     }
     rememberQueuedPrompt(key, pendingPrompt)
     // An interjection stands in the conversation from the moment it leaves the
@@ -6225,7 +6234,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     // transcript. Pi's `message_start` replaces this bubble through
     // `findPendingUser`; every path that never sends it clears the pending item.
     const showInterjection = kind === 'steer' && !view.run.settled
-    const preview = showInterjection ? { ...pendingPrompt, steering: true } : opening ? pendingPrompt : undefined
+    const preview = showInterjection ? { ...pendingPrompt, steering: true } : previews ? pendingPrompt : undefined
     update((state) => ({
       error: undefined,
       isStreaming: true,

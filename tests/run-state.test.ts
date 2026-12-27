@@ -7,6 +7,7 @@ import { forgetSessionTiming, readSessionTiming } from '../src/renderer/src/lib/
 import { readScrollMemory, rememberScrollPosition } from '../src/renderer/src/lib/scroll-memory'
 import { sessionMetrics } from '../src/renderer/src/lib/session-metrics'
 import { COMPOSER_DRAFTS_STORAGE_KEY, loadComposerDrafts } from '../src/renderer/src/lib/composer-drafts'
+import { buildTurns, runWorksInTurn } from '../src/renderer/src/lib/turns'
 import { CONTEXT_BREAKDOWN_STATUS_KEY, GENERATION_TIMING_STATUS_KEY, MAX_TTFT_MS } from '../src/shared/types'
 
 /* ------------------------------------------------------------------ *
@@ -106,7 +107,7 @@ const bridge = {
   clearInterval: () => {}
 }
 
-const { useAppStore } = await import('../src/renderer/src/store/useAppStore')
+const { useAppStore, editableComposerDraft } = await import('../src/renderer/src/store/useAppStore')
 
 await useAppStore.getState().bootstrap()
 
@@ -2756,3 +2757,193 @@ test('a painted pick is not a reading: cycling effort never claims the model can
     await useAppStore.getState().newChat().catch(() => undefined)
   }
 })
+
+test('an idle follow-up send on a conversation with history previews its bubble and clears the composer before startup', async () => {
+  const previous = useAppStore.getState()
+  const originalPromptResult = promptResult
+  const startup = Promise.withResolvers<string>()
+  try {
+    await useAppStore.getState().newChat()
+    const key = useAppStore.getState().draftId!
+    const historyItems = [
+      { id: 'u-1', kind: 'user' as const, text: '帮我再清理一下C盘。', images: [], timestamp: 1000, order: 1 },
+      {
+        id: 'a-1',
+        kind: 'assistant' as const,
+        blocks: [{ type: 'text' as const, text: '已清掉约 5.3 GB。' }],
+        streaming: false,
+        timestamp: 2000,
+        order: 2
+      }
+    ]
+    const thread = useAppStore.getState().threads[key]
+    useAppStore.setState({
+      items: historyItems,
+      run: { phase: 'idle', turns: 1, settled: true, outcome: 'completed' },
+      isStreaming: false,
+      threads: {
+        ...useAppStore.getState().threads,
+        [key]: {
+          ...thread,
+          items: historyItems,
+          run: { phase: 'idle', turns: 1, settled: true, outcome: 'completed' },
+          isStreaming: false
+        }
+      },
+      ensureRuntime: () => startup.promise
+    })
+
+    useAppStore.getState().updateDraft(key, { text: '继续' })
+    const draft = useAppStore.getState().drafts[key]
+    promptResult = { disposition: 'started' }
+    const sending = useAppStore.getState().submitComposerDraft(key, { draft, text: draft.text, kind: 'steer' })
+
+    const waiting = useAppStore.getState()
+    assert.equal(waiting.run.phase, 'queued')
+    assert.equal(waiting.run.awaitingPrompt, true)
+    assert.equal(waiting.items.length, 3, 'the sent prompt appears immediately below the completed reply')
+    const preview = waiting.items[2]
+    assert.ok(preview.kind === 'user' && preview.pending && preview.opening && !preview.steering)
+    assert.equal(preview.text, '继续')
+    assert.equal(editableComposerDraft(waiting, key)?.text, '', 'the composer clears as soon as the bubble is on screen')
+
+    const turns = buildTurns(waiting.items)
+    assert.equal(turns.length, 2, 'the pending prompt opens its own turn rather than reusing the previous reply')
+    assert.equal(runWorksInTurn(waiting.run, turns[0]), false, 'the finished turn stays settled')
+    assert.equal(runWorksInTurn(waiting.run, turns[1]), false, 'awaitingPrompt keeps the queued row outside turn head')
+
+    startup.resolve(key)
+    assert.equal(await sending, true)
+    emit({ type: 'agent_start' })
+    emit({ type: 'message_start', message: { role: 'user', content: '继续（由扩展改写）' } })
+
+    const confirmed = useAppStore.getState()
+    assert.equal(confirmed.items.length, 3, 'the echo replaces the optimistic preview in place')
+    const user = confirmed.items[2]
+    assert.ok(user.kind === 'user' && !user.pending && !user.opening)
+    assert.equal(user.id, preview.id)
+    assert.equal(user.text, '继续（由扩展改写）')
+    assert.equal(confirmed.run.awaitingPrompt, undefined)
+  } finally {
+    promptResult = originalPromptResult
+    useAppStore.setState(previous)
+    await useAppStore.getState().newChat().catch(() => undefined)
+  }
+})
+
+for (const outcome of ['failure', 'stop'] as const) {
+  test(`a failed or stopped idle follow-up on a conversation with history removes only the preview and restores the draft (${outcome})`, async () => {
+    const previous = useAppStore.getState()
+    const startup = Promise.withResolvers<string>()
+    try {
+      await useAppStore.getState().newChat()
+      const key = useAppStore.getState().draftId!
+      const historyItems = [
+        { id: 'u-1', kind: 'user' as const, text: 'Old question', images: [], timestamp: 1000, order: 1 },
+        {
+          id: 'a-1',
+          kind: 'assistant' as const,
+          blocks: [{ type: 'text' as const, text: 'Old answer' }],
+          streaming: false,
+          timestamp: 2000,
+          order: 2
+        }
+      ]
+      const thread = useAppStore.getState().threads[key]
+      useAppStore.setState({
+        items: historyItems,
+        run: { phase: 'idle', turns: 1, settled: true, outcome: 'completed' },
+        isStreaming: false,
+        threads: {
+          ...useAppStore.getState().threads,
+          [key]: {
+            ...thread,
+            items: historyItems,
+            run: { phase: 'idle', turns: 1, settled: true, outcome: 'completed' },
+            isStreaming: false
+          }
+        },
+        ensureRuntime: () => startup.promise
+      })
+
+      useAppStore.getState().updateDraft(key, { text: '继续' })
+      const draft = useAppStore.getState().drafts[key]
+      const sending = useAppStore.getState().submitComposerDraft(key, { draft, text: draft.text, kind: 'steer' })
+      assert.equal(useAppStore.getState().items.length, 3)
+      assert.equal(editableComposerDraft(useAppStore.getState(), key)?.text, '')
+
+      if (outcome === 'stop') {
+        await useAppStore.getState().stop()
+        assert.equal(editableComposerDraft(useAppStore.getState(), key), draft, 'stopping restores the editable draft immediately')
+        startup.resolve(key)
+      } else {
+        startup.reject(new Error('Cold start failed'))
+      }
+
+      assert.equal(await sending, false)
+      const after = useAppStore.getState()
+      assert.deepEqual(after.items.map((item) => item.id), ['u-1', 'a-1'], 'only the pending preview is removed')
+      assert.equal(editableComposerDraft(after, key), draft)
+      assert.equal(after.run.settled, true)
+    } finally {
+      useAppStore.setState(previous)
+      await useAppStore.getState().newChat().catch(() => undefined)
+    }
+  })
+}
+
+for (const event of [
+  { type: 'agent_settled' as const, crashed: true },
+  { type: 'message_start' as const, message: { role: 'assistant', content: [] } }
+]) {
+  test(`an idle follow-up preview on a conversation with history is retired by ${event.type} without a user echo`, async () => {
+    const previous = useAppStore.getState()
+    const originalPromptResult = promptResult
+    try {
+      await useAppStore.getState().newChat()
+      const key = useAppStore.getState().draftId!
+      const historyItems = [
+        { id: 'u-1', kind: 'user' as const, text: 'Old question', images: [], timestamp: 1000, order: 1 },
+        {
+          id: 'a-1',
+          kind: 'assistant' as const,
+          blocks: [{ type: 'text' as const, text: 'Old answer' }],
+          streaming: false,
+          timestamp: 2000,
+          order: 2
+        }
+      ]
+      const thread = useAppStore.getState().threads[key]
+      useAppStore.setState({
+        items: historyItems,
+        run: { phase: 'idle', turns: 1, settled: true, outcome: 'completed' },
+        isStreaming: false,
+        threads: {
+          ...useAppStore.getState().threads,
+          [key]: {
+            ...thread,
+            items: historyItems,
+            run: { phase: 'idle', turns: 1, settled: true, outcome: 'completed' },
+            isStreaming: false
+          }
+        }
+      })
+
+      promptResult = { disposition: 'started' }
+      await useAppStore.getState().send('继续', [])
+      assert.equal(useAppStore.getState().items.length, 3)
+      emit({ type: 'agent_start' })
+      emit(event)
+      assert.deepEqual(useAppStore.getState().items.map((item) => item.id).slice(0, 2), ['u-1', 'a-1'])
+      assert.equal(
+        useAppStore.getState().items.some((item) => item.kind === 'user' && item.text === '继续'),
+        false,
+        'the unconfirmed preview is retired without dropping earlier history'
+      )
+    } finally {
+      promptResult = originalPromptResult
+      useAppStore.setState(previous)
+      await useAppStore.getState().newChat().catch(() => undefined)
+    }
+  })
+}

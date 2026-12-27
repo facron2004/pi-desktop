@@ -332,10 +332,13 @@ function hasMessageId(items: ThreadItem[], messageId: string): boolean {
  * on top of a queued prompt must claim the right bubble.
  */
 function findPendingUser(items: ThreadItem[], text: string): UserItem | undefined {
-  // Input extensions can rewrite the first prompt. It owns the first echo
-  // even when the text changed or a later steer has the same words.
-  const first = items[0]
-  if (first?.kind === 'user' && first.opening) return first
+  // Input extensions can rewrite an idle-sent prompt opening a new turn. It
+  // owns the next user echo even when the text changed or a later steer has
+  // the same words.
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index]
+    if (item?.kind === 'user' && item.opening) return item
+  }
   for (let index = items.length - 1; index >= 0; index -= 1) {
     const item = items[index]
     if (item?.kind === 'user' && item.pending && item.text === text) return item
@@ -361,10 +364,15 @@ export function clearPendingPrompts(items: ThreadItem[], id?: string): ThreadIte
   return changed ? next : items
 }
 
-/** An answer or settle without a user echo retires only the first preview. */
+/** An answer or settle without a user echo retires any idle-turn preview. */
 export function clearOpeningPrompt(items: ThreadItem[]): ThreadItem[] {
-  const first = items[0]
-  return first?.kind === 'user' && first.opening ? items.slice(1) : items
+  let changed = false
+  const next = items.filter((item) => {
+    const match = item.kind === 'user' && item.opening === true
+    if (match) changed = true
+    return !match
+  })
+  return changed ? next : items
 }
 
 function itemMessageId(item: ThreadItem | undefined): string | undefined {
