@@ -70,6 +70,7 @@ under load, which is why the gate holds counts where a count exists.
 | one settled turn's bookkeeping, an extraction that found nothing | rewrote the list it did not change (3 files, 7 folders) | **1 file** (its note), **0 folders** | `memory-store.mjs` |
 | one settled turn's transaction | commit + mark, two locks and two reads of the 205 KB record (26 ms) | **one lock, no read and no write of it** (8–10 ms): the note and one journal line | `memory-store.mjs` |
 | the learning record a settled turn rewrites | 289 KB pretty-printed, rewritten every turn | **205 KB compact**, written only when a turn learned something or the journal folds | `memory-store.mjs` |
+| a conversation switch's settings write | one settings write per switch — a lock, a temporary file and a rename (**14.2 ms** median, 16 KB) | **~0.01 ms**, one write per quiet period (24 switches: **351.5 ms → 0.22 ms + 8.3 ms**) | `settings-probe.mjs` |
 | a settled answer's Markdown, rendered again (400 answers) | parsed on every render (400 parses, 318 ms) | **0 parses, 117 ms**, the kept tree | `markdown-cache.mjs` |
 | the phone's transcript, re-rendered after a reconnect (400 answers) | parsed on every render (401 parses) | **0 parses**, 489–715 ms → 20–106 ms, same HTML | `remote-render.mjs` |
 | the 400-turn remount's long task | 331–403 ms | **128–150 ms** | `probe-remount-cost.mjs` |
@@ -582,6 +583,38 @@ fixture, the two warm lookups together read the file field zero times, down
 from 17,999. The tray reads it 11 times, down from 6,000. These counts are
 more stable than sub-microsecond timings. The task panel uses a set of paths
 to keep the first target and counts duplicate names only across distinct paths.
+
+### Task rail updates during child progress
+
+The task rail and Inspector share the successful edit and write calls from
+each immutable transcript. When the reducer identifies a changed suffix, the
+selector checks the old and new rows there. Unrelated updates keep the same
+array, so the deliverables section skips React work and the Inspector keeps
+its counts and diffs. A new file change or a missing predecessor triggers a
+fresh filter. The rail also stops after the latest eight dispatched tasks and
+keeps the checklist when only non-todo tool rows changed.
+
+`node scripts/perf/session-selectors.mjs` compares the previous full projection
+with that selector on the same stream of child updates. Each of three runs
+uses nine batches of 64 distinct snapshots per size. The table reports the
+range of the three medians. Each run checks identical rows and zero rebuilds
+in 576 updates per size. The first list, event reduction and rendering are
+outside this timer.
+
+| Files already listed | Full projection | Reuse check | Speedup per run |
+| ---: | ---: | ---: | ---: |
+| 40 | 41–48 µs | 0.40–0.47 µs | 96–115× |
+| 2,000 | 2.02–2.41 ms | 0.63–0.96 µs | 2,444–3,196× |
+
+The separate Electron measurement (`output/audit/rail-ab.cjs` and
+`rail-ab-entry.jsx`, local) mounted the production React TaskPanel in a hidden
+368 × 900 window. It ran the four rail modules from `b333f26`, the working
+tree twice, then the baseline again. After ten warmups it timed 75 updates
+per size from `applyEvents` through the store, synchronous React commit and a
+layout read. Each update had to change the child label and a final write had
+to add a row. The two run medians were **0.5–0.9 ms to 0.3 ms** at 40 files
+and **14.5–18.3 ms to 0.2–0.3 ms** at 2,000. This isolates the task rail and
+excludes the rest of the window, paint, IPC and the model.
 
 ### The command registry
 
@@ -3118,6 +3151,36 @@ was measured once, on an otherwise busy machine where noted.
   file (59 KB compact, 76 KB pretty at the 300-entry cap) and the summary (8 KB).
   Moving those writes to the threadpool was measured and did not help (see
   *Closed leads*): what they wait on is the CPU, not the disk.
+
+### A conversation switch does not write settings
+
+Every conversation switch records which conversation is open in its project
+(`lastSessions`), and that was the only field a switch moved — so each switch
+paid for a whole settings write. A write is a `proper-lockfile` lock, a temporary
+file and a rename, and on this machine each of those costs real time with an
+antivirus watching the folder: **14.2 ms median** for a 16 KB file (measured by
+bundling `SettingsStore` against a realistic profile — 24 projects, their
+remembered conversations, 12 pinned sessions, 8 provider presets with 10 models
+each and a shortcut map; `output/settings-probe.mjs`). A reader clicking through
+24 conversations spent **351.5 ms** of synchronous main-thread file work.
+
+The hint is now kept in memory the moment it arrives (a read answers with it) and
+written once: after a 750 ms quiet period, with the next ordinary patch, or at
+`before-quit`. The same 24 switches cost **0.22 ms** plus **one 8.3 ms write** —
+about **1 600×** on the burst. Only this field is deferred: a patch that changes
+anything else is still written before it returns, and a hint that a patch
+carries cancels its own timer.
+
+| 24 conversation switches | before | now |
+| --- | --- | --- |
+| main-thread settings writes | 24 (**351.5 ms**) | **1** (8.3 ms), after a 0.22 ms burst |
+| the hint a read sees | the last switch | the last switch (in memory immediately) |
+| what a crash can lose | — | the last switch inside 750 ms, and `before-quit` covers a normal exit |
+
+Instrument: `output/settings-probe.mjs` (bundles the store, seeds a realistic
+profile, times 24 patches against 24 hints plus a flush). `tests/settings.test.ts`
+holds the coalescing, the ride-along on an ordinary patch, the timer, and the
+quit flush.
 
 ## Fast-path sweep: main process, Pi/git, and renderer
 

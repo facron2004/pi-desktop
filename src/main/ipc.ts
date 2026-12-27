@@ -2687,6 +2687,17 @@ export function registerIpc(context: IpcContext): void {
     return 'thinkingLevel' in patch ? settings.get() : next
   })
 
+  // Which conversation was open in a project is a convenience hint, not a
+  // preference: a switch moves only this field, so it is kept in memory and
+  // written behind a short delay instead of paying for a settings write (a lock,
+  // a temporary file and a rename — 14 ms median here) on every switch.
+  ipcMain.handle('settings:rememberSession', (_event, workspacePath: unknown, file: unknown): AppSettings => {
+    if (typeof workspacePath !== 'string' || typeof file !== 'string') return settings.get()
+    if (!path.isAbsolute(workspacePath) || !path.isAbsolute(file)) return settings.get()
+    if (workspacePath.length > 4_096 || file.length > 4_096) return settings.get()
+    return settings.patchLastSession(workspacePath, file)
+  })
+
   ipcMain.handle('remote:status', async () => {
     await context.remoteReady
     return context.remote.status()

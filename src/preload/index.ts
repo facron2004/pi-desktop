@@ -204,7 +204,9 @@ const bridge: PiDesktopBridge = {
   settings: {
     get: (): Promise<AppSettings> => ipcRenderer.invoke('settings:get'),
     patch: (patch: Partial<AppSettings>, baseline?: SettingsPatchBaseline): Promise<AppSettings> =>
-      ipcRenderer.invoke('settings:patch', patch, baseline)
+      ipcRenderer.invoke('settings:patch', patch, baseline),
+    rememberSession: (workspacePath: string, file: string): Promise<AppSettings> =>
+      ipcRenderer.invoke('settings:rememberSession', workspacePath, file)
   },
   remote: {
     status: (): Promise<RemoteAccessStatus> => ipcRenderer.invoke('remote:status'),

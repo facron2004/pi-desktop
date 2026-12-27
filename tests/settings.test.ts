@@ -943,3 +943,94 @@ test('shortcutBindings persists multi-chord, legacy, and unbound entries while s
     rmSync(file, { force: true })
   }
 })
+
+/**
+ * A conversation switch used to pay for a whole settings write — a lock, a
+ * temporary file and a rename, 11-19 ms of synchronous file work for a 16 KB
+ * file. The switch moves one field, so that field is kept in memory and written
+ * once per quiet period, with the next ordinary patch, or at quit.
+ */
+test('an open-conversation hint is kept in memory and written once per quiet period', () => {
+  const fileName = `settings-last-session-${process.pid}.json`
+  const file = settingsFile(fileName)
+  try {
+    const store = new SettingsStore(fileName)
+    const first = store.patchLastSession('C:/projects/one', 'C:/projects/one/a.jsonl')
+    assert.equal(
+      first.lastSessions?.['C:/projects/one'],
+      'C:/projects/one/a.jsonl',
+      'the hint is not readable before it is written'
+    )
+    assert.equal(fs.existsSync(file), false, 'a conversation switch wrote the settings file')
+
+    // A burst of switches moves the hint in memory and still writes nothing.
+    store.patchLastSession('C:/projects/one', 'C:/projects/one/b.jsonl')
+    store.patchLastSession('C:/projects/two', 'C:/projects/two/c.jsonl')
+    assert.equal(fs.existsSync(file), false, 'the burst wrote the settings file')
+
+    // One flush writes all of it, once.
+    store.flushLastSession()
+    const written = JSON.parse(readFileSync(file, 'utf8')) as { lastSessions?: Record<string, string> }
+    assert.deepEqual(written.lastSessions, {
+      'C:/projects/one': 'C:/projects/one/b.jsonl',
+      'C:/projects/two': 'C:/projects/two/c.jsonl'
+    })
+    const mtime = statSync(file).mtimeMs
+    store.flushLastSession()
+    assert.equal(statSync(file).mtimeMs, mtime, 'a second flush wrote the file again')
+  } finally {
+    rmSync(file, { force: true })
+  }
+})
+
+test('a conversation-open hint rides with the next ordinary patch and cancels its own write', () => {
+  const fileName = `settings-last-session-patch-${process.pid}.json`
+  const file = settingsFile(fileName)
+  try {
+    const store = new SettingsStore(fileName)
+    store.patchLastSession('C:/projects/one', 'C:/projects/one/a.jsonl')
+    store.patch({ theme: 'dark' })
+    const written = JSON.parse(readFileSync(file, 'utf8')) as {
+      theme?: string
+      lastSessions?: Record<string, string>
+    }
+    assert.equal(written.theme, 'dark')
+    assert.equal(
+      written.lastSessions?.['C:/projects/one'],
+      'C:/projects/one/a.jsonl',
+      'the pending hint was not written with the patch'
+    )
+    // Its own timer no longer has anything to write.
+    const mtime = statSync(file).mtimeMs
+    store.flushLastSession()
+    assert.equal(statSync(file).mtimeMs, mtime, 'the hint was written twice')
+  } finally {
+    rmSync(file, { force: true })
+  }
+})
+
+test('an open-conversation hint reaches disk on its own timer', async () => {
+  const fileName = `settings-last-session-timer-${process.pid}.json`
+  const file = settingsFile(fileName)
+  try {
+    const store = new SettingsStore(fileName)
+    store.patchLastSession('C:/projects/one', 'C:/projects/one/a.jsonl')
+    assert.equal(fs.existsSync(file), false, 'the hint was written immediately')
+    const deadline = Date.now() + 5_000
+    while (!fs.existsSync(file) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    assert.equal(fs.existsSync(file), true, 'the hint never reached disk')
+    const written = JSON.parse(readFileSync(file, 'utf8')) as { lastSessions?: Record<string, string> }
+    assert.equal(written.lastSessions?.['C:/projects/one'], 'C:/projects/one/a.jsonl')
+  } finally {
+    rmSync(file, { force: true })
+  }
+})
+
+test('a normal quit writes the pending conversation-open hint', () => {
+  // The wiring, since the quit itself is Electron's: `before-quit` flushes the
+  // hint, so an ordinary exit does not lose the reader's last switch.
+  const source = readFileSync(path.resolve(process.cwd(), 'src/main/app-main.ts'), 'utf8')
+  assert.match(source, /app\.on\('before-quit'[\s\S]{0,800}settings\?\.flushLastSession\(\)/)
+})

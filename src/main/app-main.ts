@@ -1224,6 +1224,9 @@ app.on('before-quit', (event) => {
   // The shared session-timing store holds the union of every renderer
   // origin's samples; write the debounced tail before the process goes away.
   flushSessionTimingStoreSync()
+  // The open-conversation hint is written behind a quiet period: a normal exit
+  // must not lose the reader's last switch.
+  settings?.flushLastSession()
   if (shutdownComplete) return
 
   const hasAsyncShutdown = Boolean(

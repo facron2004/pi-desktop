@@ -2240,6 +2240,8 @@ export interface PiDesktopBridge {
   settings: {
     get(): Promise<AppSettings>
     patch(patch: Partial<AppSettings>, baseline?: SettingsPatchBaseline): Promise<AppSettings>
+    /** Which conversation was open in a project; written behind a short delay. */
+    rememberSession(workspacePath: string, file: string): Promise<AppSettings>
   }
   remote: {
     status(): Promise<RemoteAccessStatus>

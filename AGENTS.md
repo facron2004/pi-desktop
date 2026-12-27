@@ -3668,6 +3668,18 @@ that into the user's Start menu on every dev launch costs more than it buys.
 screen's "recent in this project" list, but only a click there opens a session —
 a start is a new chat. If no saved project can be restored, the start becomes a
 
+**A conversation switch does not write settings.** `rememberSession` records
+which conversation was open in a project, and that was the only field a switch
+moved — so every switch paid for a settings write: a lock, a temporary file and a
+rename, **14.2 ms median** for a 16 KB file (measured by bundling `SettingsStore`
+against a realistic profile, 24 projects and their presets). `settings:rememberSession`
+now keeps the hint in memory (a read answers with it immediately) and writes it on
+a 750 ms quiet period, with the next ordinary patch, or at `before-quit`; a burst
+of 24 switches is **0.22 ms plus one 8.3 ms write** against 351.5 ms
+(`output/settings-probe.mjs`). Only this one field is deferred — a patch that
+changes anything else is still written before it returns, and a hint a patch
+carries cancels its own timer.
+
 **The Chats section's New chat opens a chat, not a project's.** In the grouped
 sidebar, the "Chats" head is the conversations with no project, so its action
 must land there. It used to call `newChat()` on the project on screen, which is

@@ -7630,9 +7630,16 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     if (!workspace || !file || isSideKeyInState(file, get())) return
     const last = get().settings.lastSessions ?? {}
     if (last[workspace.path] === file) return
-    const settings = await window.pi.settings.patch({
-      lastSessions: { ...last, [workspace.path]: file }
-    }, { lastSessions: last })
+    // The hint is written behind a short delay in the main process: a settings
+    // write is a lock, a temporary file and a rename, and this is the only field
+    // a conversation switch moves (see `SettingsStore.patchLastSession`).
+    const remember = window.pi.settings.rememberSession
+    const settings = typeof remember === 'function'
+      ? await remember(workspace.path, file)
+      : await window.pi.settings.patch(
+          { lastSessions: { ...last, [workspace.path]: file } },
+          { lastSessions: last }
+        )
     if (epoch !== workspaceEpoch) return
     set({ settings })
   },
