@@ -436,6 +436,32 @@ test('a launch answers its first listing from the index it saved', async (t) => 
     reloaded.find((session) => session.id === path.basename(files[0], '.jsonl'))?.messageCount,
     2
   )
+
+  // A launch that answered entirely from the index rewrites nothing: the file
+  // already says what the cache found, and on a library bigger than the cache
+  // that write is megabytes on every start.
+  const mtimeBefore = statSync(snapshot).mtimeMs
+  const payloadBefore = readFileSync(snapshot, 'utf8')
+  await flushSessionIndexSnapshot()
+  assert.equal(statSync(snapshot).mtimeMs, mtimeBefore, 'the index was rewritten for a launch that changed nothing')
+  assert.equal(readFileSync(snapshot, 'utf8'), payloadBefore)
+
+  // A conversation that changed *is* news: it is parsed and written back, so the
+  // next launch reads what this one saw.
+  writeCacheTestSession(files[0], project, [
+    ['question 0', 'answer 0'],
+    ['again', 'and again']
+  ])
+  clearSessionCache()
+  configureSessionIndexSnapshot(snapshot)
+  const afterChange = await listSessions(project)
+  assert.equal(
+    afterChange.find((session) => session.id === path.basename(files[0], '.jsonl'))?.messageCount,
+    4,
+    'the changed conversation was answered from a stale index'
+  )
+  await flushSessionIndexSnapshot()
+  assert.notEqual(readFileSync(snapshot, 'utf8'), payloadBefore, 'the changed conversation was not written back')
 })
 
 /**

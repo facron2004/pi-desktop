@@ -2222,6 +2222,17 @@ buys nothing and costs nothing — it is never read. The file is written beside 
 temporary one and renamed over, so a crash mid-write leaves the previous index
 in place, and a write costs the next launch its warm start, not this run.
 
+**A launch that answered from the index writes none of it back.** The write was
+gated on a revision counter, and admitting the index's own rows into the cache
+moved that counter on every start: a library of 6 000 conversations rewrote
+**3.8 MB** two seconds into every launch that had changed nothing (one entry is
+658 bytes), and 386 KB at 600. The revision still guards a parsed row, a removal,
+a rename and an eviction, but a restored row no longer counts as news — so a start
+that only read the index writes nothing, and one that parsed a conversation (or
+lost a row) writes the new list. `tests/sessions-cache.test.ts` holds both sides:
+the flushed file's bytes are identical after a restored listing, and a changed
+conversation is written back.
+
 | 6 000 conversations | |
 | --- | --- |
 | a cold listing (parse every conversation) | 2 662 ms |

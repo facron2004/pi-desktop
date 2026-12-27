@@ -244,6 +244,16 @@ const sessionMetaCache = new Map<string, SessionCacheEntry>()
 let sessionMetaCacheBytes = 0
 /** Bumped whenever the kept metadata changes, so the index writes only real news. */
 let sessionMetaRevision = 0
+/**
+ * Whether the index on disk no longer describes what this process knows.
+ *
+ * The revision alone cannot say: admitting a row from the index *was* written
+ * there, while a parsed file was not. On a library larger than a few hundred
+ * conversations the difference is a multi-megabyte write on every launch that
+ * changed nothing, so the two are told apart — a restored row does not dirty the
+ * index, a parsed one, a removal, a rename and an eviction do.
+ */
+let sessionIndexDirty = false
 
 /**
  * A counter that moves whenever a conversation's metadata does.
@@ -276,11 +286,15 @@ function appendStateBytes(key: string, state: SessionAppendState): number {
 }
 
 /** Drop one conversation's metadata, and what it cost. */
-function forgetSessionMeta(key: string): void {
+function forgetSessionMeta(key: string, restored = false): void {
   const cached = sessionMetaCache.get(key)
   if (cached) {
     sessionMetaCacheBytes -= sessionMetaEntryBytes(key, cached)
     sessionMetaRevision += 1
+    // A row that the index already holds leaving the cache is news for the file
+    // (there is one row fewer to write back); a restore that re-inserts the same
+    // key is not.
+    if (!restored) sessionIndexDirty = true
   }
   sessionMetaCache.delete(key)
 }
@@ -2130,7 +2144,12 @@ async function admittedSessionIndexEntry(
     return null
   }
   const meta: SessionMeta = { ...entry.meta, file }
-  recordInCache(key, { identity: entry.identity, mtime: entry.mtime, size: entry.size, meta })
+  recordInCache(
+    key,
+    { identity: entry.identity, mtime: entry.mtime, size: entry.size, meta },
+    // Written by the last launch: admitting it is not a change to write back.
+    true
+  )
   // The append point travels with the metadata: the first turn after a launch
   // then extends the conversation instead of reading it again.
   if (entry.append) recordAppendState(key, entry.append)
@@ -2160,6 +2179,9 @@ async function saveSessionIndexSnapshot(): Promise<void> {
   if (!file) return
   const revision = sessionMetaRevision
   if (revision === sessionIndexSnapshotSavedRevision) return
+  // The revision moved, but perhaps only because the index's own rows were
+  // admitted back into the cache: the file already says exactly this.
+  if (!sessionIndexDirty) return
   const entries: SessionIndexEntry[] = []
   for (const [key, entry] of sessionMetaCache) {
     const append = sessionAppendStates.get(key)
@@ -2183,6 +2205,8 @@ async function saveSessionIndexSnapshot(): Promise<void> {
     const temp = `${file}.tmp`
     await writeFile(temp, payload, 'utf8')
     await rename(temp, file)
+    // What is on disk now matches what this process knows.
+    sessionIndexDirty = false
   } catch {
     // A failed write costs the next launch its warm start, not this run.
     sessionIndexSnapshotSavedRevision = -1
@@ -2231,8 +2255,8 @@ export function getSessionVerificationStats(): { fileOpens: number; pathVerifica
   return { fileOpens: sessionFileOpens, pathVerifications: sessionPathVerifications }
 }
 
-function recordInCache(key: string, entry: SessionCacheEntry): void {
-  forgetSessionMeta(key)
+function recordInCache(key: string, entry: SessionCacheEntry, restored = false): void {
+  forgetSessionMeta(key, restored)
   const bytes = sessionMetaEntryBytes(key, entry)
   while (sessionMetaCacheBytes + bytes > sessionMetaCacheLimit && sessionMetaCache.size > 0) {
     const oldestKey = sessionMetaCache.keys().next().value
@@ -2245,6 +2269,7 @@ function recordInCache(key: string, entry: SessionCacheEntry): void {
   sessionMetaCache.set(key, entry)
   sessionMetaCacheBytes += bytes
   sessionMetaRevision += 1
+  if (!restored) sessionIndexDirty = true
 }
 
 function yieldToEventLoop(): Promise<void> {
