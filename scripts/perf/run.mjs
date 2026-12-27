@@ -26,16 +26,30 @@ const CHECKS = [
   {
     name: 'entry-graph',
     script: 'entry-graph.mjs',
-    budget: 'no heavy library in the first screen\'s wait',
+    budget: 'no heavy library in the first screen\'s wait, and its whole static graph inside the entries\' budgets',
     check: (data) => {
       const entries = Array.isArray(data) ? data : [data]
       const leaked = entries.flatMap((entry) => entry.staticallyReachable ?? [])
-      return leaked.length === 0 ? null : `statically reachable: ${leaked.join(', ')}`
+      if (leaked.length > 0) return `statically reachable: ${leaked.join(', ')}`
+      // The list above can only name a library it already knows. Every entry
+      // that bundles reports its whole static graph, and over its budget the
+      // instrument itself exits non-zero — this holds that the number is there
+      // at all, so a missing measurement cannot read as a pass.
+      const measured = entries.filter((entry) => !entry.skipped)
+      if (measured.some((entry) => typeof entry.graphKb !== 'number')) {
+        return 'an entry reported no static graph size'
+      }
+      return null
     },
     describe: (data) => {
       const entries = Array.isArray(data) ? data : [data]
       const skipped = entries.filter((entry) => entry.skipped).map((entry) => entry.entry)
-      return skipped.length > 0 ? `${skipped.join(', ')} skipped: it does not bundle` : ''
+      const sizes = entries
+        .filter((entry) => !entry.skipped)
+        .map((entry) => `${entry.entry} ${entry.graphKb} KB`)
+        .join(', ')
+      if (skipped.length > 0) return `${sizes}; ${skipped.join(', ')} skipped: it does not bundle`
+      return sizes
     }
   },
   {

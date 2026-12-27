@@ -29,6 +29,10 @@ const ENTRIES = [
     name: 'desktop',
     entry: path.join(root, 'src', 'renderer', 'src', 'main.tsx'),
     deferredFiles: ['components/Thread.tsx', 'components/SubagentStage.tsx'],
+    // The page's whole static graph, in source bytes: 6 100 KB measured, and the
+    // budget is a ceiling rather than a target (a heavy library nobody put on
+    // `mustBeDynamic` is what it catches).
+    maxStaticKb: 7_000,
     mustBeDynamic: [
       'mermaid',
       '@shikijs/langs',
@@ -42,6 +46,8 @@ const ENTRIES = [
   {
     name: 'remote',
     entry: path.join(root, 'src', 'remote', 'src', 'main.tsx'),
+    /** 3 370 KB measured. */
+    maxStaticKb: 3_900,
     mustBeDynamic: ['mermaid', '@shikijs/langs', 'elkjs', 'katex', '@xterm/xterm'],
     // The phone page is measured only when it bundles. An entry that does
     // not build is the build's problem, not this gate's: a broken remote app
@@ -138,9 +144,23 @@ for (const entry of ENTRIES) {
     if ([...staticFiles].some((input) => path.resolve(root, input) === target)) leaked.push(file)
   }
   if (leaked.length > 0) failed = true
+  // Everything the entry reaches statically is fetched, parsed and executed
+  // before the first screen paints — app code as much as a library. The page
+  // reaches its first paint in 416 ms on this machine, of which the renderer's
+  // own script is 209 ms (see `docs/performance-baseline.md`); the budget below
+  // is a ceiling on the *graph* (app plus packages), because the `mustBeDynamic`
+  // list can only name libraries it already knows. Measured 6 523 KB.
+  const graphKb = Math.round(
+    [...staticFiles].reduce((sum, file) => sum + (inputs[file]?.bytes ?? 0), 0) / 1024
+  )
+  if (entry.maxStaticKb !== undefined && graphKb > entry.maxStaticKb) {
+    console.error(`[entry-graph] ${entry.name}: ${graphKb} KB statically reachable (budget ${entry.maxStaticKb} KB)`)
+    failed = true
+  }
   report.push({
     entry: entry.name,
     staticKb: Math.round([...totals.values()].reduce((sum, bytes) => sum + bytes, 0) / 1024),
+    graphKb,
     packages: packages.slice(0, 8),
     staticallyReachable: leaked
   })
@@ -149,6 +169,6 @@ for (const entry of ENTRIES) {
 console.log(JSON.stringify(report, null, 2))
 rmSync(out, { recursive: true, force: true })
 if (failed) {
-  console.error('[entry-graph] a deferred module is required by the first screen')
+  console.error('[entry-graph] the first screen\'s static graph is over budget or carries a deferred module')
   process.exit(1)
 }

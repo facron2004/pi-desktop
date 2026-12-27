@@ -3540,7 +3540,7 @@ times the measured headroom where only a number can be measured:
 
 | check | what it protects | budget (baseline) |
 | --- | --- | --- |
-| `entry-graph` | no heavy library back in the first screen's wait, in **either** renderer | none may be static (all are dynamic) |
+| `entry-graph` | no heavy library back in the first screen's wait, in **either** renderer, and each entry's whole static graph inside its budget (the list of known libraries cannot catch one nobody listed) | none may be static (all are dynamic); the desktop graph is **6 100 KB** of a 7 000 KB budget and the phone's 3 370 KB of 3 900, measured — the first screen's page is 416 ms in total, so a library landing here is a page cost, not a rounding error |
 | `store-update` | the per-update transcript walk stays linear | 120 ns/item at the longest transcript (8 ns) |
 | `session-selectors` | indexed session lookups and a warm tray refresh | 0 file field reads across two lookups and at most 24 for the tray (11) |
 | `task-registry` | unchanged conversations reuse their records; one changed thread rebuilds one; Recent is 3; the index is bounded | 500-row index, 0 rebuilds for unchanged threads, 20 ms warm |
