@@ -474,6 +474,21 @@ assert.ok(
   `a second-turn handler took ${secondTurn.slowestOwn?.maxMs} ms (${secondTurn.slowestOwn?.channel})`
 )
 assert.ok(secondTurn.ownTotalMs <= TURN_TOTAL_BUDGET_MS, `the second turn's own handlers cost ${secondTurn.ownTotalMs} ms`)
+// A settled turn that only talked is **one** main-process call: the library's
+// own listing. Everything else a turn used to pay — the settings write for the
+// open conversation (one settings file write, 14 ms), the memory commit's record
+// parse (0 now), a pull-request probe unless the turn changed one — is absent,
+// and a count is what keeps it absent: the millisecond budgets above can absorb
+// a second call on a fast machine.
+assert.ok(
+  secondTurn.own.length <= 1,
+  `a text-only turn made ${secondTurn.own.length} handler calls ` +
+    `(${secondTurn.own.map((entry) => `${entry.channel} ${entry.totalMs} ms`).join(', ')})`
+)
+assert.ok(
+  secondTurn.own.every((entry) => entry.channel === 'sessions:list'),
+  `a text-only turn called ${secondTurn.own.map((entry) => entry.channel).join(', ')}`
+)
 assert.ok(
   (firstTurn.slowestOwn?.maxMs ?? 0) <= MAX_HANDLER_BUDGET_MS,
   `a first-turn handler took ${firstTurn.slowestOwn?.maxMs} ms (${firstTurn.slowestOwn?.channel})`

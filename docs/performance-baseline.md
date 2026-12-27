@@ -320,12 +320,14 @@ counts once, after any status read in flight has answered (`useGitLineCounts`).
 
 | one turn, main-process handlers | reading |
 | --- | --- |
-| a repeat turn of a conversation (nothing changed) | **254–300 ms**, and **no git process** |
-| the first turn of a conversation (its panels open with the message) | **347 ms**: one status read (310 ms), the listing (22 ms), 11 ms of settings |
-| the handlers a text-only turn used to start twice | `git:status` + `git:lineCounts` — **both gone** |
+| a repeat turn of a conversation (nothing changed) | **one** call: `sessions:list` (**5–16 ms**), and **no git process** |
+| the first turn of a conversation (its panels open with the message) | **236–421 ms**: one status read (254–302 ms), the sidebar rows' pull-request read (3–67 ms), the listing (6–52 ms) |
+| what a turn no longer pays | the settings write for the open conversation (**14 ms**, gone: the hint is written once per quiet period), the learning record's parse (0 reads), a pull-request probe unless the turn changed one, and the two git handlers it used to start twice (`git:status` + `git:lineCounts`, both gone) |
 
-The gate holds the second turn: it starts **no** `git:*` handler, and its own work
-stays under a loose ceiling.
+The instrument holds the second turn by **count**: it starts no `git:*` handler,
+makes **one** handler call, and that call is `sessions:list` — a budget in
+milliseconds could absorb a second call on a fast machine. Its wall time
+(85–236 ms) is the run's own settle, not the handlers.
 
 **The instrument's own fixture was measuring this checkout.** Its workspace used
 to be `output/audit/<id>/workspace` — a folder **inside Pi Desktop's work tree** —
@@ -335,8 +337,9 @@ tracked files and a cold index): **1 061 ms**, which broke the instrument's own
 with whatever the developer had edited. The workspace is now its own two-file
 repository in the temp directory, read once before the app starts (a project a
 reader opens has been read before, and a cold `git status` there pays 613 ms for
-the binary's first pages against ~220 ms after). The same turn reads **347 ms**,
-and the repeat turn **12 ms** with no git process — the numbers in the table.
+the binary's first pages against ~220 ms after). The same turn reads **236–421
+ms**, and the repeat turn is **one call of 5–16 ms** with no git process — the
+numbers in the table.
 
 **The worktree root is found on disk, not by git.** `readStatus` started
 `git rev-parse --show-toplevel` beside its status and numstat commands — three
