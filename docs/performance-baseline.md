@@ -3173,6 +3173,16 @@ was measured once, on an otherwise busy machine where noted.
   (the object child for a file's sides, the `diff-tree` child for a commit) —
   two processes held for up to a minute after a review. A repository nobody reads
   holds none.
+
+  Re-measured after the rounds that touched this path, and both sides are as
+  written: `commit-open.mjs` reads a **commit open as 0 processes** (492 ms with
+  one child, 8 ms for a second commit, 0 for a re-open, 10 ms for a file view
+  whose counts read warmed the review child — 18× the cold start), while
+  `commit-read.mjs` walks the road *without* a warm child at **2 processes for a
+  commit and 3 for a file inside it**, 206 ms once and 0 after, and
+  `git-objects.mjs` puts one child behind three reads (163 ms for the first, 7 ms
+  and 1 ms after, 19× per read against a `git show`). So the lead is the *cold*
+  path and the two idle children, not the warm one.
 - **A 400-turn remount's parse is gone; what is left is React and the DOM.**
   The remount used to be one long task with the markdown pipeline inside it:
   `probe-remount-profile.mjs` (unminified build, so its times are inflated about
