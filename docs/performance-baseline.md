@@ -74,6 +74,7 @@ under load, which is why the gate holds counts where a count exists.
 | a launch's update checks | a GitHub release read and up to two registry fetches, every launch | **0 inside the 12-hour interval** | `output/probe-update-stamp.mjs` |
 | a launch's session index write | 3.8 MB (6 000 conversations) rewritten two seconds in, every launch | **0** when the listing was answered from the index | `tests/sessions-cache.test.ts` |
 | an answer's session-timing write | the whole 2.8 MB union, after every batch | **~150 bytes** (a journal line), folded at quit or past 256 KB | `tests/session-timing-shared.test.ts` |
+| the app while idle, 100 s after a launch | — | **0 periodic calls**: the launch's eight handlers and then nothing to the main process (a window focus may still ask GitHub once, which is the chip's rule) | `scripts/perf/idle.mjs` |
 | the session-timing union | 59 324 entries / 2.8 MB (5 838 in one chat), transferred both ways at every launch | **21 007 entries / ~1.0 MB**: the newest 128 per field per session, which is all the renderer keeps | `tests/session-timing-shared.test.ts`, `output/probe-timing-cap.mjs` |
 | one settled turn's bookkeeping, an extraction that found nothing | rewrote the list it did not change (3 files, 7 folders) | **1 file** (its note), **0 folders** | `memory-store.mjs` |
 | one settled turn's transaction | commit + mark, two locks and two reads of the 205 KB record (26 ms) | **one lock, no read and no write of it** (8–10 ms): the note and one journal line | `memory-store.mjs` |
@@ -296,6 +297,20 @@ now asks within the same 30 s freshness window the chip uses everywhere else —
 focus that follows a read reuses it, and a later focus still asks, which is what
 a pull request changed in the browser needs. The trace now carries **one**
 `git:pullRequest`.
+
+**An idle app calls nothing.** A launch left alone for 100 seconds
+(`scripts/perf/idle.mjs`, with the update-check stamps fresh so the 20 s checks are
+outside the window) makes the **eight** handlers below and then **no periodic
+call at all** — no sidebar poll, no timer of its own reaching the main process.
+The one exception is an event, not a poll: a window focus asks for the branch's
+pull request when its reading is older than the freshness window (`PullRequestChip`),
+which a run receives when the desktop hands the window back; the instrument allows
+that one and reports it. What the launch
+spends is all of it — `session-timing:read` (the union, capped now),
+`providers:list` (two file locks and three small reads), `sessions:list`,
+`app:updateCheckStamps`, `model-catalog:thinking-levels` (waiting behind Pi's
+start, which is why it can read 228 ms on a cold profile), `runtime:ensure` (the
+standby), one `git:status` and one `git:pullRequest`.
 
 **The composer, measured again after all of that** (`boot-window.mjs`, three
 launches, warm median of two): **1 454 ms** from launch to the box, of which the
