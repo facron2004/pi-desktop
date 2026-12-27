@@ -289,6 +289,19 @@ focus that follows a read reuses it, and a later focus still asks, which is what
 a pull request changed in the browser needs. The trace now carries **one**
 `git:pullRequest`.
 
+**The composer, measured again after all of that** (`boot-window.mjs`, three
+launches, warm median of two): **1 454 ms** from launch to the box, of which the
+renderer's own script is **209 ms** — so about 325 ms is the entry bundle's load
+and parse plus the mount, and the rest is Electron's start. The hand-off the
+instrument exists for (`warmAfterBoxMs`: the box on screen to Pi asked to start)
+is **49 ms**, and Pi's standby was ready 38 ms *before* the composer. The round-5
+reading was 2.5–3.3 s with 1.25–1.67 s on the renderer side, on a loaded machine:
+the two are not like-for-like, which is why the instrument holds the hand-off and
+not the paint. **Lead:** that 325 ms is the 844 KB entry chunk; a screen's own
+components could move behind `React.lazy` (the heavy libraries already are, held
+by `entry-graph`), but nothing measured says how much of the 325 ms is parse
+versus the mount.
+
 **The instrument's own fixture was measuring this checkout, twice.** Its
 workspace used to be `output/audit/<id>/workspace` — a folder *inside Pi Desktop's
 work tree* — so the launch's `git:status` was a full status of this repository
