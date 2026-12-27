@@ -1510,6 +1510,19 @@ export interface UpdateState {
   checkedAt: number
 }
 
+/**
+ * When each automatic version check last answered, kept across launches.
+ *
+ * The renderer's check schedules reset with the window, so a launch seconds
+ * after the last one used to fetch everything again. These stamps seed them.
+ */
+export interface UpdateCheckStamps {
+  /** When the app-release check last answered, in `Date.now()` milliseconds. */
+  app?: number
+  /** When the Pi CLI check last answered, in `Date.now()` milliseconds. */
+  piCli?: number
+}
+
 export interface AppUpdateProgress {
   version: string
   stage: 'downloading' | 'installing'
@@ -2175,6 +2188,8 @@ export interface PiDesktopBridge {
     checkPiCliUpdate(): Promise<VersionItemStatus>
     /** The last check that reached the network, kept across restarts. */
     updateState(): Promise<UpdateState | null>
+    /** When each automatic check last answered, kept across launches. */
+    updateCheckStamps(): Promise<UpdateCheckStamps>
     /**
      * Download and verify an app release without restarting. The installer
      * stays on disk, so a restart can offer it again.

@@ -3457,6 +3457,16 @@ room for a second line.
   offered an update; only the bundled one is. A current app is not the whole
   answer either: the manual check's notice names a newer built-in CLI and sends
   the reader to the About page.
+
+  **The 12-hour clock spans launches.** Both schedules used to live in a
+  component ref that starts at zero, so every launch fetched everything again —
+  a GitHub release read, and up to two registry fetches (the app check carries
+  the CLI half) at **0.5–1.2 s each** on this machine. `src/main/update-state.ts`
+  keeps `update-checks.json` (when each check last *answered*: a failure is not
+  stamped, so the next launch tries again), `lib/app-update.ts` seeds its clocks
+  from it at startup (`restoreUpdateCheckStamps`), and `App.tsx` schedules the
+  launch check only when the seeded clock is older than the interval. The manual
+  entries — *Help → Check for updates*, the About page — never consult them.
 - **An installed build installs the newer CLI into its own data folder.**
   `app.asar.unpacked` is not a project npm may reify: `npm install` removes the
   packages the given project does not declare, and that tree also holds

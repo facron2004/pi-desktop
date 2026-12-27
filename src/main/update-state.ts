@@ -125,3 +125,65 @@ export function clearUpdateState(userDataDir: string): void {
     console.error('[pi-desktop] failed to clear update state:', error)
   }
 }
+
+/**
+ * When each automatic check last answered, kept across launches.
+ *
+ * The renderer's two check schedules reset with the window, so both ran on every
+ * launch — a registry fetch for the CLI (twice: the app check carries the CLI
+ * half) and a GitHub release read for the app, measured at **0.5–1.2 s each** on
+ * this machine — whether or not anything had changed since a launch minutes
+ * earlier. The renderer's own 12-hour interval now spans launches: a launch
+ * inside it asks nothing, and the manual entries (Help → Check for updates, the
+ * About page) always ask.
+ *
+ * Only an *answer* is stamped: a failed check leaves the stamp alone, so the next
+ * launch tries again instead of trusting a silence.
+ */
+export const UPDATE_CHECK_STAMPS_FILE = 'update-checks.json'
+const MAX_UPDATE_CHECK_STAMPS_BYTES = 4 * 1024
+
+export interface UpdateCheckStamps {
+  /** When the app-release check last answered, in `Date.now()` milliseconds. */
+  app?: number
+  /** When the Pi CLI check last answered, in `Date.now()` milliseconds. */
+  piCli?: number
+}
+
+/** The stored stamps, or `{}` when there are none (or the file is unusable). */
+export function readUpdateCheckStamps(userDataDir: string): UpdateCheckStamps {
+  try {
+    const file = path.join(userDataDir, UPDATE_CHECK_STAMPS_FILE)
+    if (!existsSync(file)) return {}
+    const stats = statSync(file)
+    if (!stats.isFile() || stats.size > MAX_UPDATE_CHECK_STAMPS_BYTES) return {}
+    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))
+    if (!isRecord(parsed)) return {}
+    const stamps: UpdateCheckStamps = {}
+    for (const which of ['app', 'piCli'] as const) {
+      const value = parsed[which]
+      if (typeof value === 'number' && Number.isFinite(value) && value > 0) stamps[which] = value
+    }
+    return stamps
+  } catch {
+    return {}
+  }
+}
+
+/** Record that a check answered, merging into the other check's stamp. */
+export function noteUpdateCheckStamp(
+  userDataDir: string,
+  which: 'app' | 'piCli',
+  at = Date.now()
+): void {
+  try {
+    const file = path.join(userDataDir, UPDATE_CHECK_STAMPS_FILE)
+    const next = { ...readUpdateCheckStamps(userDataDir), [which]: at }
+    mkdirSync(userDataDir, { recursive: true })
+    const temporary = `${file}.tmp`
+    writeFileSync(temporary, JSON.stringify(next), 'utf8')
+    renameSync(temporary, file)
+  } catch (error) {
+    console.error('[pi-desktop] could not record the update check time:', error)
+  }
+}

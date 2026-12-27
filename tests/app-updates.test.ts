@@ -17,17 +17,21 @@ import {
   supportsAppUpdate
 } from '../src/main/app-update-installer'
 import {
+  appUpdateCheckedAt,
   appUpdateInstall,
   applyAppUpdate,
   availableAppUpdate,
   checkForAppUpdates,
   lastAppUpdateCheck,
   noteAppUpdateCheck,
+  noteAppUpdateChecked,
   noteAppUpdateProgress,
   notePiCliUpdate,
   piCliUpdate,
+  piCliUpdateCheckedAt,
   restoreDownloadedAppUpdate,
   restorePersistedAppUpdate,
+  restoreUpdateCheckStamps,
   startAppUpdateDownload,
   subscribeAppUpdateCheck,
   subscribeAvailableAppUpdate,
@@ -36,7 +40,15 @@ import {
   dismissAppUpdateResult,
   subscribeAppUpdateResult
 } from '../src/renderer/src/lib/app-update'
-import { clearUpdateState, readUpdateState, readUpdateStateForVersion, writeUpdateState } from '../src/main/update-state'
+import {
+  clearUpdateState,
+  noteUpdateCheckStamp,
+  readUpdateCheckStamps,
+  readUpdateState,
+  readUpdateStateForVersion,
+  UPDATE_CHECK_STAMPS_FILE,
+  writeUpdateState
+} from '../src/main/update-state'
 import {
   APP_RELEASE_PAGE_URL,
   checkAppVersion,
@@ -1115,4 +1127,63 @@ test('concurrent downloadAppInstaller calls serialize via lock and reuse the ver
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
+})
+
+/**
+ * The renderer's two check schedules reset with its window, so both checks ran
+ * on every launch — a GitHub release read and up to two registry fetches
+ * (0.5–1.2 s each here). They are seeded from the stamps the main process keeps
+ * when a check answers, so a launch inside the 12-hour interval asks nothing.
+ */
+test('the automatic check schedule is seeded from the stamps a launch kept', async () => {
+  const previousWindow = globalThis.window
+  const now = Date.now()
+  const app = now - 3 * 60 * 60 * 1000
+  const piCli = now - 90 * 60 * 1000
+  Object.assign(globalThis, {
+    window: Object.assign(new EventTarget(), {
+      pi: { app: { updateCheckStamps: async () => ({ app, piCli }) } }
+    })
+  })
+  try {
+    await restoreUpdateCheckStamps()
+    assert.equal(appUpdateCheckedAt(), app, 'the app check was not seeded')
+    assert.equal(piCliUpdateCheckedAt(), piCli, 'the CLI check was not seeded')
+    // The gate `App.tsx` uses: a launch inside the interval asks nothing.
+    assert.ok(Date.now() - appUpdateCheckedAt() < 12 * 60 * 60 * 1000)
+    assert.ok(Date.now() - piCliUpdateCheckedAt() < 12 * 60 * 60 * 1000)
+    // An attempt this session is newer than the stamp and is not overwritten.
+    noteAppUpdateChecked(now)
+    await restoreUpdateCheckStamps()
+    assert.equal(appUpdateCheckedAt(), now, "an older stamp replaced this session's attempt")
+  } finally {
+    Object.assign(globalThis, { window: previousWindow })
+  }
+})
+
+test('a bridge without the stamp door leaves the schedule as it was', async () => {
+  const previousWindow = globalThis.window
+  Object.assign(globalThis, { window: Object.assign(new EventTarget(), { pi: { app: {} } }) })
+  const before = appUpdateCheckedAt()
+  try {
+    await restoreUpdateCheckStamps()
+    assert.equal(appUpdateCheckedAt(), before, 'a missing door zeroed the schedule')
+  } finally {
+    Object.assign(globalThis, { window: previousWindow })
+  }
+})
+
+test('the check stamps survive a launch, and a corrupt file is no stamp', (t) => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'pi-update-stamps-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  assert.deepEqual(readUpdateCheckStamps(directory), {}, 'an empty folder reported a stamp')
+  const at = Date.now() - 60_000
+  noteUpdateCheckStamp(directory, 'piCli', at)
+  assert.deepEqual(readUpdateCheckStamps(directory), { piCli: at })
+  // The two checks are separate: one answer must not move the other's clock.
+  noteUpdateCheckStamp(directory, 'app', at + 1)
+  assert.deepEqual(readUpdateCheckStamps(directory), { app: at + 1, piCli: at })
+  // A broken file means "no stamp": the next launch asks rather than trusting it.
+  writeFileSync(path.join(directory, UPDATE_CHECK_STAMPS_FILE), '{"app":', 'utf8')
+  assert.deepEqual(readUpdateCheckStamps(directory), {})
 })

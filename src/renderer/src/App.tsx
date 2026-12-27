@@ -43,11 +43,15 @@ import { FeatureLoading } from './components/FeatureLoading'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { Popover } from './components/Popover'
 import {
+  appUpdateCheckedAt,
   appUpdateInstall,
   availableAppUpdate,
   checkForAppUpdates,
+  noteAppUpdateChecked,
   noteAppUpdateCheck,
+  notePiCliUpdateChecked,
   notePiCliUpdate,
+  piCliUpdateCheckedAt,
   restoreDownloadedAppUpdate,
   restorePersistedAppUpdate,
   startAppUpdateDownload,
@@ -372,10 +376,6 @@ export default function App() {
   // A contextual open request for Side Chat (`Ask Side Chat`, `/side`, presets).
   const [sideChatRequest, setSideChatRequest] = useState<SideChatOpenRequest | null>(null)
   const sideChatSeqRef = useRef(0)
-  /** Last automatic update check; the effect below re-runs when a run settles. */
-  const lastAutomaticUpdateCheck = useRef(0)
-  /** The bundled CLI has its own clock: the app release switch must not gate it. */
-  const lastPiCliCheck = useRef(0)
   const [changesOpen, setChangesOpen] = useState(false)
   // A click leaves the pointer on the corner control; the arrow stays hidden
   // until the pointer leaves and comes back.
@@ -566,7 +566,10 @@ export default function App() {
     const checkForUpdates = async () => {
       if (running) return
       running = true
-      lastAutomaticUpdateCheck.current = Date.now()
+      // The clock lives in the module and is seeded from the last launch's
+      // answer (see `restoreUpdateCheckStamps`), so a launch minutes after a
+      // check does not fetch again.
+      noteAppUpdateChecked()
       try {
         const result = await window.pi.app.checkUpdate()
         // The reading belongs to the module, not to this effect: a check that
@@ -583,17 +586,20 @@ export default function App() {
     // `anySessionStreaming` is a dependency so the check never races a run in
     // progress, but a finished turn flipping it back must not fire a network
     // check of its own. The interval owns the schedule.
-    let launchCheck: number | undefined
-    if (Date.now() - lastAutomaticUpdateCheck.current >= AUTOMATIC_UPDATE_INTERVAL_MS) {
-      launchCheck = window.setTimeout(() => void checkForUpdates(), LAUNCH_UPDATE_DELAY_MS)
-    }
+    // The gate is read when the timer fires: the clocks are seeded from the
+    // stamps asynchronously (`restoreUpdateCheckStamps`), so asking here would
+    // schedule the launch check before last launch's answer has been read.
+    const launchCheck = window.setTimeout(() => {
+      if (Date.now() - appUpdateCheckedAt() < AUTOMATIC_UPDATE_INTERVAL_MS) return
+      void checkForUpdates()
+    }, LAUNCH_UPDATE_DELAY_MS)
     const interval = window.setInterval(
       () => void checkForUpdates(),
       AUTOMATIC_UPDATE_INTERVAL_MS
     )
     return () => {
       window.clearInterval(interval)
-      if (launchCheck !== undefined) window.clearTimeout(launchCheck)
+      window.clearTimeout(launchCheck)
     }
   }, [anySessionStreaming, automaticUpdates])
 
@@ -612,7 +618,7 @@ export default function App() {
     const checkPiCli = async () => {
       if (running) return
       running = true
-      lastPiCliCheck.current = Date.now()
+      notePiCliUpdateChecked()
       try {
         const status = await window.pi.app.checkPiCliUpdate()
         // Same rule as above: the reading is the module's. The effect is torn
@@ -639,15 +645,17 @@ export default function App() {
       }
     }
 
-    let launchCheck: number | undefined
-    if (Date.now() - lastPiCliCheck.current >= AUTOMATIC_UPDATE_INTERVAL_MS) {
-      launchCheck = window.setTimeout(() => void checkPiCli(), LAUNCH_UPDATE_DELAY_MS)
-    }
+    // Read when the timer fires, like the app-release check above: the stamped
+    // answer from the previous launch is seeded asynchronously.
+    const launchCheck = window.setTimeout(() => {
+      if (Date.now() - piCliUpdateCheckedAt() < AUTOMATIC_UPDATE_INTERVAL_MS) return
+      void checkPiCli()
+    }, LAUNCH_UPDATE_DELAY_MS)
     const interval = window.setInterval(() => void checkPiCli(), AUTOMATIC_UPDATE_INTERVAL_MS)
     return () => {
       active = false
       window.clearInterval(interval)
-      if (launchCheck !== undefined) window.clearTimeout(launchCheck)
+      window.clearTimeout(launchCheck)
     }
   }, [anySessionStreaming, automaticUpdates, info?.pi.source, refreshInfo, showToast, t])
 

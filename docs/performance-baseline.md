@@ -216,6 +216,27 @@ hundred milliseconds of noise).
 | the launch's own handlers | **863–1 229 ms**: one `git:status` (568–596 ms), the listing (175 ms), `providers:list` (36–231 ms), one `git:pullRequest` (15–154 ms) |
 | Pi's own start-up (`runtime:ensure`, separate) | 672 ms with the startup standby (1 480–1 944 ms cold, before) |
 
+**The 20 s deferral left a second problem: the checks ran on *every* launch.** The
+two schedules lived in component refs that start at zero, so each start fetched a
+GitHub release page and up to two registry packuments (the app check carries the
+CLI half) whether or not anything had changed since a launch minutes earlier —
+**461–1 220 ms per registry fetch** on this machine, measured three times with
+`output/cli-version-probe.mjs`. `src/main/update-state.ts` now keeps
+`update-checks.json`: when each check last *answered* (a failed check is not
+stamped, so the next launch tries again), `lib/app-update.ts` seeds its clocks from
+it at startup, and `App.tsx` schedules the launch check only when the seeded clock
+is older than the 12-hour interval — which now spans launches instead of restarting
+with each one. The manual doors (Help → Check for updates, the About page) never
+consult the stamps. A launch inside the interval makes **no update request at
+all**; the badge can be up to 12 hours old, which is the interval the app already
+promised.
+
+Measured end to end with two launches of the built app (`output/probe-update-stamp.mjs`,
+26 s each so a 20 s-deferred check would land in the trace): **3 hours after an
+answer, no `app:checkPiCliUpdate` line at all** and the stamp untouched; **13 hours
+after one, the check runs and the stamp is rewritten** — so what the trace cannot
+see is a launch that did not ask.
+
 **The instrument's own fixture was measuring this checkout, twice.** Its
 workspace used to be `output/audit/<id>/workspace` — a folder *inside Pi Desktop's
 work tree* — so the launch's `git:status` was a full status of this repository
@@ -373,6 +394,40 @@ checked the transcript on animation frames. These figures isolate desktop
 latency and exclude remote inference and network time. Across all 28 starts
 per build the first schema-using extension's median import fell from 191 ms
 to 6 ms. The remaining variation includes machine load and process startup.
+
+### First model request after Pi becomes ready
+
+`node scripts/perf/first-chat-startup.mjs --model` uses the startup fixture
+with a loopback OpenAI-compatible streaming endpoint. The comparison switches
+off only the local provider import in the baseline child. Each pair starts
+two separate Pi processes, alternating their order. The first prompt follows
+the ready state by 350 ms. The second follows the first settlement.
+
+On Windows with Node 24.14.0, eight pairs
+(`PI_DESKTOP_FIRST_CHAT_ROUNDS=8`) produced 32 prompts and 32 requests.
+The fixture checks the model, tool schemas, prompt and previous assistant
+reply. Times below are medians measured in the supervisor's process.
+
+| Stage | Lazy import | Background import |
+| --- | ---: | ---: |
+| Boot through the first state response | 802.8 ms | 765.9 ms |
+| First prompt to full request at the local provider | 71.8 ms | 47.4 ms |
+| First prompt to first text event | 83.6 ms | 58.5 ms |
+| Second prompt to full request | 37.0 ms | 32.7 ms |
+| Second prompt to first text event | 40.0 ms | 35.4 ms |
+
+Running the same instrument under the desktop Electron executable with
+`ELECTRON_RUN_AS_NODE=1` and six pairs gave **111.8 → 90.5 ms** to the first
+request and **123.8 → 103.3 ms** to first text. Second requests took
+**63.0 → 62.0 ms**. All 24 prompts produced exactly one request each.
+
+Only the first request needs to load the transport. Treat the boot and
+second-turn differences as run variation. The prompt timer excludes typing,
+the renderer, remote network latency and inference. No provider call is made
+during warmup. The bundled CLI imports the selected API module after 150 ms,
+cancelling the pending timer on immediate send, model replacement or shutdown.
+This trades some idle CPU and memory for a shorter first request. A custom
+CLI or an unrecognized bundle layout keeps Pi's usual lazy loading.
 
 ### Startup standby for the first conversation
 
@@ -583,6 +638,17 @@ fixture, the two warm lookups together read the file field zero times, down
 from 17,999. The tray reads it 11 times, down from 6,000. These counts are
 more stable than sub-microsecond timings. The task panel uses a set of paths
 to keep the first target and counts duplicate names only across distinct paths.
+
+### Finding the workspace before sending a prompt
+
+`store-update.mjs` exercises the store's `ensureRuntime` up to the IPC bridge.
+A draft and a live conversation with a known folder read zero rows of the
+session list. A disk-only lookup uses the exact-file index shared with the
+tray, paying its build once per listing. In `session-selectors.mjs`, rotating
+through the oldest 32 of 6,000 rows, three runs gave **86.9–107.0 µs** for
+the previous scan and **0.0178–0.0197 µs** for an indexed lookup. The
+median run was 96.76 µs versus 0.0192 µs (about 5,040×). This times only
+the lookup after indexing. IPC and the model call are outside the timer.
 
 ### Task rail updates during child progress
 

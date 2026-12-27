@@ -439,6 +439,10 @@ export function noteAppUpdateCheck(result: VersionCheckResult): void {
  * update the old reading must not claim a new version is waiting.
  */
 export async function restorePersistedAppUpdate(): Promise<void> {
+  // The schedules are seeded even when a reading is already in hand: a check that
+  // answered this session did not stamp anything, and the stored stamp is still
+  // the truth about the previous launch.
+  await restoreUpdateCheckStamps()
   // A check that already answered is the better reading, and it is the only
   // one that names this run's Pi CLI version. Restoring over it would replace
   // a live answer with yesterday's snapshot.
@@ -516,4 +520,62 @@ export function noteAppUpdateResult(notice: AppUpdateResultNotice | null): void 
 export function dismissAppUpdateResult(): void {
   if (!resultNotice) return
   noteAppUpdateResult(null)
+}
+
+/* ------------------------------------------------------------------ *
+ * When the automatic checks last answered
+ * ------------------------------------------------------------------ */
+
+/**
+ * The wall clock of the last attempt each automatic check made.
+ *
+ * `App.tsx` kept these in a component ref, which starts at zero on every launch:
+ * both checks — a GitHub release read and up to two registry fetches, measured
+ * at **0.5–1.2 s each** on this machine — therefore ran on every start, even one
+ * minutes after the last. They live here now and are seeded from the stamps the
+ * main process keeps, so a launch inside the 12-hour interval schedules nothing —
+ * the interval now spans launches instead of restarting with each one. A manual
+ * check (Help → Check for updates, the About page) never consults them.
+ */
+let lastAppCheckAt = 0
+let lastPiCliCheckAt = 0
+
+/** When the app-release check last asked, in `Date.now()` milliseconds. */
+export function appUpdateCheckedAt(): number {
+  return lastAppCheckAt
+}
+
+/** When the Pi CLI check last asked. */
+export function piCliUpdateCheckedAt(): number {
+  return lastPiCliCheckAt
+}
+
+/** Note that the app-release check is asking now. */
+export function noteAppUpdateChecked(at = Date.now()): void {
+  lastAppCheckAt = at
+}
+
+/** Note that the Pi CLI check is asking now. */
+export function notePiCliUpdateChecked(at = Date.now()): void {
+  lastPiCliCheckAt = at
+}
+
+/**
+ * Seed the schedules from the stamps the main process kept.
+ *
+ * Only an answer is stamped, so a launch that follows a failed check still asks.
+ * A bridge without the door (an older preload, a test's mock) leaves the
+ * schedules at zero — the behaviour this replaced.
+ */
+export async function restoreUpdateCheckStamps(): Promise<void> {
+  try {
+    const stamps = await window.pi.app.updateCheckStamps?.()
+    if (!stamps) return
+    if (typeof stamps.app === 'number' && stamps.app > lastAppCheckAt) lastAppCheckAt = stamps.app
+    if (typeof stamps.piCli === 'number' && stamps.piCli > lastPiCliCheckAt) {
+      lastPiCliCheckAt = stamps.piCli
+    }
+  } catch {
+    /* a launch that cannot read them asks, which is what it did before */
+  }
 }

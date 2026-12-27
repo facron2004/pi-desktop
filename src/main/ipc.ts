@@ -90,7 +90,13 @@ import {
   readDownloadedInstaller,
   supportsAppUpdate
 } from './app-update-installer'
-import { clearUpdateState, readUpdateStateForVersion, writeUpdateState } from './update-state'
+import {
+  clearUpdateState,
+  noteUpdateCheckStamp,
+  readUpdateCheckStamps,
+  readUpdateStateForVersion,
+  writeUpdateState
+} from './update-state'
 import { beginBundledPiCliMaintenance, checkAuth, killProcessTree, piVersion, runPiCli } from './pi/cli'
 import { suggestNextPrompt } from './prompt-prediction'
 import { forgetPiLaunchCache, resolvePiLaunch } from './pi/locate'
@@ -2241,6 +2247,14 @@ export function registerIpc(context: IpcContext): void {
       checkAppVersion(currentAppVersion)
     ])
 
+    // Both halves answered something this launch: remember when, so the next
+    // launch inside the recheck window asks nothing (see `App.tsx`).
+    const userDataPath = app.getPath('userData')
+    if (!appStatus.error) noteUpdateCheckStamp(userDataPath, 'app')
+    if (!piCliStatus.error && piCliStatus.latest !== undefined) {
+      noteUpdateCheckStamp(userDataPath, 'piCli')
+    }
+
     // A check that reached the network leaves a reading on disk, so a restart
     // on an offline machine still shows the release it found yesterday. A
     // failed check writes nothing: the stored reading stays the last good one.
@@ -2286,8 +2300,18 @@ export function registerIpc(context: IpcContext): void {
   // the reader chose about automatic app updates — the CLI is the agent this
   // app drives, and its version is checked on its own.
   ipcMain.handle('app:checkPiCliUpdate', (): Promise<VersionItemStatus> => {
-    return checkPiCliVersion(settings.get().piPath)
+    return checkPiCliVersion(settings.get().piPath).then((status) => {
+      // An answer is worth remembering; a failure is not (the next launch asks).
+      if (!status.error && status.latest !== undefined) {
+        noteUpdateCheckStamp(app.getPath('userData'), 'piCli')
+      }
+      return status
+    })
   })
+
+  // When each automatic check last answered. The renderer seeds its schedules
+  // from these, so a launch minutes after the last one does not fetch again.
+  ipcMain.handle('app:updateCheckStamps', () => readUpdateCheckStamps(app.getPath('userData')))
 
   // The reading kept from the last check that reached the network. The
   // renderer reads it once at startup, before its own check answers, so the
