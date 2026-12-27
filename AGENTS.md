@@ -3780,7 +3780,12 @@ fallback list, so the answer is about the system) and compares the bitmaps;
 identical ones mean the box, and only then is the font fetched. Every unknown
 answer — no canvas, a throw, an empty draw — asks for it, because a screen of tofu
 is worse than a wasted read. This machine's Chromium draws the emoji itself, and
-the launch trace lost its `app:emojiFont` handler (13–50 ms plus the copy).
+the launch trace lost its `app:emojiFont` handler (13–50 ms plus the copy). The
+renderer acceptance therefore asserts the **outcome**, not the road: an emoji
+draws, from the system's own fallback or from the face the app registers. It used
+to assert the face unconditionally, which asked CI for exactly the 10 MB parse
+this probe exists to skip — green on a runner without the system font, red on
+every machine whose emoji already work.
 
 The app's own share of Pi's start-up is measurable: the **ten** extensions a
 conversation's process loads (the app writes twelve, but two of them — the

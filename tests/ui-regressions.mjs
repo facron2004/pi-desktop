@@ -465,15 +465,49 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   )
   passed.push('every control is named and every ARIA reference resolves')
 
-  // The OS font registry can point at nothing even when the emoji file exists;
-  // the bridge hands the renderer the bytes and App registers a real FontFace.
+  // Emoji have to draw, and there are two roads to that. The OS font registry
+  // can point at nothing even when the emoji file exists — that is the machine
+  // the bridge and the FontFace were written for. But the app asks first
+  // (`lib/emoji-probe.ts`): when the system's own fallback draws an emoji it
+  // skips a 10 MB read, a 10 MB bridge copy and a font parse at launch, so the
+  // face is deliberately absent there. Asserting the face alone asserted the
+  // one road the app stopped taking, and failed on every machine whose emoji
+  // already work — this check asked CI for a 10 MB parse it had just optimised
+  // away.
+  const emojiFaceLoaded = () =>
+    [...document.fonts].some((face) =>
+      face.family.replace(/['"]/g, '') === 'Pi Desktop Emoji' && face.status === 'loaded')
+  // The same canvas probe the app takes, with the same generic family. A
+  // registered FontFace is not part of Chromium's fallback list, so this answer
+  // is about the system and the face above cannot satisfy it.
+  const systemDrawsEmoji = () => {
+    try {
+      const canvas = document.createElement('canvas')
+      canvas.width = 48
+      canvas.height = 48
+      const context = canvas.getContext('2d')
+      if (!context) return false
+      const draw = (codepoint) => {
+        context.clearRect(0, 0, canvas.width, canvas.height)
+        context.font = '32px sans-serif'
+        context.fillStyle = '#000'
+        context.fillText(String.fromCodePoint(codepoint), 4, 34)
+        return canvas.toDataURL()
+      }
+      const emoji = draw(0x1f600)
+      // Identical bitmaps mean the box: the codepoint no font has is this
+      // machine's tofu, and the emoji drew it.
+      return emoji !== '' && emoji !== draw(0x10ffff)
+    } catch {
+      return false
+    }
+  }
   await until(
-    () => [...document.fonts].some((face) =>
-      face.family.replace(/['"]/g, '') === 'Pi Desktop Emoji' && face.status === 'loaded'),
-    'The platform emoji font did not register',
+    () => emojiFaceLoaded() || systemDrawsEmoji(),
+    'Emoji would draw as tofu: the system has no glyph and no face was registered',
     15000
   )
-  passed.push('the platform emoji font registers for project icons and text')
+  passed.push('emoji draw, from the system font or from the face the app registers')
 
   // The mark follows a live theme switch: its fills are stylesheet classes
   // rather than presentation attributes, because an attribute naming a custom
