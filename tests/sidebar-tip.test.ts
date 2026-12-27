@@ -7,6 +7,7 @@ import {
   decideScrollDismiss,
   isAnchorRectVisible,
   rectContainsPoint,
+  tipTimerAction,
   type TipRect
 } from '../src/renderer/src/lib/sidebar-tip'
 
@@ -64,6 +65,40 @@ test('the conversation card is a fixed, compact size', () => {
   const base = extractBlock(css, '.sidebar-tip {')
   assert.match(base, /width:\s*max-content;/)
   assert.match(base, /max-width:\s*320px;/)
+})
+
+test('arriving on the card cancels the close its row scheduled', () => {
+  // A row's `mouseleave` schedules the 120 ms close. Reaching the row again or
+  // reaching the card is the reader taking the card, not leaving it, so that
+  // timer has to be cancelled — "keep does nothing" closed the card under the
+  // pointer, which is why a card that takes the pointer (the pull request's,
+  // which scrolls) could never be read.
+  assert.equal(tipTimerAction(decidePointerMoveDismiss('pointer', true, true)), 'cancel-close')
+  // Off both: keep the countdown running.
+  assert.equal(tipTimerAction(decidePointerMoveDismiss('pointer', true, false)), 'schedule-close')
+  // The row it describes is gone: no grace period is worth anything.
+  assert.equal(tipTimerAction(decidePointerMoveDismiss('pointer', false, false)), 'dismiss')
+  // A card opened by focus has no pointer to lose; cancelling an absent timer
+  // is what keeps it on screen while the mouse moves elsewhere.
+  assert.equal(tipTimerAction(decidePointerMoveDismiss('focus', true, false)), 'cancel-close')
+  // A scroll that keeps the card keeps its timer too.
+  assert.equal(tipTimerAction(decideScrollDismiss('pointer', true, false, null, null)), 'cancel-close')
+  assert.equal(
+    tipTimerAction(decideScrollDismiss('pointer', true, true, rect(0, 0, 10, 10), { x: 40, y: 40 })),
+    'schedule-close'
+  )
+})
+
+test('the card watcher acts on that decision instead of ignoring it', () => {
+  const source = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/SidebarTip.tsx'),
+    'utf8'
+  )
+  // Both watchers (pointermove and scroll) route their decision through the
+  // vocabulary, and the "arrived" half cancels the timer rather than doing
+  // nothing — that nothing was the bug.
+  assert.equal((source.match(/tipTimerAction\(/g) ?? []).length, 2)
+  assert.equal((source.match(/else stopClose\(\)/g) ?? []).length, 2)
 })
 
 test('detached, hidden or scroll-clipped anchors are treated as invisible', () => {

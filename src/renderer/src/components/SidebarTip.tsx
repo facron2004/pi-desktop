@@ -17,6 +17,7 @@ import {
   decideScrollDismiss,
   isAnchorRectVisible,
   rectContainsPoint,
+  tipTimerAction,
   type TipPoint,
   type TipRect,
   type TipTriggerSource
@@ -294,13 +295,16 @@ export function useHoverTip<T>(): {
             (card && pointerNode instanceof Node && card.contains(pointerNode)) ||
             cardReachesPointer
         )
-        const action = decidePointerMoveDismiss(
-          sourceRef.current,
-          anchorVisible,
-          triggerContainsTarget
+        // Reaching the row or the card is the reader taking the card, not
+        // leaving it: the row's own `mouseleave` starts the close timer the
+        // instant the pointer steps off, and arriving has to cancel it.
+        const action = tipTimerAction(
+          decidePointerMoveDismiss(sourceRef.current, anchorVisible, triggerContainsTarget)
         )
         if (action === 'dismiss') dismiss()
-        else if (action === 'leave' && closeTimer.current === null) leave()
+        else if (action === 'schedule-close') {
+          if (closeTimer.current === null) leave()
+        } else stopClose()
       })
     }
 
@@ -321,15 +325,19 @@ export function useHoverTip<T>(): {
       const scrolledAncestor = Boolean(
         anchor && scroller instanceof Node && scroller !== anchor && scroller.contains(anchor)
       )
-      const action = decideScrollDismiss(
-        sourceRef.current,
-        anchorVisible,
-        scrolledAncestor,
-        anchor ? anchor.getBoundingClientRect() : null,
-        pointerRef.current
+      const action = tipTimerAction(
+        decideScrollDismiss(
+          sourceRef.current,
+          anchorVisible,
+          scrolledAncestor,
+          anchor ? anchor.getBoundingClientRect() : null,
+          pointerRef.current
+        )
       )
       if (action === 'dismiss') dismiss()
-      else if (action === 'leave' && closeTimer.current === null) leave()
+      else if (action === 'schedule-close') {
+        if (closeTimer.current === null) leave()
+      } else stopClose()
     }
 
     const onKeyDown = (event: KeyboardEvent) => {
@@ -401,7 +409,7 @@ export function useHoverTip<T>(): {
       document.removeEventListener('visibilitychange', onVisibilityChange)
       document.documentElement.removeEventListener('mouseleave', onDocumentMouseLeave)
     }
-  }, [dismiss, leave])
+  }, [dismiss, leave, stopClose])
 
   useEffect(
     () => () => {

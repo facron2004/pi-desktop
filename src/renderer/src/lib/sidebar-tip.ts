@@ -23,6 +23,24 @@ export interface TipPoint {
 export type TipTriggerSource = 'pointer' | 'focus'
 export type TipDismissAction = 'dismiss' | 'leave' | 'keep'
 
+/**
+ * What a watcher does with the card's timer when the pointer moves or the page
+ * scrolls.
+ *
+ * The distinction that matters is `keep` versus "no decision": a row's own
+ * `mouseleave` starts the close timer the moment the pointer steps off it, and
+ * a pointer that then arrives on the card must *cancel* that timer. Treating
+ * `keep` as "do nothing" is what closed a card under the pointer 120 ms after
+ * it was reached, which made a card the reader has to use — the pull request's,
+ * which scrolls — impossible to read.
+ */
+export type TipTimerAction = 'dismiss' | 'schedule-close' | 'cancel-close'
+
+export function tipTimerAction(action: TipDismissAction): TipTimerAction {
+  if (action === 'dismiss') return 'dismiss'
+  return action === 'leave' ? 'schedule-close' : 'cancel-close'
+}
+
 export function isRectVisibleInBounds(rect: TipRect, bounds: TipRect): boolean {
   if (rect.width <= 0 && rect.height <= 0) return false
   if (bounds.width <= 0 || bounds.height <= 0) return false
