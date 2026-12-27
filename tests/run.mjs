@@ -292,6 +292,7 @@ const suites = [
   'ux-wave3-polish.test.ts',
   'ux-wave4-polish.test.ts',
   'ux-visual-wave2.test.ts',
+  'active-bubble-motion.test.ts',
   'ux-runtime-wave2.test.ts',
   'ux-flows-wave2.test.ts',
   'ux-core-wave3.test.ts',

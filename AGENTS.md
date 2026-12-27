@@ -2526,6 +2526,27 @@ actually changed: a repeated position is a scroll, not a move. A real move
 still selects, so dragging the pointer down the list works as it always did.
 `tests/list-keys.test.ts` holds the guard and both lists' use of it.
 
+**A bubble that marks a position does not ease.** A selected conversation, a
+project row, a menu item, a palette hit, a mention, a tree row, a provider row
+and a dialog option all paint the same rounded highlight, and the pointer — or
+the arrow keys — moves it from one to the next. They inherited the app's 120 ms
+background fade, so handing it over left both rows half-lit for three frames and
+the outgoing one still at 17 % a frame after the pointer had arrived: 116 ms to
+clear, measured by handing the highlight between two rows in a page carrying the
+shipping stylesheets and sampling the background every frame. On a list a reader
+sweeps, that reads as a bubble dragging behind the cursor.
+`styles/active-bubble.css` — the file that owns the bubble vocabulary —
+therefore gives those surfaces `transition: none`, scoped `:root` so a component
+stylesheet imported after it cannot out-rank the rule, and it names only the
+surfaces that actually fade today. Buttons, toggles and chips keep their fade:
+they change the thing they are about rather than following the pointer.
+`tests/active-bubble-motion.test.ts` holds the list, checks each named surface
+still declares the fade the override removes (so the override cannot quietly
+become dead weight), and refuses a rule that reaches a control.
+`output/audit/check-bubble-instant.mjs` reads the built app: the palette's
+highlight now lands in the first sampled frame (8 ms, never two rows lit at
+once) and the rows compute `transition: none`.
+
 Tab accepts the highlighted row; Shift+Tab leaves the box and closes the list,
 so it cannot insert a command or a file the reader was walking away from. The
 rows are not Tab stops at all — the box is the `combobox` and names the active

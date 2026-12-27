@@ -71,7 +71,7 @@ controls.css      primitives: .btn .btn--primary .icon-btn .pill .ghost-btn .inp
 - 代码字体为随包分发的 JetBrains Mono（`src/renderer/src/assets/fonts/jetbrains-mono/`），行内代码 `0.92em`。
 - 浮控高度只有 28 / 32 / 36 三档；行内小 chip 用 `--ctl-xs` 24。
 - 贴行打开的动作菜单（侧栏的项目与会话「更多操作」）比通用 popover 行更紧：行高 26、标签 `--text-xs`、分组分隔线上下 2px，与视图菜单的 25px 同档——通用 32px 行在七个动作上会盖住它旁边那列会话。
-- 过渡 120/180/240ms，统一 `--ease`；`prefers-reduced-motion` 下关闭位移与淡入。
+- 过渡 120/180/240ms，统一 `--ease`；`prefers-reduced-motion` 下关闭位移与淡入。唯一例外是**标记当前位置的气泡**（列表行、菜单项、调色板/提及/树/提供商行、对话框选项）：它跟着指针或方向键落点，缓动会让上一项与下一项同时半亮，读起来像高亮落后于光标，所以这些面在 `active-bubble.css` 里不缓动；按钮、开关与 chip 仍保留过渡。
 - 字面量 `font-size` 一律折算到 role token；新增代码用 role 名（`--text-body` 等），不要再写 `--text-2xs`。
 
 ## 5. 圆角语义（本次统一）

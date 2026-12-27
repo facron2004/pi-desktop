@@ -121,3 +121,37 @@
     transition: none;
   }
 }
+
+/* ------------------------------------------------------------------ *
+ * The bubble lands with the pointer
+ *
+ * Every surface below is a bubble the pointer (or the arrow keys) moves
+ * *between*: a conversation in the sidebar, a project row, a menu item, a
+ * palette hit, a mention, a tree row, a provider or a dialog option. They
+ * inherited the app's 120 ms background fade, so handing the highlight from one
+ * row to the next left the old one lit while the new one was still arriving.
+ * Measured in the renderer (hover moved from row A to row B, sampled every
+ * frame): one frame after the pointer landed A was still at 17 % and B at 68 %,
+ * both were visibly tinted for three frames, and A took **116 ms** to clear —
+ * half a beat behind the pointer on every row of a sweep, which reads as a
+ * highlight dragging behind the cursor.
+ *
+ * A bubble that marks a *position* is that position: it switches with it, and
+ * exactly one row is lit at any instant. Surfaces that change the thing they
+ * are about — buttons, toggles, chips, the panel control — keep their fade, and
+ * so does any surface not named here.
+ * ------------------------------------------------------------------ */
+
+:root .session-item,
+:root .project__row,
+:root .popover__item,
+:root .palette__item,
+:root .launcher__item,
+:root .mention__item,
+:root .tree__index-row,
+:root .session-search__hit,
+:root .session-search__recent,
+:root .provider-row,
+:root .modal__option {
+  transition: none;
+}
