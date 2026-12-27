@@ -19,7 +19,7 @@
  *   only thing that notices.
  */
 import { useEffect } from 'react'
-import type { PiEvent, RemoteDialogRequest } from '@shared/types'
+import type { PiEvent, RemoteDialogRequest, ThinkingLevel } from '@shared/types'
 import { applyEventBatch } from '@renderer/lib/thread'
 import { beginStream } from '@renderer/lib/stream-events'
 import { api, ApiError, openEventStream, type SessionDetail } from './api'
@@ -249,6 +249,13 @@ export function useConversationStream(
         const next = queue.filter((item) => item.id !== id)
         if (next.length !== queue.length) patch({ dialogQueue: next, dialog: next[0] ?? null })
       }
+      if (event.type === 'remote_session_model') {
+        const payload = event as { model?: string | null; thinkingLevel?: ThinkingLevel | null }
+        useAppStore.getState().setSessionModelSnapshot(key, {
+          model: payload.model ?? null,
+          thinkingLevel: payload.thinkingLevel ?? null
+        })
+      }
       if (event.type === 'agent_settled') {
         patch({ running: false, runStartedAt: 0, pendingUser: null, dialog: null, dialogQueue: [] })
         // A settle the reader actually watched is not unread. The home row used
@@ -473,7 +480,8 @@ export function useConversationStream(
                   event.type === 'agent_start' ||
                   event.type === 'message_start' ||
                   event.type === 'remote_dialog_request' ||
-                  event.type === 'remote_dialog_closed'
+                  event.type === 'remote_dialog_closed' ||
+                  event.type === 'remote_session_model'
                 ) {
                   applyNow(event)
                 } else {

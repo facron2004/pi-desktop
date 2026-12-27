@@ -1130,3 +1130,30 @@ test('a live stream has a visible-page watchdog and a request deadline', () => {
   // The snapshot refresh must not fight the live stream for the transcript.
   assert.match(stream, /if \(!live\) void readSnapshot\(\)/)
 })
+
+test('remote store avoids reverting desktop models on sendMessage, clears stale catalog selections, and guards concurrent model updates', () => {
+  const store = read('src/remote/src/lib/store.ts')
+  const conv = read('src/remote/src/lib/use-conversation.ts')
+  const api = read('src/remote/src/lib/api.ts')
+
+  // Existing-session sendMessage does not attach cached model/thinkingLevel.
+  const sendBlock = store.match(/async sendMessage\([\s\S]*?\n {4}\},/)
+  assert.ok(sendBlock, 'sendMessage block found')
+  assert.match(sendBlock[0], /await api\.message\(token, workspaceId, sessionId, trimmed, images\)/)
+  assert.doesNotMatch(sendBlock[0], /sessionModels\[key\]/)
+
+  // loadModels clears locally persisted selectedModel if no longer in catalog.
+  const loadBlock = store.match(/async loadModels\([\s\S]*?\n {4}\},/)
+  assert.ok(loadBlock, 'loadModels block found')
+  assert.match(loadBlock[0], /models\.some\(\(item\) => item\.key === currentSelected\)/)
+  assert.match(loadBlock[0], /writeSelectedModel\(nextSelected\)/)
+
+  // Per-session monotonic sequence guard and partial-failure actual-state sync.
+  assert.match(store, /sessionModelRequestSeq/)
+  assert.match(store, /sessionModelInFlight/)
+  assert.match(store, /cause instanceof ApiError \? cause\.data : undefined/)
+  assert.match(api, /readonly data\?: Record<string, unknown>/)
+
+  // Live SSE stream applies remote_session_model immediately.
+  assert.match(conv, /event\.type === 'remote_session_model'/)
+})

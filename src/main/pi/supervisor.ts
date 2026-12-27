@@ -1327,6 +1327,15 @@ export class SessionSupervisor extends EventEmitter {
       }
       if (command === 'prompt') markBoot('prompt-write', { key: id, cwd: activity.cwd })
       const result = await this.invoke<T>(id, command, payload, timeoutMs, trace)
+      if (
+        command === 'set_model' ||
+        command === 'cycle_model' ||
+        command === 'set_thinking_level' ||
+        command === 'cycle_thinking_level'
+      ) {
+        const ownerId = this.ownerOf(runtime) ?? id
+        this.emit('model-change', { ownerId, command, payload, result })
+      }
       if (command === 'get_state' && this.ownerOf(runtime) === id && !activity.prewarmOnly) {
         const file = (result as PiState | undefined)?.sessionFile
         if (file && file !== id) {

@@ -357,6 +357,9 @@ interface PhoneHistoryState {
   piFrom?: string
 }
 
+const sessionModelRequestSeq = new Map<string, number>()
+const sessionModelInFlight = new Map<string, number>()
+
 export const useAppStore = create<AppStore>((set, get) => {
   /** Report a failure; a 401 drops the pairing instead of retrying it. */
   const report = (cause: unknown, fallback = '请求失败。'): string => {
@@ -611,6 +614,8 @@ export const useAppStore = create<AppStore>((set, get) => {
         toast: '',
         toastTone: 'polite'
       })
+      sessionModelRequestSeq.clear()
+      sessionModelInFlight.clear()
       try {
         window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`)
       } catch {
@@ -766,10 +771,17 @@ export const useAppStore = create<AppStore>((set, get) => {
         const defaultThinkingLevel: ThinkingLevel | 'default' = isThinkingLevel(result.defaultThinkingLevel)
           ? result.defaultThinkingLevel
           : 'default'
+        const currentSelected = get().selectedModel
+        const nextSelected =
+          currentSelected && models.some((item) => item.key === currentSelected)
+            ? currentSelected
+            : null
+        if (nextSelected !== currentSelected) writeSelectedModel(nextSelected)
         set({
           models,
           defaultModel,
           defaultThinkingLevel,
+          selectedModel: nextSelected,
           modelsLoading: false,
           modelsLoaded: true
         })
@@ -802,6 +814,7 @@ export const useAppStore = create<AppStore>((set, get) => {
     },
 
     setSessionModelSnapshot(key, info) {
+      if (sessionModelInFlight.has(key)) return
       set((state) => ({
         sessionModels: {
           ...state.sessionModels,
@@ -826,6 +839,9 @@ export const useAppStore = create<AppStore>((set, get) => {
             : patch.thinkingLevel)
         : undefined
       const key = conversationKey(workspaceId, sessionId)
+      const seq = (sessionModelRequestSeq.get(key) ?? 0) + 1
+      sessionModelRequestSeq.set(key, seq)
+      sessionModelInFlight.set(key, seq)
       const previous = get().sessionModels[key]
       const base = previous ?? { model: null, thinkingLevel: null }
       const defaultThinking = get().defaultThinkingLevel
@@ -843,7 +859,8 @@ export const useAppStore = create<AppStore>((set, get) => {
           ...(hasModel ? { model: apiModel } : {}),
           ...(hasThinking ? { thinkingLevel: apiThinking } : {})
         })
-        if (get().token !== token) return
+        if (sessionModelInFlight.get(key) === seq) sessionModelInFlight.delete(key)
+        if (get().token !== token || sessionModelRequestSeq.get(key) !== seq) return
         const resolvedModel = typeof result.model === 'string' && result.model.trim() ? result.model.trim() : null
         const resolvedThinking = isThinkingLevel(result.thinkingLevel) ? result.thinkingLevel : null
         set((state) => ({
@@ -858,13 +875,34 @@ export const useAppStore = create<AppStore>((set, get) => {
           )
         }
       } catch (cause) {
+        if (sessionModelInFlight.get(key) === seq) sessionModelInFlight.delete(key)
         if (get().token !== token) return
-        set((state) => {
-          const next = { ...state.sessionModels }
-          if (previous) next[key] = previous
-          else delete next[key]
-          return { sessionModels: next }
-        })
+        if (sessionModelRequestSeq.get(key) === seq) {
+          const errorData = cause instanceof ApiError ? cause.data : undefined
+          if (errorData && ('model' in errorData || 'thinkingLevel' in errorData)) {
+            const actualModel =
+              typeof errorData.model === 'string' && errorData.model.trim() ? errorData.model.trim() : null
+            const actualThinking = isThinkingLevel(errorData.thinkingLevel) ? errorData.thinkingLevel : null
+            set((state) => ({
+              sessionModels: {
+                ...state.sessionModels,
+                [key]: { model: actualModel, thinkingLevel: actualThinking }
+              }
+            }))
+            if (actualModel) {
+              patchSessionList(workspaceId, (list) =>
+                list.map((session) => (session.id === sessionId ? { ...session, model: actualModel } : session))
+              )
+            }
+          } else {
+            set((state) => {
+              const next = { ...state.sessionModels }
+              if (previous) next[key] = previous
+              else delete next[key]
+              return { sessionModels: next }
+            })
+          }
+        }
         const message = report(cause, '无法切换模型设置。')
         get().showToast(message, 'error')
         throw new Error(message, { cause })
@@ -1189,22 +1227,10 @@ export const useAppStore = create<AppStore>((set, get) => {
       ;(timer as unknown as { unref?: () => void }).unref?.()
       let ok = false
       try {
-        const sessionChoice = get().sessionModels[key]
-        const selectedThinking = get().selectedThinkingLevel
-        const activeModel = sessionChoice?.model ?? get().selectedModel ?? undefined
-        const activeThinking: ThinkingLevel | undefined =
-          sessionChoice?.thinkingLevel ??
-          (selectedThinking !== 'default' ? selectedThinking : undefined)
-        const modelInfo = activeModel ? get().models.find((item) => item.key === activeModel) : undefined
-        const sendThinking =
-          activeThinking && (!modelInfo || modelInfo.reasoning || activeThinking === 'off')
-            ? activeThinking
-            : undefined
-        const options: MessageOptions = {
-          ...(activeModel ? { model: activeModel } : {}),
-          ...(sendThinking ? { thinkingLevel: sendThinking } : {})
-        }
-        await api.message(token, workspaceId, sessionId, trimmed, images, options)
+        // Model and thinking changes on an existing conversation go through
+        // POST /api/session/model explicitly; omit them here so a cached phone
+        // snapshot never silently reverts a change made on the desktop.
+        await api.message(token, workspaceId, sessionId, trimmed, images)
         const draft = get().drafts[key] ?? ''
         if (shouldClearSubmittedMessage(draft, text, trimmed)) get().setDraft(key, '')
         ok = true

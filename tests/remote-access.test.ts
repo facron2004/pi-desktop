@@ -1553,8 +1553,13 @@ function remoteHarness(
       await internals.handleRequest(remoteTestRequest(init), response)
     } catch (error) {
       const status = (error as { status?: number }).status
+      const extra = (error as { extra?: Record<string, unknown> }).extra
       response.status = typeof status === 'number' ? status : 500
-      if (!response.body) response.body = (error as Error).message
+      if (!response.body) {
+        response.body = extra
+          ? JSON.stringify({ error: (error as Error).message, ...extra })
+          : (error as Error).message
+      }
     }
     return response
   }
@@ -2960,4 +2965,278 @@ test('POST /api/message validates and applies model and thinkingLevel for new an
   })
   assert.equal(sameRes.status, 200, sameRes.body)
   assert.deepEqual(requests.map((entry) => entry.command), ['get_state', 'prompt'])
+})
+
+test('POST /api/session/model and POST /api/message reject models absent from the /api/models catalog', async (t) => {
+  const ensures: Array<Record<string, unknown>> = []
+  const requests: Array<{ command: string; payload: Record<string, unknown> }> = []
+  const supervisor = Object.assign(new EventEmitter(), {
+    sessionInfo: () => undefined,
+    has: () => true,
+    ensure: async (options: Record<string, unknown>) => {
+      ensures.push(options)
+      return { ok: true }
+    },
+    request: async (_key: string, command: string, payload: Record<string, unknown> = {}) => {
+      requests.push({ command, payload })
+      if (command === 'get_state') {
+        return { model: { provider: 'anthropic', id: 'claude-sonnet-4' }, thinkingLevel: 'medium' }
+      }
+      return { ok: true }
+    }
+  })
+
+  const h = remoteHarness(t, {
+    supervisor,
+    listModels: async () => [
+      { provider: 'anthropic', id: 'claude-sonnet-4', name: 'Claude Sonnet 4', reasoning: true },
+      { provider: 'openai', id: 'gpt-5', name: 'GPT-5', reasoning: true }
+    ]
+  })
+  const workspacePath = path.join(h.userData, 'catalog-ws')
+  mkdirSync(workspacePath, { recursive: true })
+  h.settings.workspaces = [{ id: 'ws-cat', path: workspacePath }]
+  const sessionId = 'cat-session'
+  writeRemoteSessionFile(h.sessionRoot, workspacePath, sessionId)
+
+  // Unknown/disabled model is rejected with 400 on POST /api/session/model.
+  const badModelRes = await h.request({
+    method: 'POST',
+    url: '/api/session/model',
+    token: h.token,
+    origin: 'http://127.0.0.1',
+    body: { workspaceId: 'ws-cat', sessionId, model: 'openai/retired-model' }
+  })
+  assert.equal(badModelRes.status, 400)
+  assert.match(badModelRes.body, /not available/)
+
+  // Unknown/disabled model is rejected with 400 on POST /api/message (new and existing).
+  const badNewMsg = await h.request({
+    method: 'POST',
+    url: '/api/message',
+    token: h.token,
+    origin: 'http://127.0.0.1',
+    body: { workspaceId: 'ws-cat', message: 'hello', model: 'openai/retired-model' }
+  })
+  assert.equal(badNewMsg.status, 400)
+  const badExistingMsg = await h.request({
+    method: 'POST',
+    url: '/api/message',
+    token: h.token,
+    origin: 'http://127.0.0.1',
+    body: { workspaceId: 'ws-cat', sessionId, message: 'hello', model: 'openai/retired-model' }
+  })
+  assert.equal(badExistingMsg.status, 400)
+  assert.equal(ensures.length, 0)
+  assert.equal(requests.length, 0)
+
+  // Catalog model is accepted.
+  const okRes = await h.request({
+    method: 'POST',
+    url: '/api/session/model',
+    token: h.token,
+    origin: 'http://127.0.0.1',
+    body: { workspaceId: 'ws-cat', sessionId, model: 'openai/gpt-5' }
+  })
+  assert.equal(okRes.status, 200, okRes.body)
+})
+
+test('POST /api/session/model returns verified get_state on success and actual state on partial failure', async (t) => {
+  let liveState: Record<string, unknown> = {
+    model: { provider: 'anthropic', id: 'claude-sonnet-4' },
+    thinkingLevel: 'medium'
+  }
+  let failThinking = false
+  const supervisor = Object.assign(new EventEmitter(), {
+    sessionInfo: () => undefined,
+    has: () => true,
+    ensure: async () => ({ ok: true }),
+    request: async (_key: string, command: string, payload: Record<string, unknown> = {}) => {
+      if (command === 'get_state') return liveState
+      if (command === 'set_model') {
+        liveState = { ...liveState, model: { provider: payload.provider, id: payload.modelId } }
+        return { ok: true }
+      }
+      if (command === 'set_thinking_level') {
+        if (failThinking) throw new Error('Thinking level unsupported for this model')
+        // Simulate Pi clamping xhigh -> high.
+        liveState = { ...liveState, thinkingLevel: payload.level === 'xhigh' ? 'high' : payload.level }
+        return { ok: true }
+      }
+      return { ok: true }
+    }
+  })
+
+  const h = remoteHarness(t, { supervisor })
+  const workspacePath = path.join(h.userData, 'state-verify-ws')
+  mkdirSync(workspacePath, { recursive: true })
+  h.settings.workspaces = [{ id: 'ws-sv', path: workspacePath }]
+  const sessionId = 'sv-session'
+  writeRemoteSessionFile(h.sessionRoot, workspacePath, sessionId)
+
+  // Success path: response reflects Pi's actual get_state (clamped 'high'), not the requested 'xhigh'.
+  const clamped = await h.request({
+    method: 'POST',
+    url: '/api/session/model',
+    token: h.token,
+    origin: 'http://127.0.0.1',
+    body: { workspaceId: 'ws-sv', sessionId, model: 'openai/gpt-5', thinkingLevel: 'xhigh' }
+  })
+  assert.equal(clamped.status, 200, clamped.body)
+  assert.deepEqual(JSON.parse(clamped.body), {
+    ok: true,
+    model: 'openai/gpt-5',
+    thinkingLevel: 'high'
+  })
+
+  // Partial failure: set_model succeeds, set_thinking_level fails -> error includes actual live state.
+  failThinking = true
+  const partial = await h.request({
+    method: 'POST',
+    url: '/api/session/model',
+    token: h.token,
+    origin: 'http://127.0.0.1',
+    body: { workspaceId: 'ws-sv', sessionId, model: 'anthropic/claude-opus-4', thinkingLevel: 'low' }
+  })
+  assert.equal(partial.status, 503)
+  const partialData = JSON.parse(partial.body) as { error?: string; model?: string; thinkingLevel?: string }
+  assert.match(partialData.error ?? '', /unsupported/i)
+  assert.equal(partialData.model, 'anthropic/claude-opus-4')
+  assert.equal(partialData.thinkingLevel, 'high')
+})
+
+test('cold-session model overrides expire on newer desktop model_change and unparseable ref.model returns null', async (t) => {
+  const supervisor = Object.assign(new EventEmitter(), {
+    sessionInfo: () => undefined,
+    has: () => false,
+    ensure: async () => ({ ok: true }),
+    request: async () => ({ ok: true })
+  })
+
+  const h = remoteHarness(t, { supervisor })
+  const workspacePath = path.join(h.userData, 'override-expiry-ws')
+  mkdirSync(workspacePath, { recursive: true })
+  h.settings.workspaces = [{ id: 'ws-oe', path: workspacePath }]
+  const sessionId = 'oe-session'
+  const file = writeRemoteSessionFile(h.sessionRoot, workspacePath, sessionId)
+
+  // Set a cold-session override from the phone.
+  const setRes = await h.request({
+    method: 'POST',
+    url: '/api/session/model',
+    token: h.token,
+    origin: 'http://127.0.0.1',
+    body: { workspaceId: 'ws-oe', sessionId, model: 'openai/gpt-5', thinkingLevel: 'high' }
+  })
+  assert.equal(setRes.status, 200, setRes.body)
+
+  // Simulate desktop updating the session file with a newer model_change after the override.
+  const futureIso = new Date(Date.now() + 5_000).toISOString()
+  writeFileSync(
+    file,
+    [
+      JSON.stringify({ type: 'session', version: 3, id: sessionId, timestamp: '2026-04-12T00:00:00.000Z', cwd: workspacePath }),
+      JSON.stringify({ type: 'model_change', id: 'm1', parentId: null, timestamp: futureIso, provider: 'anthropic', modelId: 'claude-opus-4' })
+    ].join('\n') + '\n',
+    'utf8'
+  )
+
+  const snap = await h.request({
+    url: `/api/session?workspaceId=ws-oe&sessionId=${sessionId}`,
+    token: h.token
+  })
+  assert.equal(snap.status, 200, snap.body)
+  const snapData = JSON.parse(snap.body) as { model?: string | null; thinkingLevel?: string | null }
+  assert.equal(snapData.model, 'anthropic/claude-opus-4')
+
+  // Unparseable ref.model (without provider/id format and no matching defaultModel) returns null.
+  const badId = 'oe-bad-model'
+  const badFile = writeRemoteSessionFile(h.sessionRoot, workspacePath, badId)
+  writeFileSync(
+    badFile,
+    [
+      JSON.stringify({ type: 'session', version: 3, id: badId, timestamp: '2026-04-12T00:00:00.000Z', cwd: workspacePath }),
+      JSON.stringify({ type: 'model_change', id: 'm1', parentId: null, timestamp: futureIso, modelId: 'unparseable-raw-model' })
+    ].join('\n') + '\n',
+    'utf8'
+  )
+  const badSnap = await h.request({
+    url: `/api/session?workspaceId=ws-oe&sessionId=${badId}`,
+    token: h.token
+  })
+  assert.equal(badSnap.status, 200, badSnap.body)
+  const badData = JSON.parse(badSnap.body) as { model?: string | null }
+  assert.equal(badData.model, null)
+})
+
+test('desktop supervisor model-change pushes remote_session_model over live SSE stream', async (t) => {
+  const liveState: Record<string, unknown> = {
+    model: { provider: 'anthropic', id: 'claude-opus-4' },
+    thinkingLevel: 'high'
+  }
+  const supervisor = Object.assign(new EventEmitter(), {
+    sessionInfo: () => undefined,
+    has: () => true,
+    ensure: async () => ({ ok: true }),
+    request: async (_key: string, command: string) => {
+      if (command === 'get_state') return liveState
+      return { ok: true }
+    }
+  })
+
+  const h = remoteHarness(t, { supervisor })
+  const workspacePath = path.join(h.userData, 'sse-model-ws')
+  mkdirSync(workspacePath, { recursive: true })
+  h.settings.workspaces = [{ id: 'ws-sse', path: workspacePath }]
+  const sessionId = 'sse-model-session'
+  const file = writeRemoteSessionFile(h.sessionRoot, workspacePath, sessionId)
+
+  const chunks: string[] = []
+  const streamRes = Object.assign(new EventEmitter(), {
+    status: 0,
+    headers: {} as Record<string, string>,
+    headersSent: false,
+    writableEnded: false,
+    destroyed: false,
+    writableLength: 0,
+    setHeader(name: string, value: string) {
+      this.headers[name.toLowerCase()] = value
+    },
+    writeHead(status: number, headers: Record<string, string> = {}) {
+      this.status = status
+      this.headers = headers
+      this.headersSent = true
+    },
+    write(chunk: string) {
+      chunks.push(String(chunk))
+      return true
+    },
+    end(chunk?: string) {
+      if (chunk) chunks.push(String(chunk))
+      this.writableEnded = true
+      this.emit('close')
+    },
+    destroy() {
+      this.destroyed = true
+      this.emit('close')
+    }
+  })
+  await h.internals.handleRequest(
+    remoteTestRequest({
+      url: `/api/events?workspaceId=ws-sse&sessionId=${sessionId}`,
+      token: h.token
+    }),
+    streamRes as unknown as RemoteTestResponse
+  )
+  assert.equal(streamRes.status, 200)
+
+  // Invoke the supervisor model-change handler as startServer wires it on desktop set_model/set_thinking_level.
+  const internals = h.service as unknown as { onRuntimeModelChange: (payload: { ownerId: string }) => void }
+  internals.onRuntimeModelChange({ ownerId: file })
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  const joined = chunks.join('')
+  assert.match(joined, /"type":"remote_session_model"/)
+  assert.match(joined, /"model":"anthropic\/claude-opus-4"/)
+  assert.match(joined, /"thinkingLevel":"high"/)
+  streamRes.destroy()
 })

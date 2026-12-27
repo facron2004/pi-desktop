@@ -105,13 +105,37 @@ let started = process.hrtime.bigint()
 await store.load()
 const loadMs = time(started)
 const loaded = store.snapshot()
-const loadedEntries = Object.values(loaded).reduce(
+const loadedRecords = Object.values(loaded)
+const loadedSessions = loadedRecords.length
+const loadedEntries = loadedRecords.reduce(
   (sum, record) => sum + FIELDS.reduce((inner, field) => inner + Object.keys(record[field] ?? {}).length, 0),
   0
 )
-const largestAfterLoad = Math.max(
-  ...Object.values(loaded).map((record) => Math.max(...FIELDS.map((field) => Object.keys(record[field] ?? {}).length)))
-)
+const CAP = 128
+const fieldCounts = loadedRecords.flatMap((record) => FIELDS.map((field) => Object.keys(record[field] ?? {}).length))
+const largestAfterLoad = fieldCounts.length > 0 ? Math.max(...fieldCounts) : 0
+const smallestAfterLoad = fieldCounts.length > 0 ? Math.min(...fieldCounts) : 0
+let minRetainedIndex = Number.POSITIVE_INFINITY
+let maxRetainedIndex = Number.NEGATIVE_INFINITY
+let keptNewest = loadedSessions === SESSIONS
+for (const record of loadedRecords) {
+  for (const field of FIELDS) {
+    const keys = Object.keys(record[field] ?? {})
+    if (keys.length !== CAP) keptNewest = false
+    for (const key of keys) {
+      const idx = key.startsWith('id-') ? Number(key.slice(3)) : Number.NaN
+      if (!Number.isInteger(idx)) {
+        keptNewest = false
+        continue
+      }
+      if (idx < minRetainedIndex) minRetainedIndex = idx
+      if (idx > maxRetainedIndex) maxRetainedIndex = idx
+    }
+  }
+}
+if (minRetainedIndex !== ENTRIES - CAP || maxRetainedIndex !== ENTRIES - 1) {
+  keptNewest = false
+}
 
 // One answer's batch: two samples, and a save the debounce would have taken.
 resetCounts()
@@ -149,7 +173,16 @@ const journalLeft = fs.existsSync(`${file}.journal`)
 
 console.log(JSON.stringify({
   seeded: { sessions: SESSIONS, entriesPerField: ENTRIES, kb: seededKb },
-  load: { ms: loadMs, entries: loadedEntries, entriesPerFieldAfterLoad: largestAfterLoad },
+  load: {
+    ms: loadMs,
+    sessions: loadedSessions,
+    entries: loadedEntries,
+    entriesPerFieldAfterLoad: largestAfterLoad,
+    smallestPerFieldAfterLoad: smallestAfterLoad,
+    minRetainedIndex: Number.isFinite(minRetainedIndex) ? minRetainedIndex : null,
+    maxRetainedIndex: Number.isFinite(maxRetainedIndex) ? maxRetainedIndex : null,
+    keptNewest
+  },
   batch: { payloadBytes: batch.payloadBytes, journalBytes: batch.journalBytes, ms: batchMs },
   restart: { hasSample: restartedHasSample },
   fold: { payloadBytes: fold.payloadBytes, ms: foldMs, payloadKb, journalLeft },
