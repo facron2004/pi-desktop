@@ -5,7 +5,7 @@ import {
   type SideChatReference
 } from '@shared/types'
 import { readGoalStatus } from '@shared/task-mode-state'
-import { countChangedFiles } from './changes'
+import { countChangedFiles } from './change-tools'
 import { extractPlan } from './plan'
 import { nextId, type ThreadItem } from './thread'
 import { buildTurns } from './turns'

@@ -1,7 +1,7 @@
 import type { GitStatus } from '@shared/types'
 import type { ThreadItem, ToolItem } from './thread'
 import { isDelegationTool, subagentCallOf, type SubagentTreeTask } from './subagents'
-import { changedFilePaths } from './changes'
+import { changedFilePaths } from './change-tools'
 import { isArtifactName } from './files'
 import { relativePath, resolveAgainst } from './path'
 

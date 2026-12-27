@@ -8,7 +8,7 @@ import { draftKeyOf, PROJECT_GIT_FRESH_MS, useAppStore } from '../store/useAppSt
 import { useGitLineCounts } from '../lib/use-git-line-counts'
 import { basename } from '../lib/path'
 import { extractPlan } from '../lib/plan'
-import { fileChangeTools } from '../lib/changes'
+import { fileChangeTools } from '../lib/change-tools'
 import type { SubagentTreeTask } from '../lib/subagents'
 import { deliverablesOfTurn, listSubagentTasks, summariseDiff, type Deliverable } from '../lib/task-panel'
 import { openProducedFile } from '../lib/open-artifact'

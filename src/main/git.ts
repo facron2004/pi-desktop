@@ -160,8 +160,13 @@ async function outsideEveryRepository(root: string): Promise<boolean> {
  * Run git in a directory without letting a missing binary or a non-zero exit
  * become an exception. Every caller decides what a failure means.
  */
-async function git(root: string, args: string[], timeoutMs = STATUS_TIMEOUT_MS): Promise<GitOutput> {
-  if (await outsideEveryRepository(root)) {
+async function git(
+  root: string,
+  args: string[],
+  timeoutMs = STATUS_TIMEOUT_MS,
+  knownInsideRepo = false
+): Promise<GitOutput> {
+  if (!knownInsideRepo && (await outsideEveryRepository(root))) {
     gitRuledOutReads += 1
     return { ...NOT_A_REPOSITORY_OUTPUT }
   }
@@ -510,11 +515,11 @@ export interface ReadStatusOptions {
 
 // Full status and deferred counts can share HEAD even though only status
 // knows when to skip the empty-tree fallback for a failed diff.
-async function readHeadNumstat(root: string): Promise<GitOutput> {
+async function readHeadNumstat(root: string, knownInsideRepo = false): Promise<GitOutput> {
   const key = repoCacheKey(root)
   const existing = inFlightHeadDiff.get(key)
   if (existing) return existing
-  const task = git(root, ['diff', '--numstat', '-z', '-M', 'HEAD', '--'])
+  const task = git(root, ['diff', '--numstat', '-z', '-M', 'HEAD', '--'], STATUS_TIMEOUT_MS, knownInsideRepo)
   inFlightHeadDiff.set(key, task)
   try {
     return await task
@@ -613,10 +618,11 @@ export async function readStatus(root: string, options: ReadStatusOptions = {}):
     const sigBefore = gitDir ? await headIndexSignature(gitDir) : ''
     const guaranteedNoTracked =
       Boolean(gitDir && sigBefore === 'no-head|index:missing') && !inFlightHeadDiff.has(key)
+    const knownRepo = Boolean(gitDir)
     const [porcelain, worktreeRoot, diffHead] = await Promise.all([
-      git(root, ['status', '--porcelain=v2', '--branch', '--untracked-files=all', '-z']),
+      git(root, ['status', '--porcelain=v2', '--branch', '--untracked-files=all', '-z'], STATUS_TIMEOUT_MS, knownRepo),
       findGitWorktreeRoot(root),
-      counts && !guaranteedNoTracked ? readHeadNumstat(root) : undefined
+      counts && !guaranteedNoTracked ? readHeadNumstat(root, knownRepo) : undefined
     ])
     if (porcelain.code !== 0) {
       if (isNotGitRepositoryError(porcelain.stderr)) return { ...NO_REPOSITORY }

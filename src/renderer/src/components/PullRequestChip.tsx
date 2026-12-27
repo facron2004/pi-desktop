@@ -1,10 +1,8 @@
 import { memo, useEffect, useMemo, useRef } from 'react'
-import {
-  GitMergeIcon,
-  GitPullRequestIcon,
-  GitPullRequestClosedIcon,
-  GitPullRequestDraftIcon
-} from '@primer/octicons-react'
+import GitMergeIcon from '@primer/octicons-react/GitMergeIcon'
+import GitPullRequestIcon from '@primer/octicons-react/GitPullRequestIcon'
+import GitPullRequestClosedIcon from '@primer/octicons-react/GitPullRequestClosedIcon'
+import GitPullRequestDraftIcon from '@primer/octicons-react/GitPullRequestDraftIcon'
 import type { GitPullRequest as PullRequestInfo } from '@shared/types'
 import { draftKeyOf, PULL_REQUEST_FRESH_MS, SESSION_PULL_REQUESTS_FRESH_MS, useAppStore } from '../store/useAppStore'
 import {
