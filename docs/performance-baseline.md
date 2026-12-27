@@ -202,16 +202,17 @@ bundled Pi CLI's update check — a registry fetch plus a spawn of the agent for
 its version. Nothing on screen waits for an update badge that early, and the
 reader's own doors (Help → Check for updates, the About page) answer at once, so
 both automatic checks now wait **20 s** before their first run. The launch's own
-handlers went from a 5 258 ms slowest to **863 ms of total work** (the same
-listing measured 213–832 ms on two launches of this machine, so the instrument's
-budget is deliberately loose — it catches a launch that turns into seconds, not a
-few hundred milliseconds of noise).
+handlers went from a 5 258 ms slowest to **863–1 229 ms of total work** (the same
+listing measured 213–832 ms on two launches of this machine, and the same
+instrument read 1 959 ms while `npm run perf` ran beside it, so the budget is
+deliberately loose — it catches a launch that turns into seconds, not a few
+hundred milliseconds of noise).
 
 | launch, 60 conversations | reading |
 | --- | --- |
 | the CLI update check, before | **5 258 ms** at launch |
 | update checks inside the launch window, after | **none** (deferred 20 s) |
-| the launch's own handlers | **863 ms**: `git:status` 596 ms, the listing 175 ms, `providers:list` 36 ms, and one `git:pullRequest` at 15 ms |
+| the launch's own handlers | **863–1 229 ms**: one `git:status` (568–596 ms), the listing (175 ms), `providers:list` (36–231 ms), one `git:pullRequest` (15–154 ms) |
 | Pi's own start-up (`runtime:ensure`, separate) | 672 ms with the startup standby (1 480–1 944 ms cold, before) |
 
 **The instrument's own fixture was measuring this checkout, twice.** Its
