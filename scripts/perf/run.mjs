@@ -57,9 +57,12 @@ const CHECKS = [
   {
     name: 'session-selectors',
     script: 'session-selectors.mjs',
-    budget: 'no disk row scans for indexed lookups, at most 24 file field reads for a warm tray refresh',
+    budget: 'no scans for indexed lookups, at most 24 file reads for the tray, no deliverable rebuilds on child progress',
     check: (data) => {
       if (data.lookupReads !== 0) return `${data.lookupReads} file reads for two lookups`
+      for (const sample of data.progress) {
+        if (sample.rebuilds !== 0) return `${sample.rebuilds} rebuilds for ${sample.files} deliverables`
+      }
       return data.trayReads <= 24 ? null : `${data.trayReads} file reads for the tray`
     }
   },
@@ -267,6 +270,33 @@ const CHECKS = [
       if (data.settledMarked !== true) return 'the settled turn committed without recording its revision'
       return null
     }
+  },
+  {
+    name: 'settings-write',
+    script: 'settings-write.mjs',
+    budget: 'a burst of conversation switches writes the settings file zero times, and one flush after it writes once with every switch in it',
+    baseline: '24 switches: 24 writes and 24 renames (341.6 ms) -> 0 writes (0.23 ms) and one flush (1 write, 13.9 ms), every hint saved',
+    check: (data) => {
+      if (!data) return 'the measurement did not run'
+      // Counts first: a settings write is a lock, a temporary file and a
+      // rename, and the burst is memory work only.
+      if (data.patch?.writes !== data.switches) {
+        return `the patch path wrote ${data.patch?.writes} files for ${data.switches} switches`
+      }
+      if (data.burst?.writes !== 0) return `the burst wrote the settings file ${data.burst?.writes} times`
+      if (data.burst?.renames !== 0) return `the burst renamed the settings file ${data.burst?.renames} times`
+      if (data.flush?.writes !== 1) return `the flush wrote ${data.flush?.writes} files`
+      if (data.savedEveryHint !== true) return 'a switch was missing from the file after the flush'
+      // A floor with a wide margin: a regression that writes once per switch is
+      // caught by the counts above, and this catches one that writes rarely.
+      if (!(data.burstSpeedupX >= 50)) {
+        return `the burst was only ${data.burstSpeedupX}x cheaper than a write a switch`
+      }
+      return null
+    },
+    describe: (data) =>
+      `${data.switches} switches: ${data.patch?.writes} writes (${data.patch?.ms} ms) -> 0 (${data.burst?.ms} ms) ` +
+      `with one flush (${data.flush?.ms} ms), every hint saved`
   },
   {
     name: 'subagent-projection',
