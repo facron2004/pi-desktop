@@ -6238,9 +6238,13 @@ something, and appends the line: **no commit path reads or writes the record** �
 learned something against 25.5. The mark is still written only after the commit
 succeeded, so a refused commit records nothing ("a committing turn records the
 revision in the same transaction"), and the gate holds the counts plus
-`settledMarked`. `markProcessed` (a skip or an extraction error, not the common
-turn) keeps its locked read for the generation and the attempt count it already
-held.
+`settledMarked`. **A skip is a journal line too.** `markProcessed` (a short
+conversation — skipped on *every* turn — an external-context one, an extraction
+error) takes the generation from its own file and reads the record only for an
+attempt count, which only a failed extraction wants: **14.4 ms → 5–6 ms**, 1
+record read → 0. An unreadable record no longer fails a skip — the mark never
+needed its contents, and the record stays byte-identical (`tests/memory.test.ts`
+asserts both, and that a *read* of the unreadable record still throws).
 
 **The JSON the memory store writes is compact, and its bytes are a cost of every
 write.** The learning record is written on a fold and the list on every turn that

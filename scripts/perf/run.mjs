@@ -213,11 +213,17 @@ const CHECKS = [
   {
     name: 'memory-store',
     script: 'memory-store.mjs',
-    budget: 'a settled turn lists no rollout folder and creates no folder it already has; a rewrite costs no stat per note, an extraction that found nothing writes only its note, the learning record is compact JSON, and no commit reads or writes it — its revision mark is one journal line',
-    baseline: '0 folder listings and 7 stats per rewrite (206 before); 1 file and 0 folders for an empty commit; 205 KB of learning record against 289 KB pretty-printed; 0 record reads and 0 record writes for a committing turn (1 and 1 before; 25.5 ms -> 14.3), and 0 reads for the settled turn (8-10 ms against 17.7), with a 0.5 KB journal',
+    budget: 'a settled turn lists no rollout folder and creates no folder it already has; a rewrite costs no stat per note, an extraction that found nothing writes only its note, the learning record is compact JSON, and no commit or skip reads or writes it — a revision mark is one journal line',
+    baseline: '0 folder listings and 7 stats per rewrite (206 before); 1 file and 0 folders for an empty commit; 205 KB of learning record against 289 KB pretty-printed; 0 record reads and 0 record writes for a committing turn (1 and 1 before; 25.5 ms -> 14.3), 0 reads for the settled turn (8-10 ms against 17.7) and 0 for a skip (14.4 ms -> 5-6), with a 0.5 KB journal',
     check: (data) => {
       const rewrite = data.rows.find((row) => row.label === 'note rewrite, again')
       if (!rewrite) return 'the measured calls did not run'
+      // A skip — a short conversation is skipped on every turn — is one journal
+      // line too, not a parse of the record for a generation and an attempt count.
+      const skip = data.rows.find((row) => row.label === 'markProcessed')
+      if (!skip) return 'the skip call did not run'
+      if (skip.ledgerReads !== 0) return `a skip parsed the learning record ${skip.ledgerReads} times`
+      if (skip.journalAppends !== 1) return `a skip appended ${skip.journalAppends} journal lines`
       // A rewrite cannot add a note, so the folder is not listed — which is
       // what the 200-stat walk used to cost.
       if (rewrite.rolloutListings !== 0) return `a note rewrite listed the rollout folder ${rewrite.rolloutListings} time(s)`

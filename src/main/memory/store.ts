@@ -1019,17 +1019,20 @@ export class MemoryStore {
     expectedGeneration?: number
   ): Promise<boolean> {
     if (!stats) return Promise.resolve(false)
-    const key = canonicalSessionFile(file)
     return this.withLock(async () => {
-      const ledger = this.readLedger(true)
-      if (expectedGeneration !== undefined && ledger.generation !== expectedGeneration) return false
-      const previous = ledger.sessions[key] ?? ledger.sessions[file]
+      // The generation is its own small file, so a skip does not parse the
+      // 205 KB record for one number: a short conversation is skipped on every
+      // turn, and that read was most of the mark's ~13 ms.
+      if (expectedGeneration !== undefined && this.generation() !== expectedGeneration) return false
+      // An attempt count is the only thing a mark wants from the record, and only
+      // a failed extraction asks for one (`tests/memory.test.ts` pins that a
+      // repeat failure counts up).
+      const previous = skipped === 'error' ? this.sessionRecord(file) : undefined
       const attempts = skipped === 'error'
         ? (previous && this.wasProcessed(file, stats, previous) ? previous.attempts ?? 0 : 0) + 1
         : 0
       // The mark goes to the journal, like a committing turn's (see
-      // `commitExtraction`); the record itself is read above only for the
-      // generation and the attempt count it already held.
+      // `commitExtraction`): the record is written by the fold, never here.
       this.appendRevision(file, stats, {
         skipped,
         attempts,

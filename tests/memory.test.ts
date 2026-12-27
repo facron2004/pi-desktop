@@ -580,7 +580,12 @@ test('a memory file read error leaves saved memories and learning records intact
     await assert.rejects(writer.commitExtraction(second, payload, store.generation()), { code: 'EBUSY' })
     assert.deepEqual(readdirSync(store.rolloutDir), [])
     blockedFile = store.ledgerFile
-    await assert.rejects(writer.markProcessed(second), { code: 'EBUSY' })
+    // A mark is one journal line: it needs neither the record's contents nor a
+    // rewrite of them, so an unreadable record does not fail a skip — and the
+    // record is left exactly as it was. A read of the record still fails, which
+    // is what the locked path is for.
+    assert.equal(await writer.markProcessed(second), true)
+    assert.throws(() => writer.readLedger(true), { code: 'EBUSY' })
   } finally {
     read.mock.restore()
     syncBuiltinESMExports()

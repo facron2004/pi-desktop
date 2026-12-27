@@ -3146,6 +3146,17 @@ was measured once, on an otherwise busy machine where noted.
   store reads the journal with the record, and a write of the record folds the
   journal in and drops it; a torn line is not a mark.
 
+  **A skip is a journal line too.** A short conversation, an external-context
+  one, and an extraction error take the `markProcessed` path instead of a commit,
+  and a short conversation is skipped on *every* turn — so reading the record for
+  a generation and an attempt count was a per-turn cost on exactly the quick
+  question-and-answer case. The generation comes from its own file, and an
+  attempt count is wanted only by a failed extraction (the one path that reads
+  the record, for the previous count). Measured: **1 record read and 14.4 ms →
+  0 reads and 5–6 ms**. An unreadable record no longer fails a skip — the mark
+  never needed its contents, and the record is left byte-identical (the test now
+  asserts that, and that a *read* of the unreadable record still throws).
+
   What is left on this path is the rollout note (one file a turn: the extraction's
   own record, not bookkeeping) and, on a turn that learned something, the entries
   file (59 KB compact, 76 KB pretty at the 300-entry cap) and the summary (8 KB).
@@ -3355,7 +3366,7 @@ times the measured headroom where only a number can be measured:
 | `computer-use` | one helper handles repeated actions and screenshots stay bounded | one process for the run, median window list under 10 ms and at least 200x faster than a fresh process, JPEG screenshot under 1.2 s — the capture's cost is the desktop's (46–54 ms quiet, 411–567 ms on a bigger or busier screen), so the ceiling guards a per-call process start (1.3–1.8 s one-shot) rather than the load |
 | `draft-parse` | the composer snapshot stays cheap to parse | 25 ms for 2.9 MB (3 ms) |
 | `format-clock` | a format is one cached `Intl` formatter per locale and shape, not a construction per call | 12 us per clock with 9 formatters built on a cold run (4.05 us), 10x on a settings page (36–90x), and every reading still the `toLocale*` one |
-| `memory-store` | a settled turn's rollout prune lists the folder only when a write can add a note, and no commit reads or writes the 205 KB learning record | 0 listings and 20 stats or fewer per rewrite (7), 120 ms or less for one note rewrite, 0 record reads on a committing and an empty commit (1 before), and 0 record reads, 0 record writes and 1 journal line for the settled turn (1 read + 1 write before), with the journal under 2 KB |
+| `memory-store` | a settled turn's rollout prune lists the folder only when a write can add a note, and no commit or skip reads or writes the 205 KB learning record | 0 listings and 20 stats or fewer per rewrite (7), 120 ms or less for one note rewrite, 0 record reads on a committing turn, an empty commit and a skip (1 before on each), and 0 record reads, 0 record writes and 1 journal line for the settled turn (1 read + 1 write before), with the journal under 2 KB |
 | `settings-write` | a conversation switch keeps its hint in memory and writes the settings file once per quiet period, not once per switch | 0 writes and 0 renames for a 24-switch burst (24 before), one write for the flush after it, every switch in the file, and at least 50x cheaper than a write a switch (1 485x) |
 | `subagent-projection` | a child update keeps the rows and turns it did not change | 239 of 240 rows and 59 of 60 turns kept, 1 turn rebuilt by one row, and 99 turns rebuilt over 40 updates against 2 400 |
 | `remote-render` | the phone client's markdown cost stays bounded | 3000 ms for 400 messages (563 ms) |
