@@ -14,14 +14,16 @@
  *   node scripts/perf/launch-ipc.mjs
  *
  * Requires a build (`npm run build`). It runs on an isolated profile, an isolated
- * Pi agent directory and a stub provider, so it never touches the reader's
- * conversations, models or network.
+ * Pi agent directory, a fixture repository of its own in the temp directory and
+ * a stub provider, so it never touches the reader's conversations, repositories,
+ * models or network.
  */
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -36,11 +38,33 @@ const RUN_MS = 12_000
 
 const out = path.join(root, 'output', 'audit', `launch-ipc-${process.pid}`)
 const profile = path.join(out, 'profile')
-const workspace = path.join(out, 'workspace')
+// A fixture repository of its own in the temp directory — never a folder inside
+// this checkout. It used to be `output/audit/<id>/workspace`, inside Pi Desktop's
+// own work tree, so the launch's `git:status` was a full status of this
+// repository and its `git:pullRequest` asked GitHub about *this* branch: two
+// `gh` processes at ~1.8 s each on a machine that is signed out, which broke the
+// instrument's own ceiling for a reason that had nothing to do with the app.
+// A small repository of its own, without a remote (`gh` is not applicable, so
+// the precheck answers without a process), measures the launch.
+const workspace = mkdtempSync(path.join(tmpdir(), 'launch-ipc-workspace-'))
 const agent = path.join(profile, 'home', '.pi', 'agent')
 const sessions = path.join(agent, 'sessions')
-mkdirSync(workspace, { recursive: true })
 mkdirSync(sessions, { recursive: true })
+writeFileSync(path.join(workspace, 'README.md'), 'launch-ipc fixture\n')
+writeFileSync(path.join(workspace, 'notes.txt'), 'one\n')
+for (const args of [
+  ['init', '-q', '-b', 'main'],
+  ['config', 'user.name', 'launch-ipc'],
+  ['config', 'user.email', 'launch-ipc@example.invalid'],
+  ['add', '.'],
+  ['commit', '-qm', 'fixture']
+]) {
+  execFileSync('git', ['-C', workspace, ...args], { stdio: 'ignore' })
+}
+// Read it once before the app does: a project a reader opens has been read
+// before, and a cold `git status` on a folder the OS has never touched pays for
+// the binary's first pages.
+execFileSync('git', ['-C', workspace, 'status', '--porcelain=v2', '--branch'], { stdio: 'ignore' })
 
 /* --------------------------------------------------------------- library */
 
@@ -218,6 +242,11 @@ try {
   rmSync(out, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
 } catch {
   /* a profile the app still holds is not a failed measurement */
+}
+try {
+  rmSync(workspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+} catch {
+  /* a git child may still hold the folder on Windows; the reading is what matters */
 }
 
 /**

@@ -202,7 +202,7 @@ bundled Pi CLI's update check — a registry fetch plus a spawn of the agent for
 its version. Nothing on screen waits for an update badge that early, and the
 reader's own doors (Help → Check for updates, the About page) answer at once, so
 both automatic checks now wait **20 s** before their first run. The launch's own
-handlers went from a 5 258 ms slowest to **687 ms of total work** (the same
+handlers went from a 5 258 ms slowest to **863 ms of total work** (the same
 listing measured 213–832 ms on two launches of this machine, so the instrument's
 budget is deliberately loose — it catches a launch that turns into seconds, not a
 few hundred milliseconds of noise).
@@ -211,8 +211,18 @@ few hundred milliseconds of noise).
 | --- | --- |
 | the CLI update check, before | **5 258 ms** at launch |
 | update checks inside the launch window, after | **none** (deferred 20 s) |
-| the launch's own handlers, after | **687 ms**: `git:status` 395 ms, the listing 240 ms, everything else under 15 ms |
-| Pi's own start-up (`runtime:ensure`, separate) | 1 480–1 944 ms |
+| the launch's own handlers | **863 ms**: `git:status` 596 ms, the listing 175 ms, `providers:list` 36 ms, and one `git:pullRequest` at 15 ms |
+| Pi's own start-up (`runtime:ensure`, separate) | 672 ms with the startup standby (1 480–1 944 ms cold, before) |
+
+**The instrument's own fixture was measuring this checkout, twice.** Its
+workspace used to be `output/audit/<id>/workspace` — a folder *inside Pi Desktop's
+work tree* — so the launch's `git:status` was a full status of this repository
+and its `git:pullRequest` asked GitHub about **this** repository's branch: two
+`gh` processes at **1.8 s each** on a machine signed out of the CLI, which broke
+the instrument's own ceiling for a reason that had nothing to do with the app.
+The workspace is now its own two-file repository in the temp directory, without a
+remote (the precheck answers `not-github` in 15 ms with no process), and the
+launch asks GitHub **once** (see *A settled turn asks about a pull request…*).
 
 Instrument: `scripts/perf/launch-ipc.mjs` (boots the built app on a synthetic
 library and reads the trace). It holds two invariants: no update check runs inside
