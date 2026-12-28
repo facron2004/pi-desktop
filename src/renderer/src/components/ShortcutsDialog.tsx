@@ -1,4 +1,3 @@
-import { X } from 'lucide-react'
 import { useRef } from 'react'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import { useT } from '../lib/i18n'
@@ -22,9 +21,6 @@ export function ShortcutsDialog({ onClose }: { onClose: () => void }) {
       >
         <div className="modal__head">
           <h2 id="shortcuts-title" className="modal__title">{t('Keyboard shortcuts')}</h2>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label={t('Close')} title={t('Close')}>
-            <X size={15} />
-          </button>
         </div>
 
         <div className="modal__body">

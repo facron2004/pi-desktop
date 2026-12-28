@@ -665,3 +665,18 @@ test('ExtensionDialog approval previews, isolated timeout countdown, IME Escape 
   const picker = read('src/renderer/src/components/PermissionPicker.tsx')
   assert.doesNotMatch(picker, /createPortal/)
 })
+
+test('the shortcuts dialog answers on its footer, with no second close control in the head', () => {
+  const dialog = read('src/renderer/src/components/ShortcutsDialog.tsx')
+  assert.match(dialog, /className="modal shortcuts-dialog"/)
+  // The footer's "Got it" is how this dialog is dismissed, Escape comes from the
+  // dialog's own focus hook, and the backdrop is a third. The X beside the title
+  // was a fourth door to the same place, drawn on a head that has nothing else
+  // in it — the reader asked for it to go.
+  const head = /<div className="modal__head">([\s\S]*?)<\/div>/.exec(dialog)
+  assert.ok(head, 'the shortcuts head moved; update this test')
+  assert.doesNotMatch(head[1], /<button/, 'the head carries no close control')
+  assert.match(dialog, /useDialogFocus\(dialogRef, onClose\)/, 'Escape must still close it')
+  assert.match(dialog, /<div className="modal__foot">[\s\S]*?onClick=\{onClose\}/, 'the footer still answers')
+  assert.doesNotMatch(dialog, /from 'lucide-react'/, 'the X icon import left with the control')
+})

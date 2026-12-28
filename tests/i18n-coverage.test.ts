@@ -77,6 +77,26 @@ test('every literal UI string has a Chinese translation', () => {
   assert.equal(missing.size, 0, `UI strings with no Chinese translation:\n${report}`)
 })
 
+/**
+ * The shortcuts table renders as `t(entry.label)` and `t(entry.group)`, so the
+ * literal scan above cannot see a row: a label renamed without its map entry
+ * keeps one English row in a Chinese dialog beside forty translated siblings.
+ * `Open or close task status` did — `2ee591b` renamed the rail's row and left
+ * `Open or close the task status rail` behind in the map, where nothing read it.
+ */
+test('every row of the shortcuts table has a Chinese reading', () => {
+  const source = readFileSync(path.join(renderer, 'lib', 'shortcuts.ts'), 'utf8')
+  const labels = [...source.matchAll(/\blabel:\s*'([^']*)'/g)].map((match) => match[1])
+  const groups = [...new Set([...source.matchAll(/\bgroup:\s*'([^']*)'/g)].map((match) => match[1]))]
+  assert.ok(
+    labels.length >= 40,
+    `the scan found ${labels.length} shortcut labels; it is looking at the wrong tree`
+  )
+  const translated = translationKeys()
+  const missing = [...labels, ...groups].filter((key) => !translated.has(key))
+  assert.deepEqual(missing, [], `shortcut rows with no Chinese translation:\n  ${missing.join('\n  ')}`)
+})
+
 test('a translated string is never left as its own English key', () => {
   // A key mapped to itself is a silent "translation" that changes nothing.
   const source = readFileSync(path.join(renderer, 'lib', 'i18n.ts'), 'utf8')

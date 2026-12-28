@@ -2750,6 +2750,21 @@ a string with a path in it is no longer one — which is how `Exported {file}`
 stayed English in the Chinese interface while `Conversation deleted` did not.
 `tests/i18n.test.ts` pins the placeholder templates.
 
+**A string rendered from a table is invisible to the literal scan.** The
+shortcuts dialog and the settings page draw `t(entry.label)` / `t(entry.group)`
+from `lib/shortcuts.ts`, so `tests/i18n-coverage.test.ts`'s walk over literal
+`t('…')` calls cannot see a row. `2ee591b` renamed the task rail's row to *Open
+or close task status* and left *Open or close the task status rail* in the map,
+and the dialog then drew one English row among forty translated ones — the
+reader pointed at it. The coverage suite now reads the table's `label:` and
+`group:` values too, so a renamed row without its entry fails there instead of
+shipping. That dialog is dismissed by its footer's *Got it* (with Escape and the
+backdrop as the other two doors): the X beside the title was a fourth, on a head
+that holds nothing else, so it was retired —
+`tests/ux-dialogs-wave1.test.ts` holds the head to the title and the footer to
+the answer, and `output/audit/check-shortcuts-i18n.mjs` opens the real dialog in
+zh-CN and reads all 42 rows (none in English, `headButtons: 0`).
+
 **A toast that names a file carries `openPath`, and the card offers Open.** The
 Markdown export and both HTML export outcomes put the destination on the toast.
 HTML export reads *Exporting…* while Pi is still starting — the save dialog
