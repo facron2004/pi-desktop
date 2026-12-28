@@ -250,6 +250,16 @@ What that buys, and what it costs:
   delta can never land in the wrong session. Adjacent text deltas in one
   pending batch are merged before the reducer, so a fast provider does not
   copy the whole transcript once per token.
+  **The first delta of a block is the exception, and it is deliberate**: the
+  delta that flips a run into `generating` drains its own conversation's batch
+  (`needsPhase` in `handleEvent`, one owner, never the others), because the
+  first words must not wait for a frame — the reveal starts from them, and a
+  cold start's first paint was a whole frame late without it. Everything after
+  that delta stays on the frame, or on the 100 ms hidden timer while the window
+  is not visible. `tests/session-concurrency.test.ts` holds both halves (the
+  first delta's own paint, then one paint per frame) and that a per-owner drain
+  leaves the other conversations queued; the same rule is what
+  `challenger-m2`'s 15-session flood measures.
 - A long streamed text block is parsed as **finished Markdown chunks plus one
   live tail** (`lib/streaming-markdown.ts`); `StreamingText` renders a finished
   chunk once and re-parses only the tail on the next delta. All chunks share

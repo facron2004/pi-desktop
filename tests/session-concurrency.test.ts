@@ -1196,7 +1196,7 @@ test('a new prompt after an aborted run can start normally', async () => {
   assert.equal(useAppStore.getState().run.outcome, undefined)
 })
 
-test('one frame of text deltas publishes one transcript update', async () => {
+test('the first delta of a block paints at once, and one frame of the rest paints once', async () => {
   const frames: (() => void)[] = []
   Object.assign(globalThis, {
     requestAnimationFrame: (callback: () => void) => { frames.push(callback); return frames.length },
@@ -1209,14 +1209,22 @@ test('one frame of text deltas publishes one transcript update', async () => {
   const unsubscribe = useAppStore.subscribe((state, previous) => {
     if (state.items !== previous.items) paints += 1
   })
-  for (let i = 0; i < 100; i += 1) {
+  // The delta that flips the run into `generating` drains this conversation's
+  // batch (`needsPhase` in `handleEvent`): the first words must not wait for a
+  // frame, because the reveal starts from them.
+  emit({ ownerId: 'A.jsonl', event: {
+    type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'x' }
+  } })
+  assert.equal(paints, 1, 'the first delta paints at once')
+  for (let i = 0; i < 99; i += 1) {
     emit({ ownerId: 'A.jsonl', event: {
       type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'x' }
     } })
   }
+  assert.equal(paints, 1, 'everything after the first delta waits for the frame')
   frames.forEach(frame => frame())
   unsubscribe()
-  assert.equal(paints, 1)
+  assert.equal(paints, 2, 'one frame of the following deltas is one paint')
   const item = useAppStore.getState().items[0]
   assert.equal(item.kind === 'assistant' && item.blocks[0].type === 'text' && item.blocks[0].text, 'x'.repeat(100))
 })
@@ -1967,6 +1975,17 @@ test('coalesced drainPending flushes multi-session batches in one atomic store d
     type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'Hello from B' }
   } })
 
+  // Each first delta painted at once, in its own dispatch, when it flipped that
+  // run into `generating`; the frame under test reduces what follows it.
+  assert.equal(lastAssistantText(useAppStore.getState().threads['A.jsonl'].items), 'Hello from A')
+  assert.equal(lastAssistantText(useAppStore.getState().threads['B.jsonl'].items), 'Hello from B')
+  emit({ ownerId: 'A.jsonl', event: {
+    type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: ' + more from A' }
+  } })
+  emit({ ownerId: 'B.jsonl', event: {
+    type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: ' + more from B' }
+  } })
+
   // Now both batches are queued in pending.
   // Count how many store state notifications fire during the rAF flush.
   let updateCount = 0
@@ -2272,7 +2291,8 @@ test('hiddenFlushTimer flushes queued deltas across multiple sessions when docum
     emit({ ownerId: 'hidden-active.jsonl', event: { type: 'message_start', message: { role: 'assistant', content: [] } } })
     emit({ ownerId: 'hidden-bg.jsonl', event: { type: 'message_start', message: { role: 'assistant', content: [] } } })
 
-    // Now emit high-frequency text deltas while window is hidden
+    // The first delta of each block paints at once — the phase transition
+    // carries it, not a frame — and only what follows it waits for the timer.
     emit({ ownerId: 'hidden-active.jsonl', event: {
       type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'Active hidden delta' }
     } })
@@ -2282,17 +2302,37 @@ test('hiddenFlushTimer flushes queued deltas across multiple sessions when docum
 
     // Verify rAF was not called
     assert.equal(rafCalled, false, 'requestAnimationFrame must not be scheduled when window is hidden')
+    assert.equal(
+      lastAssistantText(useAppStore.getState().items),
+      'Active hidden delta',
+      'the first words do not wait for the hidden timer'
+    )
+    assert.equal(lastAssistantText(useAppStore.getState().threads['hidden-bg.jsonl'].items), 'Background hidden delta')
 
-    // Before timer fires, pending text deltas are not yet applied to the store items
-    assert.equal(lastAssistantText(useAppStore.getState().items), '', 'assistant text should remain empty before hidden timer fires')
-    assert.equal(lastAssistantText(useAppStore.getState().threads['hidden-bg.jsonl'].items), '', 'background text should remain empty before hidden timer fires')
+    // Everything after the first delta queues.
+    emit({ ownerId: 'hidden-active.jsonl', event: {
+      type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: ' + second' }
+    } })
+    emit({ ownerId: 'hidden-bg.jsonl', event: {
+      type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: ' + second' }
+    } })
+    assert.equal(
+      lastAssistantText(useAppStore.getState().items),
+      'Active hidden delta',
+      'assistant text waits at the first delta until the hidden timer fires'
+    )
+    assert.equal(
+      lastAssistantText(useAppStore.getState().threads['hidden-bg.jsonl'].items),
+      'Background hidden delta',
+      'background text waits at the first delta until the hidden timer fires'
+    )
 
     // Wait for HIDDEN_EVENT_FLUSH_MS (100ms) to fire
     await new Promise((resolve) => setTimeout(resolve, 140))
 
     // Now hiddenFlushTimer should have fired and drained pending items atomically
-    assert.equal(lastAssistantText(useAppStore.getState().items), 'Active hidden delta')
-    assert.equal(lastAssistantText(useAppStore.getState().threads['hidden-bg.jsonl'].items), 'Background hidden delta')
+    assert.equal(lastAssistantText(useAppStore.getState().items), 'Active hidden delta + second')
+    assert.equal(lastAssistantText(useAppStore.getState().threads['hidden-bg.jsonl'].items), 'Background hidden delta + second')
 
     // Test early manual drain clearing hiddenFlushTimer
     emit({ ownerId: 'hidden-active.jsonl', event: {
@@ -2331,17 +2371,25 @@ test('visibilitychange from hidden to visible immediately drains pending multi-s
     emit({ ownerId: 'vis-active.jsonl', event: { type: 'message_start', message: { role: 'assistant', content: [] } } })
     emit({ ownerId: 'vis-bg.jsonl', event: { type: 'message_start', message: { role: 'assistant', content: [] } } })
 
-    // Emit deltas while hidden
+    // The first delta of each block paints at once; the rest queues while hidden.
     emit({ ownerId: 'vis-active.jsonl', event: {
       type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'Vis active delta' }
     } })
     emit({ ownerId: 'vis-bg.jsonl', event: {
       type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'Vis bg delta' }
     } })
+    assert.equal(lastAssistantText(useAppStore.getState().items), 'Vis active delta')
+    assert.equal(lastAssistantText(useAppStore.getState().threads['vis-bg.jsonl'].items), 'Vis bg delta')
+    emit({ ownerId: 'vis-active.jsonl', event: {
+      type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: ' + more' }
+    } })
+    emit({ ownerId: 'vis-bg.jsonl', event: {
+      type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: ' + more' }
+    } })
 
-    // Before visibility change, pending deltas are not applied
-    assert.equal(lastAssistantText(useAppStore.getState().items), '')
-    assert.equal(lastAssistantText(useAppStore.getState().threads['vis-bg.jsonl'].items), '')
+    // Before visibility change, the deltas after the first are not applied
+    assert.equal(lastAssistantText(useAppStore.getState().items), 'Vis active delta')
+    assert.equal(lastAssistantText(useAppStore.getState().threads['vis-bg.jsonl'].items), 'Vis bg delta')
 
     // Window becomes visible again
     Object.defineProperty(globalThis.document, 'visibilityState', {
@@ -2352,8 +2400,16 @@ test('visibilitychange from hidden to visible immediately drains pending multi-s
     ;(globalThis.document as any).dispatchEvent('visibilitychange')
 
     // Must have drained immediately without waiting for 100ms timer
-    assert.equal(lastAssistantText(useAppStore.getState().items), 'Vis active delta', 'active items must be drained immediately on visibility change')
-    assert.equal(lastAssistantText(useAppStore.getState().threads['vis-bg.jsonl'].items), 'Vis bg delta', 'background items must be drained immediately on visibility change')
+    assert.equal(
+      lastAssistantText(useAppStore.getState().items),
+      'Vis active delta + more',
+      'active items must be drained immediately on visibility change'
+    )
+    assert.equal(
+      lastAssistantText(useAppStore.getState().threads['vis-bg.jsonl'].items),
+      'Vis bg delta + more',
+      'background items must be drained immediately on visibility change'
+    )
   } finally {
     Object.defineProperty(globalThis.document, 'visibilityState', {
       value: originalVisibility,
@@ -2873,17 +2929,29 @@ test('deskPage unread mark, hadError settlement, idle draft pruning, prewarm fla
     ownerId: 'drain-b.jsonl',
     event: { type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'beta' } }
   })
+  // Each first delta painted at once, when its run flipped into `generating`;
+  // the per-owner queue this part is about is what follows.
+  assert.equal(lastAssistantText(useAppStore.getState().threads['drain-a.jsonl'].items), 'alpha')
+  assert.equal(lastAssistantText(useAppStore.getState().threads['drain-b.jsonl'].items), 'beta')
+  emit({
+    ownerId: 'drain-a.jsonl',
+    event: { type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: ' + more' } }
+  })
+  emit({
+    ownerId: 'drain-b.jsonl',
+    event: { type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: ' + more' } }
+  })
 
   // Settling drain-a drains ONLY drain-a; drain-b stays queued until rAF fires.
   emit({
     ownerId: 'drain-a.jsonl',
     event: { type: 'agent_settled', aborted: false }
   })
-  assert.equal(lastAssistantText(useAppStore.getState().threads['drain-a.jsonl'].items), 'alpha')
-  assert.equal(lastAssistantText(useAppStore.getState().threads['drain-b.jsonl'].items), '')
+  assert.equal(lastAssistantText(useAppStore.getState().threads['drain-a.jsonl'].items), 'alpha + more')
+  assert.equal(lastAssistantText(useAppStore.getState().threads['drain-b.jsonl'].items), 'beta')
 
   scheduledFrame?.()
-  assert.equal(lastAssistantText(useAppStore.getState().threads['drain-b.jsonl'].items), 'beta')
+  assert.equal(lastAssistantText(useAppStore.getState().threads['drain-b.jsonl'].items), 'beta + more')
 })
 
 test('multiple concurrent draft and saved conversations in the same project stay isolated across boots, rekeys, switches, and attention states', async () => {

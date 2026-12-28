@@ -23,7 +23,13 @@ test('the panel and rail chords are in the one shortcut table', () => {
     assert.ok(SHORTCUTS.find((entry) => entry.id === id)?.label, `${id} has no label`)
   }
   assert.equal(translate('Open or close the tools panel', 'zh-CN'), '打开或关闭工具栏')
-  assert.equal(translate('Open or close the task status rail', 'zh-CN'), '打开或关闭任务状态栏')
+  // Read the row's own label: the dialog renders `t(entry.label)`, so the key to
+  // translate is whatever the table says today, not a spelling copied in here
+  // (it said `…the task status rail` long after the row was renamed, and the
+  // dialog drew one English row because of it).
+  const railLabel = SHORTCUTS.find((entry) => entry.id === 'toggle-task-rail')?.label
+  assert.ok(railLabel, 'the task rail row has no label')
+  assert.equal(translate(railLabel, 'zh-CN'), '打开或关闭任务状态')
 })
 
 test('the shell handles both chords with the corner handlers', () => {

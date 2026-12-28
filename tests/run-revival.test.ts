@@ -262,6 +262,11 @@ test('streaming text_delta events on an open run coalesce without per-token Zust
         assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'start ' }
       })
       assert.equal(useAppStore.getState().run.phase, 'generating')
+      // The phase transition drained this conversation's batch — the first words
+      // do not wait for a frame — and that drain cancelled the frame it had just
+      // queued. This test's `cancelAnimationFrame` is a no-op, so run whatever it
+      // left behind before counting the frames the streaming deltas schedule.
+      while (rafQueue.length > 0) rafQueue.shift()?.()
       notifications = 0
       const versionWhileGenerating = useAppStore.getState().threads[sessionKey]?.version ?? 0
 

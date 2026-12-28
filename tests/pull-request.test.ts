@@ -686,8 +686,11 @@ test('the sidebar mark and the card are wired, and the store reads per folder', 
   assert.match(sidebar, /<PullRequestStateGlyph state=\{pullRequestState\} \/>/)
   const chip = read('src', 'renderer', 'src', 'components', 'PullRequestChip.tsx')
   assert.match(chip, /export function PullRequestStateGlyph/)
-  assert.ok(chip.includes("from '@primer/octicons-react'"))
+  // Each state glyph is imported from its own module: the barrel pulls every
+  // Octicon into the entry chunk, and only these four are ever drawn here.
+  assert.match(chip, /from '@primer\/octicons-react\//)
   for (const glyph of ['GitPullRequestIcon', 'GitMergeIcon', 'GitPullRequestClosedIcon', 'GitPullRequestDraftIcon']) {
+    assert.match(chip, new RegExp(`from '@primer/octicons-react/${glyph}'`), `${glyph} is not imported from its own module`)
     assert.match(chip, new RegExp(`return <${glyph} `), `${glyph} is not the state's drawing`)
   }
   // The rich card is the tip when the row's folder has a pull request.

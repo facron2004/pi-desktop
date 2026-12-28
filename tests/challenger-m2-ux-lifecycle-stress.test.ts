@@ -149,6 +149,19 @@ test('[CHALLENGER 2.1] Rapid arrival of events for 15 unvisited background sessi
     })
   }
 
+  // The first delta of every block painted at once, when it flipped its run into
+  // `generating`; the frame under test reduces what follows that first word.
+  for (const file of bgSessions) {
+    emit({
+      ownerId: file,
+      event: { type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: ' + more' } }
+    })
+  }
+  emit({
+    ownerId: 'active.jsonl',
+    event: { type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: ' + more' } }
+  })
+
   // Execute rAF flush: single atomic store update
   let subscriberCalls = 0
   const unsubscribe = useAppStore.subscribe(() => { subscriberCalls += 1 })
