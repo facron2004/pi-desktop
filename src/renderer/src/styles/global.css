@@ -11292,12 +11292,6 @@ button:focus-visible,
     height: 30px;
   }
 
-  .user-msg__actions {
-    height: 30px;
-    opacity: 1;
-    pointer-events: auto;
-  }
-
   .composer__attachment-remove,
   .composer__image-ref-remove {
     opacity: 1;
@@ -11322,6 +11316,18 @@ button:focus-visible,
 
   .session-bar__item {
     min-height: 30px;
+  }
+}
+
+/* Prompt actions rest hidden and appear on hover or keyboard focus. Only a
+   primary pointer with no hover keeps them on screen: `any-pointer: coarse`
+   is also true on a touchscreen laptop driven by a mouse or trackpad, where
+   it used to pin the clock, copy, fork and edit row open permanently. */
+@media (hover: none), (pointer: coarse) {
+  .user-msg__actions {
+    height: 30px;
+    opacity: 1;
+    pointer-events: auto;
   }
 
   .user-msg__actions .ghost-btn {

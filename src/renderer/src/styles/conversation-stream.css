@@ -2168,7 +2168,9 @@ html[data-reduce-motion='true'] .process__icon {
   color: var(--text-secondary);
 }
 
-@media (hover: none), (pointer: coarse), (any-pointer: coarse) {
+/* Touch-only pointers cannot hover; a touchscreen laptop still has a mouse or
+   trackpad, so `any-pointer: coarse` must not pin the reply's buttons open. */
+@media (hover: none), (pointer: coarse) {
   .assistant__copy,
   .assistant__fork {
     opacity: 1;

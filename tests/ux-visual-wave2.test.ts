@@ -869,3 +869,81 @@ test('the run summary puts its arrow on the text’s optical centre', () => {
     'opening the process reset the optical shift'
   )
 })
+
+/** Top-level `@media` blocks with their full query prelude (outermost only). */
+function extractTopLevelMediaBlocks(css: string): Array<{ query: string; body: string }> {
+  const out: Array<{ query: string; body: string }> = []
+  const pattern = /@media\s*([^{]+)\{/g
+  let match: RegExpExecArray | null
+  while ((match = pattern.exec(css)) !== null) {
+    const open = css.indexOf('{', match.index)
+    let depth = 0
+    for (let i = open; i < css.length; i += 1) {
+      if (css[i] === '{') depth += 1
+      else if (css[i] === '}') {
+        depth -= 1
+        if (depth === 0) {
+          out.push({ query: (match[1] ?? '').trim(), body: css.slice(open + 1, i) })
+          pattern.lastIndex = i + 1
+          break
+        }
+      }
+    }
+  }
+  return out
+}
+
+test('message hover actions stay hidden at rest even on a touchscreen laptop', () => {
+  const globalCss = read('src/renderer/src/styles/global.css')
+  const streamCss = read('src/renderer/src/styles/conversation-stream.css')
+
+  // Prompt row: hidden at rest, revealed by hovering the message or keyboard focus.
+  const promptActions = extractBlock(globalCss, '.user-msg__actions {')
+  assert.match(promptActions, /opacity:\s*0;/)
+  assert.match(promptActions, /pointer-events:\s*none;/)
+  assert.match(
+    extractBlock(globalCss, '.user-msg__content:hover .user-msg__actions,'),
+    /opacity:\s*1;\s*pointer-events:\s*auto;/
+  )
+
+  // Reply copy and fork controls share the same hover-only rule.
+  const replyActions = extractBlock(streamCss, '.assistant__copy,\n.assistant__fork {')
+  assert.match(replyActions, /opacity:\s*0;/)
+  assert.match(
+    extractBlock(streamCss, '.turn:hover .assistant__copy,'),
+    /opacity:\s*1;/
+  )
+
+  // A touchscreen laptop reports `(any-pointer: coarse)` alongside
+  // `(pointer: fine)` and `(hover: hover)`. An override keyed on `any-pointer`
+  // therefore pins the buttons open for mouse users, which is the bug this
+  // guards against. Touch-only fallbacks key on `(hover: none), (pointer: coarse)`.
+  for (const [label, css, selectorPattern] of [
+    ['prompt actions', globalCss, /\.user-msg__actions\b/],
+    ['reply actions', streamCss, /\.assistant__(?:copy|fork)\b/]
+  ] as const) {
+    let touchFallbacks = 0
+    for (const { query, body } of extractTopLevelMediaBlocks(css)) {
+      const prelude = query.toLowerCase()
+      // Check each rule inside the media block; nested selector text stays flat here.
+      const rules = body.match(/([^{}]+)\{([^{}]*)\}/g) ?? []
+      for (const rule of rules) {
+        const openIdx = rule.indexOf('{')
+        const selector = rule.slice(0, openIdx).trim()
+        const declarations = rule.slice(openIdx + 1)
+        if (!selectorPattern.test(selector)) continue
+        if (!/opacity:\s*1\b/.test(declarations) && !/pointer-events:\s*auto/.test(declarations)) continue
+        assert.ok(
+          !prelude.includes('any-pointer'),
+          `${label} must not be forced visible by media query "${query}" (matches hybrid touchscreen laptops)`
+        )
+        assert.ok(
+          prelude.includes('(hover: none)') && prelude.includes('(pointer: coarse)'),
+          `${label} visibility override must be scoped to touch-only pointers, got "${query}"`
+        )
+        touchFallbacks += 1
+      }
+    }
+    assert.ok(touchFallbacks > 0, `${label} lost its touch-only visibility fallback`)
+  }
+})
