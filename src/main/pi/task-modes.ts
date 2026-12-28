@@ -850,7 +850,7 @@ export default function (pi) {
       capabilityNotices.push('Computer Use is enabled in Settings. Operate the Windows desktop with the computer tool. Call screenshot before any click, move or scroll, and use only pixels from that image (origin top-left). Window bounds are not click coordinates. After each action, screenshot again before deciding the next step. Prefer a file, command or API when one can do the job; use the desktop for a native app UI. Do not delegate Computer Use to a subagent. The setting already approved these actions.');
     }
     if (browserEnabled && !hasActiveGoal()) {
-      capabilityNotices.push('Browser Use is enabled in Settings. For a web page, a localhost app or a UI check, use the browser tool instead of Computer Use: open the URL, then act on the refs a snapshot prints. Take a fresh snapshot after every navigation, reload or action that changes the page, because old refs are rejected. Read console when a page does not react; an uncaught error there usually explains it. Type with submit to press Enter for a form. The browser runs on its own profile, so sign-ins there are not the reader\\'s own. The setting already approved these actions.');
+      capabilityNotices.push('Browser Use is enabled in Settings. For a web page, a localhost app or a UI check, use the browser tool instead of Computer Use: open the URL, then act on the refs a snapshot prints. Open and reload already return fresh refs. For click, type or press that changes the page, set snapshotAfter=true to see the result in the same call. Use the latest returned refs. For delayed changes use wait with a selector or text. Read console when a page does not react; an uncaught error there usually explains it. Type with submit to press Enter for a form. The browser runs on its own profile, so sign-ins there are not the reader\\'s own. The setting already approved these actions.');
     }
     if (capabilityNotices.length > 0) return { message: {
       customType: 'desktop-computer-context', display: false,
@@ -1070,7 +1070,7 @@ export default function (pi) {
     description: 'Replace the checklist of steps for the current task. Send the full list on every call: pending steps, at most one in_progress, completed only after the step is verified.',
     promptSnippet: 'Keep the checklist of the current task',
     promptGuidelines: [
-      'Use desktop_todo whenever a task takes more than two steps: send the whole list each time, keep at most one step in_progress, and mark a step completed only after it is verified. Update the list when the plan changes.',
+      'Use desktop_todo whenever a task takes more than two steps: send the whole list each time, keep at most one step in_progress, and mark a step completed only after it is verified. Update the list when the plan changes. Send the initial checklist alongside independent read-only checks in the same batch when possible.',
       'If you used desktop_todo, sync the final checklist before replying. Keep unfinished or blocked steps pending. If you cannot call the tool, include the same steps in the same order and with the same text as a Markdown checklist in your final reply, checking off only verified steps.',
       progressGuideline
     ],

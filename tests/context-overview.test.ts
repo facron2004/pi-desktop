@@ -1,0 +1,122 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import type { ContextEntry, ContextTurn } from '../src/shared/types'
+import {
+  contextBuckets,
+  contextCards,
+  contextRole,
+  contextRoleCounts,
+  contextTimeline,
+  type ContextCategoryTokens
+} from '../src/renderer/src/lib/context-overview'
+
+/**
+ * The readings the reference context inspector draws: two sections of rows, the
+ * cards above them, the per-turn chart and the role chips over the entry list.
+ * The numbers here are the ones from a real session's context (a 309k window).
+ */
+const categories: ContextCategoryTokens[] = [
+  { category: 'toolResult', tokens: 134_000, count: 40 },
+  { category: 'bashOutput', tokens: 48_000, count: 12 },
+  { category: 'thinking', tokens: 22_000, count: 9 },
+  { category: 'user', tokens: 8, count: 2 },
+  { category: 'assistant', tokens: 4, count: 2 },
+  { category: 'project_context', tokens: 96_000, count: 5 },
+  { category: 'toolGuide', tokens: 4_000, count: 1 },
+  { category: 'definition', tokens: 600, count: 18 },
+  { category: 'skills', tokens: 3_900, count: 6 },
+  { category: 'system', tokens: 680, count: 2 },
+  { category: 'mcpDefinition', tokens: 497, count: 3 }
+]
+
+test('the context splits into the conversation it holds and the harness behind it', () => {
+  const { conversation, configuration } = contextBuckets(categories, 309_000)
+
+  assert.deepEqual(
+    conversation.map((row) => [row.id, row.tokens, row.share]),
+    [
+      ['outputs', 134_000, '43.4%'],
+      ['terminal', 48_000, '15.5%'],
+      ['thinking', 22_000, '7.1%'],
+      ['messages', 12, '<0.1%']
+    ],
+    'heaviest row first, and every category lands in exactly one row'
+  )
+  assert.deepEqual(
+    configuration.map((row) => [row.id, row.tokens]),
+    [
+      ['rules', 96_000],
+      ['tools', 4_600],
+      ['skills', 3_900],
+      ['system', 680],
+      ['mcp', 497]
+    ],
+    'a row sums the categories it stands for (tool guide + definitions)'
+  )
+})
+
+test('an empty row is not a reading', () => {
+  const { conversation } = contextBuckets([{ category: 'toolResult', tokens: 500, count: 1 }], 1_000)
+  assert.deepEqual(conversation.map((row) => row.id), ['outputs'], 'unmeasured rows are dropped')
+})
+
+test('the cards are the four heaviest rows plus the rest of the reading', () => {
+  const sections = contextBuckets(categories, 309_000)
+  const cards = contextCards(sections, 309_000)
+
+  assert.deepEqual(
+    cards.map((card) => card.id),
+    ['outputs', 'rules', 'terminal', 'thinking', 'other'],
+    'four rows, then one card for everything they left out'
+  )
+  assert.equal(
+    cards.reduce((sum, card) => sum + card.tokens, 0),
+    309_000,
+    'the cards add up to the reading they describe'
+  )
+  assert.equal(cards.at(-1)?.tokens, 9_000, 'the tail is a subtraction, not another bucket')
+})
+
+test('the timeline adds one bar per turn and never loses the tail', () => {
+  const turns: ContextTurn[] = [
+    { number: 0, prompt: '', weight: 10, count: 2, messages: [] },
+    { number: 1, prompt: 'first prompt', weight: 20, count: 3, messages: [] },
+    { number: 2, prompt: 'second prompt', weight: 30, count: 4, messages: [] }
+  ]
+  const { points, peak } = contextTimeline(turns, 600)
+
+  assert.deepEqual(
+    points.map((point) => [point.number, point.tokens, point.cumulative]),
+    [
+      [0, 100, 100],
+      [1, 200, 300],
+      [2, 300, 600]
+    ],
+    'bars follow the turn order, and the running total ends on the message budget'
+  )
+  assert.equal(peak, 300, 'the chart labels its highest bar')
+  assert.equal(points[1]!.prompt, 'first prompt', 'a bar can say what the turn asked')
+})
+
+test('the chips count the rows the list can show', () => {
+  const entry = (category: ContextEntry['category']): ContextEntry => ({
+    group: 'messages', category, text: '', chars: 0
+  })
+  const entries = [
+    entry('user'),
+    entry('assistant'),
+    entry('thinking'),
+    entry('toolCall'),
+    entry('toolResult'),
+    entry('bashOutput'),
+    entry('compactionSummary')
+  ]
+
+  assert.equal(contextRole('thinking'), 'assistant', 'thinking is the assistant working')
+  assert.equal(contextRole('bashOutput'), 'tool', 'a shell result is tool work')
+  assert.deepEqual(
+    contextRoleCounts(entries),
+    { all: 7, user: 1, assistant: 2, tool: 3, other: 1 },
+    'every row is counted once, and the summaries are neither side'
+  )
+})

@@ -71,7 +71,7 @@ import {
   clearOpeningPrompt,
   clearPendingPrompts,
   clearStagedSideTurnRefs,
-  indexedToolPosition,
+  findTool,
   itemsFromMessages,
   lastAssistantText,
   markAborted,
@@ -11445,10 +11445,8 @@ function handleEvent(
         const timingKey = owner ? threadKey(owner) : viewKeyOf(get())
         drainPending(timingKey || undefined)
         const toolCallId = typeof event.toolCallId === 'string' ? event.toolCallId : undefined
-        const existing = toolCallId
-          ? get().items.find((item) => item.kind === 'tool' && item.toolCallId === toolCallId)
-          : undefined
-        const terminal = existing?.kind === 'tool' &&
+        const existing = toolCallId ? findTool(get().items, toolCallId) : undefined
+        const terminal = existing &&
           (existing.status === 'ok' || existing.status === 'error' || existing.status === 'aborted')
         const startedMonotonicAt = toolCallId ? takeToolStart(timingKey, toolCallId) : undefined
         if (!terminal && toolCallId) {
@@ -11472,10 +11470,8 @@ function handleEvent(
         }
       } else if (event.type === 'tool_execution_start') {
         const toolCallId = typeof event.toolCallId === 'string' ? event.toolCallId : undefined
-        const existing = toolCallId
-          ? get().items.find((item) => item.kind === 'tool' && item.toolCallId === toolCallId)
-          : undefined
-        const terminal = existing?.kind === 'tool' &&
+        const existing = toolCallId ? findTool(get().items, toolCallId) : undefined
+        const terminal = existing &&
           (existing.status === 'ok' || existing.status === 'error' || existing.status === 'aborted')
         if (!terminal && toolCallId) {
           rememberToolStart(owner ? threadKey(owner) : viewKeyOf(get()), toolCallId)
@@ -11507,10 +11503,8 @@ function handleEvent(
         const items = get().items
         const id = typeof event.toolCallId === 'string' ? event.toolCallId : ''
         if (id && !event.isError) {
-          const index = indexedToolPosition(items, id) ??
-            items.findLastIndex((item) => item.kind === 'tool' && item.toolCallId === id)
-          const item = items[index]
-          const created = item?.kind === 'tool' ? createdPullRequestFromTool(item) : undefined
+          const item = findTool(items, id)
+          const created = item && createdPullRequestFromTool(item)
           const ownerKey = threadKey(owner ?? viewKeyOf(get()) ?? '')
           if (created && ownerKey) {
             rememberCreatedPullRequest(ownerKey, created, realSet ?? set, realGet ?? get)
@@ -11518,7 +11512,7 @@ function handleEvent(
           }
           // `gh pr …` and a push are the only tools that make a pull request
           // reading stale; the settle reads one only for a run that ran them.
-          if (ownerKey && item?.kind === 'tool' && pullRequestNewsFromTool(item)) {
+          if (ownerKey && item && pullRequestNewsFromTool(item)) {
             pullRequestNews.add(ownerKey)
           }
         }

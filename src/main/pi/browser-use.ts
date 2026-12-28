@@ -60,6 +60,9 @@ export default function (pi) {
       selector: Type.Optional(Type.String()),
       text: Type.Optional(Type.String()),
       submit: Type.Optional(Type.Boolean()),
+      snapshotAfter: Type.Optional(Type.Boolean({
+        description: 'Set true on click, type or press to return a fresh page snapshot with the action. Use it when you need the result or new refs. For delayed changes use wait.'
+      })),
       clear: Type.Optional(Type.Boolean()),
       key: Type.Optional(Type.String()),
       direction: Type.Optional(Type.Union([
@@ -76,7 +79,7 @@ export default function (pi) {
       const action = params.action;
       if (!ACTIONS.includes(action)) throw new Error('Unknown browser action: ' + action);
       const request = {};
-      for (const key of ['url', 'ref', 'selector', 'text', 'submit', 'clear', 'key', 'direction', 'amount', 'expression', 'targetId', 'ms', 'timeoutMs', 'limit']) {
+      for (const key of ['url', 'ref', 'selector', 'text', 'submit', 'snapshotAfter', 'clear', 'key', 'direction', 'amount', 'expression', 'targetId', 'ms', 'timeoutMs', 'limit']) {
         if (params[key] !== undefined) request[key] = params[key];
       }
       const payload = await callBrowser(action, request, signal);

@@ -624,6 +624,53 @@ after. The slow sample spent 8.32 s waiting for text from the gateway,
 including 2.19 s of reported masking. The measurements give no reliable
 end-to-end speedup for live inference.
 
+### Tool rounds in an open conversation
+
+`node scripts/perf/tool-rounds.mjs` projects 100 successive calls to
+`read` into an open conversation, including eight argument fragments per
+call. It checks the final arguments and status of every call and checks
+that earlier snapshots retain their own positions. The three position
+indexes share the history and copy recent edits, merging at 128 keys.
+Argument fragments still update the stream adapter's sequence and call
+identity. Only complete arguments need a transcript update.
+
+| Existing items | Median of five runs at e23df98 | With shared indexes and fragment filtering |
+| ---: | ---: | ---: |
+| 200 | 12.94 ms | 7.85 ms |
+| 2,000 | 63.87 ms | 11.88 ms |
+| 12,000 | 375.51 ms | 36.95 ms |
+
+These are reducer timings on Windows. They exclude model generation,
+file I/O and React rendering.
+
+### A browser task with a live model
+
+An isolated Electron page revealed a different test code in each pair.
+The harness gave Kimi K3.2 Flash Max at `max` the initial page snapshot,
+the desktop browser instructions and the generated tool definition.
+It allowed only one click and read-only snapshots through the actual
+extension and bridge. Timing starts at the first Magpie request and ends
+with the final model response. The harness drove the model loop directly,
+excluding Pi startup and the chat UI. All ten answers contained the
+expected code. The order alternated within pairs.
+
+| Initial input | Before, seconds | After, seconds | Model calls before / after |
+| --- | ---: | ---: | ---: |
+| About 3,100 tokens | 12.81 | 23.38 | 3 / 3 |
+| About 3,100 tokens | 25.24 | 9.71 | 3 / 2 |
+| About 3,100 tokens | 11.00 | 7.00 | 3 / 2 |
+| About 28,450 tokens | 22.86 | 16.84 | 3 / 2 |
+| About 28,450 tokens | 18.74 | 10.78 | 3 / 2 |
+
+The last two pairs included 1,550 synthetic rows. The combined action
+waited 150 ms for the page to react before taking its snapshot. In the
+first pair the model requested another snapshot anyway. A later refinement
+labels the returned snapshot and pins it to the original tab. The last two
+pairs used that revision. Across the five pairs, the median fell from
+18.74 to 10.78 seconds. The network, cache and model response varied.
+This measures a specific browser workflow and establishes no speedup for
+an individual inference request.
+
 ### Startup standby for the first conversation
 
 Starting a fresh Pi process with all eleven desktop extensions still costs

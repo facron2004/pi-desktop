@@ -256,6 +256,49 @@ test('the Pi extension forwards every action through the token-guarded bridge', 
   }
   // The tool returns the picture as the tool result's image block, not as a path.
   assert.match(source, /type: 'image'/)
+  assert.match(source, /snapshotAfter: Type\.Optional/)
+  assert.match(source, /for \(const key of \[.*'snapshotAfter'/)
+})
+
+test('a requested snapshot shares the gesture queue entry and a failed reading never retries a click', async () => {
+  const { guest } = fakeInAppGuest()
+  const calls: string[] = []
+  let navigation = false
+  const debuggerApi = guest.debugger as unknown as {
+    sendCommand(method: string, params: { expression?: string }): Promise<unknown>
+  }
+  debuggerApi.sendCommand = async (method, params) => {
+    if (method !== 'Runtime.evaluate') return {}
+    if (params.expression?.includes('el.click()')) {
+      calls.push('click')
+      return { result: { value: { x: 5, y: 8, width: 30, height: 10 } } }
+    }
+    calls.push('snapshot')
+    if (navigation) throw new Error('Context replaced')
+    return { result: { value: { url: 'https://example.test/', text: 'Success', elements: [] } } }
+  }
+  const service = new BrowserUseService({
+    getSettings: () => ({ engine: 'app' }), getEnabled: () => true,
+    userDataDir: tmpdir(), findGuest: () => guest
+  })
+  try {
+    const combined = service.execute('click', { ref: 1, snapshotAfter: true })
+    const plain = service.execute('click', { ref: 2 })
+    const result = await combined
+    assert.match(result.text, /Clicked .*Snapshot after click:[\s\S]*Success/s)
+    assert.doesNotMatch(result.text, /Take a new snapshot/)
+    assert.equal(result.details?.snapshotAfter, true)
+    assert.match((await plain).text, /Take a new snapshot/)
+    assert.deepEqual(calls, ['click', 'snapshot', 'click'])
+    navigation = true
+    const failed = await service.execute('click', { ref: 3, snapshotAfter: true })
+    assert.match(failed.text, /Clicked .*without repeating the action/)
+    assert.equal(failed.details?.snapshotAfter, undefined)
+    assert.deepEqual(calls, ['click', 'snapshot', 'click', 'click', 'snapshot'])
+  } finally {
+    service.dispose()
+    await service.stop()
+  }
 })
 
 test('Browser Use is exempt from the per-call approval by extension source', () => {
@@ -576,6 +619,57 @@ test('the browser bridge refuses a request without its token', async () => {
   } finally {
     await bridge.dispose()
     service.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+
+test('an in-app browser command the page never answers times out instead of holding the queue', async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'pi-browser-guest-timeout-'))
+  const inApp = fakeInAppGuest()
+  const guest = inApp.guest as unknown as { debugger: { sendCommand: (method: string) => Promise<unknown> } }
+  const answer = guest.debugger.sendCommand
+  let hang = false
+  const hung: string[] = []
+  guest.debugger.sendCommand = (method: string) => {
+    if (hang && method === 'Page.captureScreenshot') {
+      hung.push(method)
+      return new Promise(() => undefined)
+    }
+    return answer(method)
+  }
+  const service = new BrowserUseService({
+    getSettings: () => ({ engine: 'app', visible: false }),
+    getEnabled: () => true,
+    userDataDir: dir,
+    findGuest: () => inApp.guest,
+    openPanel: () => undefined
+  })
+  try {
+    await service.ensure()
+    hang = true
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const started = Date.now()
+    const shot = service.execute('screenshot', {})
+    const queued = service.execute('console', {})
+    const shotRejected = assert.rejects(shot, /Page\.captureScreenshot timed out\./)
+    // Let the action reach the debugger before the deadline passes.
+    for (let i = 0; i < 50 && hung.length === 0; i += 1) await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(hung.length, 1)
+    t.mock.timers.tick(29_999)
+    let settled = false
+    void shot.then(() => { settled = true }, () => { settled = true })
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(settled, false)
+    t.mock.timers.tick(1)
+    await shotRejected
+    const consoleResult = await queued
+    assert.equal(typeof consoleResult.text, 'string')
+    assert.ok(Date.now() - started < 5_000)
+  } finally {
+    t.mock.timers.reset()
+    service.dispose()
+    await service.stop()
     rmSync(dir, { recursive: true, force: true })
   }
 })

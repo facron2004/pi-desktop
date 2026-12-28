@@ -71,6 +71,8 @@ const suites = [
   'session-context.test.ts',
   'context-composition.test.ts',
   'context-card.test.ts',
+  'context-overview.test.ts',
+  'context-page.test.ts',
   'git-status.test.ts',
   'git-objects.test.ts',
   'git-diff-tree.test.ts',

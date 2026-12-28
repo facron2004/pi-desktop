@@ -25,6 +25,10 @@ export const WORKSPACE_TOOL_HOOKS = String.raw`
     const add = guideline => {
       if (!promptGuidelines.includes(guideline)) promptGuidelines.push(guideline);
     };
+    const reads = ['read', 'grep', 'find', 'ls'].filter(has);
+    if (reads.length) {
+      add('Group independent read-only checks (' + reads.join(', ') + ') in one tool batch. Use focused paths and ranges. Wait for results before dependent steps or changes.');
+    }
     if (has('grep')) add('Use grep to search file contents. Set literal to true for exact text. Use path for the search directory or file and glob for a relative file filter with forward slashes.');
     if (has('find')) add('Use find to locate files by glob pattern. Set pattern to a relative glob such as src/**/*.ts and path to the search directory.');
     if (has('ls')) add('Use ls to list a directory.');

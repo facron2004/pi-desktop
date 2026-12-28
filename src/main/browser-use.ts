@@ -348,7 +348,7 @@ export function browserSnapshotExpression(maxElements = MAX_ELEMENTS): string {
     return style.visibility !== 'hidden' && style.display !== 'none' && style.opacity !== '0';
   };
   const label = (el) => {
-    const raw = el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('alt') || el.getAttribute('title') || el.innerText || el.value || '';
+    const raw = el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('alt') || el.getAttribute('title') || el.innerText || (el.type !== 'password' && el.value) || '';
     return String(raw).trim().replace(/\\s+/g, ' ').slice(0, 120);
   };
   for (const old of document.querySelectorAll('[data-pi-ref]')) old.removeAttribute('data-pi-ref');
@@ -368,7 +368,7 @@ export function browserSnapshotExpression(maxElements = MAX_ELEMENTS): string {
     if (role) row.role = role;
     const type = el.getAttribute('type');
     if (type) row.type = type;
-    if ('value' in el && typeof el.value === 'string' && el.value) row.value = el.value.slice(0, 120);
+    if (el.type !== 'password' && 'value' in el && typeof el.value === 'string' && el.value) row.value = el.value.slice(0, 120);
     if (el.tagName === 'A' && el.href) row.href = String(el.href).slice(0, 300);
     if (el.disabled) row.disabled = true;
     elements.push(row);
@@ -713,7 +713,33 @@ class GuestTransport implements BrowserTransport {
     if (this.closed || this.guest.isDestroyed()) {
       return Promise.reject(new Error('The in-app Browser page is closed.'))
     }
-    return this.guest.debugger.sendCommand(method, params) as Promise<T>
+    // Electron's debugger has no deadline of its own. A command the in-app page
+    // never answers (a `Page.captureScreenshot` on a busy or hidden webview, for
+    // one) used to hold the bridge request open until the caller's fetch gave up
+    // at undici's 300 s headers timeout, and every queued browser action behind
+    // it waited too. Bound it like the CDP socket transport does.
+    return new Promise<T>((resolve, reject) => {
+      let settled = false
+      const timer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        reject(new Error(`${method} timed out.`))
+      }, ACTION_TIMEOUT_MS)
+      this.guest.debugger.sendCommand(method, params).then(
+        (value) => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          resolve(value as T)
+        },
+        (error: unknown) => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          reject(error instanceof Error ? error : new Error(String(error)))
+        }
+      )
+    })
   }
 
   onMessage(listener: (message: CdpMessage) => void): () => void {
@@ -961,9 +987,10 @@ class BrowserSession {
     return this.connection.send<T>(method, params, this.inApp ? undefined : session.sessionId)
   }
 
-  async evaluate<T = unknown>(expression: string): Promise<T> {
+  async evaluate<T = unknown>(expression: string, sessionId?: string): Promise<T> {
     if (expression.length > MAX_EXPRESSION) throw new Error('That script is too long.')
-    const result = await this.pageSend<{
+    const target = sessionId ?? (await this.ensureTarget()).sessionId
+    const result = await this.connection.send<{
       result?: { value?: T; description?: string }
       exceptionDetails?: { text?: string; exception?: { description?: string } }
     }>('Runtime.evaluate', {
@@ -972,7 +999,7 @@ class BrowserSession {
       awaitPromise: true,
       userGesture: true,
       timeout: 10_000
-    })
+    }, this.inApp ? undefined : target)
     if (result.exceptionDetails) {
       throw new Error(
         result.exceptionDetails.exception?.description ||
@@ -983,8 +1010,11 @@ class BrowserSession {
     return result.result?.value as T
   }
 
-  async snapshot(): Promise<BrowserSnapshot> {
-    const raw = await this.evaluate<unknown>(browserSnapshotExpression())
+  async snapshot(afterGesture = false): Promise<BrowserSnapshot> {
+    // If a click closed its own tab, don't silently select and read another.
+    const target = afterGesture && !this.inApp ? this.attached.get(this.activeTargetId) : undefined
+    if (afterGesture && !this.inApp && !target) throw new Error('The tab is no longer attached.')
+    const raw = await this.evaluate<unknown>(browserSnapshotExpression(), target)
     const snapshot = asBrowserSnapshot(raw)
     if (!snapshot) throw new Error('The page did not answer a snapshot.')
     return snapshot
@@ -1038,7 +1068,7 @@ class BrowserSession {
     })()`)
     const target = asTargetBox(box)
     return {
-      message: `Clicked ${selector}. Take a new snapshot to see the result.`,
+      message: `Clicked ${selector}.${params.snapshotAfter === true ? '' : ' Take a new snapshot to see the result.'}`,
       ...(target ? { target } : {})
     }
   }
@@ -1806,6 +1836,23 @@ export class BrowserUseService {
     let outcome: BrowserActionOutcome | null = null
     try {
       outcome = await this.runAction(session, name, params, openUrl)
+      // Stay in the same queue entry so another caller cannot act between
+      // the gesture and the requested reading. Never replay a successful
+      // gesture if navigation destroys the evaluation context.
+      if (params.snapshotAfter === true && (name === 'click' || name === 'type' || name === 'press')) {
+        await delay(150)
+        try {
+          if (signal?.aborted || session.closed || this.session !== session || !this.options.getEnabled()) {
+            return outcome.result
+          }
+          const snapshot = await session.snapshot(true)
+          const text = outcome.result.text + '\n\nSnapshot after ' + name + ':\n' + formatBrowserSnapshot(snapshot)
+          outcome.result.text = text.length > MAX_TEXT ? text.slice(0, MAX_TEXT - 1) + '…' : text
+          outcome.result.details = { ...outcome.result.details, snapshotAfter: true }
+        } catch {
+          outcome.result.text += ' The page could not be read. Take a snapshot without repeating the action.'
+        }
+      }
       return outcome.result
     } finally {
       // A failed action announces too: an attempt the page refused is still the

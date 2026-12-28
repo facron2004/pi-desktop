@@ -247,10 +247,46 @@ interface ThreadItemsChange {
   firstChangedIndex: number
 }
 
+// A snapshot can branch (replay, an optimistic prompt, a live tool batch).
+// Share the history and copy only recent edits. Flatten periodically so a
+// lookup never follows a chain of older snapshots. A deleted key shadows
+// its position in the shared map until the next flatten.
+class PositionIndex {
+  constructor(
+    private readonly history?: ReadonlyMap<string, number>,
+    private readonly edits = new Map<string, number>()
+  ) {}
+
+  get(key: string): number | undefined {
+    const index = this.edits.get(key) ?? this.history?.get(key)
+    return index === -1 ? undefined : index
+  }
+
+  set(key: string, index: number): void {
+    this.edits.set(key, index)
+  }
+
+  delete(key: string): void {
+    if (this.history?.has(key)) this.edits.set(key, -1)
+    else this.edits.delete(key)
+  }
+
+  fork(): PositionIndex {
+    if (!this.history) return new PositionIndex(this.edits)
+    if (this.edits.size < 128) return new PositionIndex(this.history, new Map(this.edits))
+    const history = new Map(this.history)
+    for (const [key, index] of this.edits) {
+      if (index === -1) history.delete(key)
+      else history.set(key, index)
+    }
+    return new PositionIndex(history)
+  }
+}
+
 interface ThreadItemIndexes {
-  byId: Map<string, number>
-  byToolCallId: Map<string, number>
-  byMessageId: Map<string, number>
+  byId: PositionIndex
+  byToolCallId: PositionIndex
+  byMessageId: PositionIndex
 }
 
 interface MutableThreadItemsDraft {
@@ -266,9 +302,9 @@ const mutableThreadItemsDrafts = new WeakMap<ThreadItem[], MutableThreadItemsDra
 
 function cloneIndexes(indexes: ThreadItemIndexes): ThreadItemIndexes {
   return {
-    byId: new Map(indexes.byId),
-    byToolCallId: new Map(indexes.byToolCallId),
-    byMessageId: new Map(indexes.byMessageId)
+    byId: indexes.byId.fork(),
+    byToolCallId: indexes.byToolCallId.fork(),
+    byMessageId: indexes.byMessageId.fork()
   }
 }
 
@@ -282,9 +318,9 @@ function indexesFor(items: ThreadItem[]): ThreadItemIndexes {
     return draft.indexes ?? indexesFor(draft.base)
   }
   const indexes: ThreadItemIndexes = {
-    byId: new Map(),
-    byToolCallId: new Map(),
-    byMessageId: new Map()
+    byId: new PositionIndex(),
+    byToolCallId: new PositionIndex(),
+    byMessageId: new PositionIndex()
   }
   for (let index = 0; index < items.length; index += 1) {
     const item = items[index]
@@ -700,7 +736,7 @@ export function patchTool(
   return changeDraftItem(items, index, { ...(items[index] as ToolItem), ...patch })
 }
 
-function findTool(items: ThreadItem[], toolCallId: string): ToolItem | undefined {
+export function findTool(items: ThreadItem[], toolCallId: string): ToolItem | undefined {
   const index = indexOfTool(items, toolCallId)
   const item = index < 0 ? undefined : items[index]
   return item?.kind === 'tool' ? item : undefined
@@ -1735,7 +1771,12 @@ export function applyEventBatch(
   const normalized: StreamEvent[] = []
   for (const { event, context } of events) {
     const streamEvent = normalizePiEvent(event, context)
-    if (streamEvent) normalized.push(streamEvent)
+    // Normalize every fragment for sequence and call identity. The projection
+    // only uses parsed arguments at toolcall_end. Avoid slicing the entire
+    // transcript for each frame of a long write or edit argument.
+    if (streamEvent && !(streamEvent.type === 'tool.args' && !streamEvent.complete)) {
+      normalized.push(streamEvent)
+    }
   }
   return applyStreamEventBatch(items, normalized)
 }

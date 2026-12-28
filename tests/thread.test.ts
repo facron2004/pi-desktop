@@ -8,6 +8,7 @@ import {
   applyEventBatch,
   applyEvents,
   applyStreamEvent,
+  indexedToolPosition,
   itemsFromMessages,
   lastAssistantText,
   markAborted,
@@ -813,6 +814,32 @@ test('a replayed call without a result is still a proposed node', () => {
 /* ------------------------------------------------------------------ *
  * T12 — long conversations
  * ------------------------------------------------------------------ */
+
+test('branches keep their own tool positions across index merges and partial argument frames', () => {
+  const context = { sessionKey: 'tool-index-branches' }
+  const open = applyEvents([], [assistantStart()], context)
+  const start = (id: string): PiEvent => ({
+    type: 'tool_execution_start', toolName: 'read', toolCallId: id, args: { path: id }
+  })
+  const root = applyEvents(open, [start('common')], context)
+  let left = root
+  for (let i = 0; i < 300; i++) left = applyEvents(left, [start('left' + i)], context)
+  const right = applyEvents(root, [start('right'), start('left299')], context)
+  assert.equal(indexedToolPosition(root, 'left299'), -1)
+  assert.equal(indexedToolPosition(left, 'right'), -1)
+  assert.equal(indexedToolPosition(left, 'left299'), 301)
+  assert.equal(indexedToolPosition(right, 'left299'), 3)
+  assert.equal(indexedToolPosition(right, 'left0'), -1)
+  assert.equal(indexedToolPosition(left, 'common'), 1)
+  const partial = update({ type: 'toolcall_delta', contentIndex: 0, delta: '{"path":' })
+  assert.equal(applyEvents(left, [partial], context), left)
+  const finished = applyEvents(left, [{
+    type: 'tool_execution_end', toolCallId: 'common', toolName: 'read', result: 'done', isError: false
+  }], context)
+  assert.equal(tools(finished)[0].status, 'ok')
+  assert.equal(tools(right)[0].status, 'running')
+  resetStreamState(context.sessionKey)
+})
 
 test('a long conversation with many tools stays one node per call', () => {
   let items: ThreadItem[] = []

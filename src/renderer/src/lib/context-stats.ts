@@ -41,7 +41,15 @@ export const categoryLabels: Record<ContextCategory, string> = {
   image: 'Images'
 }
 
-export type ContextFilter = { category: ContextCategory } | { tool: string }
+/**
+ * A row's filter into the entry list. A bucket row stands for several
+ * categories (tool guide + definitions, say), so it carries the set and the
+ * name it was pressed under.
+ */
+export type ContextFilter =
+  | { category: ContextCategory }
+  | { tool: string }
+  | { categories: ContextCategory[]; label: string }
 
 export function matchesContextFilter(entry: ContextEntry, filter: ContextFilter) {
   if ('tool' in filter) {
@@ -49,6 +57,10 @@ export function matchesContextFilter(entry: ContextEntry, filter: ContextFilter)
       entry.category === 'definition' || entry.category === 'mcpDefinition' ||
       entry.category === 'toolCall' || entry.category === 'toolResult' || entry.category === 'toolError'
     )
+  }
+  if ('categories' in filter) {
+    if (!filter.categories.includes(entry.category)) return false
+    return Boolean(entry.images) || entry.chars > 0
   }
   return filter.category === 'image' ? Boolean(entry.images) : entry.category === filter.category && entry.chars > 0
 }

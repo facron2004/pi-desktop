@@ -3090,11 +3090,43 @@ bar, never a full one. The popover is a non-modal dialog: the panel is focused
 when it opens (`focusPanel`), the trigger carries `aria-haspopup`/`aria-controls`,
 and a session switch remounts the card so the previous conversation's snapshot
 can never be shown under the new reading. Do not add a second fine list to
-`ContextPanel` — its three totals stay above `ContextStatistics`, whose By
-category / By tool / By turn views are the page's full detail.
+`ContextPanel` — its three totals stay above the page's detail, and
+`ContextStatistics` (folded under **Details** on the page below) remains the
+full By category / By tool / By turn table.
 `tests/context-card.test.ts` holds the mapping and the row order,
 `tests/context-composition.test.ts` the styles and the wiring, and
 `tests/ui-regressions.mjs` opens the ring and closes it again.
+
+**The context page reads in four registers: cards, a chart, two sections, then
+the message ledger.** `SessionContextPanel` still leads with `ContextPanel`'s
+gauge — the percentage, the tokens and the one bar — and everything below it is
+`ContextOverview`: the four heaviest rows as cards plus one card for the rest of
+the reading, a per-turn chart (`Added` bars or the running `Cumulative` total,
+peak labelled), then two sections — **Conversation** (tool outputs, terminal,
+thinking, messages, other) and **Configuration and rules** (project rules, tool
+catalogue, skills, system instructions, MCP instructions). Every row is a
+button into the one entry list below, never a second list; the role chips over
+that list (`All` / `User` / `Assistant` / `Tool` / `Other`) are counted over the
+rows on screen, so a filtered page never offers a role it cannot show, and the
+page opens on the conversation itself until a search or a pressed row widens
+it. `lib/context-overview.ts` owns the bucket map (one category in exactly one
+row, so the two sections add up), the card subtraction and the role split;
+`tests/context-overview.test.ts` holds the arithmetic and `tests/context-page.test.ts`
+the wiring and the styles. The usage table is now the reader's drill-down and
+waits folded in `Details`; the page itself is a reading.
+
+**The message ledger is the session's bill, then the newest response.** The
+`Messages` section opens with `ContextUsageSummary`: `Token usage` (Pi's
+cumulative `stats.tokens.total` — the same figure the usage page calls tokens
+used), `Estimated cost` (`stats.cost`), then the newest answer's own reading —
+input, cache read, cache write, output and the cache hit of that response.
+`responseCacheHit` takes the prompt tokens the provider did not report out of
+the base rather than counting them as misses, and a message with no usage (an
+older history) prints `—` instead of a fabricated zero. The rows under it are
+the snapshot's message entries, each wearing its role chip and its own words;
+`Recorded` counts the rows in the current scope. Nothing here re-reads the
+session file: the entries are the snapshot the page already fetched and the
+usage is Pi's statistics plus the transcript's own copy of a request.
 
 **The context bar is one bar, and its filled part is the split.** `.ctx__bar`
 is the window gauge; `.ctx__fill` is the reading against it, and inside that

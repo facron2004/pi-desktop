@@ -431,6 +431,7 @@ test('desktop search and PowerShell defaults survive opening and leaving a saved
   const promptGuidelines: string[] = []
   f.emit('before_agent_start', { systemPromptOptions: { selectedTools: f.active(), promptGuidelines } })
   assert.match(promptGuidelines.join('\n'), /find to locate files by glob pattern/)
+  assert.match(promptGuidelines.join('\n'), /independent read-only checks \(read, grep, find, ls\) in one tool batch/)
   assert.doesNotMatch(promptGuidelines.join('\n'), /powershell tool|bash tool/)
 
   await f.modeCommand('default')
@@ -452,6 +453,13 @@ test('workspace defaults honor an explicit Pi tool selection and skip overrides'
   custom.emit('session_start')
   assert.ok(custom.active().includes('find'))
   assert.ok(!custom.active().includes('grep'))
+  const promptGuidelines: string[] = []
+  const event = { systemPromptOptions: { selectedTools: [...custom.active(), 'grep'], promptGuidelines } }
+  custom.emit('before_agent_start', event)
+  custom.emit('before_agent_start', event)
+  const batches = promptGuidelines.filter(line => line.includes('one tool batch'))
+  assert.equal(batches.length, 1)
+  assert.doesNotMatch(batches[0], /grep|write|edit|bash/)
 })
 
 test('built-in search fixes path glob syntax while keeping file roots and escaped globs', () => {
@@ -1378,6 +1386,7 @@ test('Browser Use is a setting: its tool joins the loadout, Plan Mode refuses it
   const next = f.emit('before_agent_start') as { message: { customType: string; content: string } }
   assert.equal(next.message.customType, 'desktop-computer-context')
   assert.match(next.message.content, /Browser Use/)
+  assert.match(next.message.content, /snapshotAfter=true/)
   assert.match(next.message.content, /snapshot/i)
   // Computer Use is still off: the notice is the browser's, not the desktop's.
   assert.doesNotMatch(next.message.content, /Operate the Windows desktop/)
