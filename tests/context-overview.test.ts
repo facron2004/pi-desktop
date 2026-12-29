@@ -12,7 +12,7 @@ import {
 
 /**
  * The readings the reference context inspector draws: two sections of rows, the
- * cards above them, the per-turn chart and the role chips over the entry list.
+ * blocks above them, the per-turn chart and the role chips over the entry list.
  * The numbers here are the ones from a real session's context (a 309k window).
  */
 const categories: ContextCategoryTokens[] = [
@@ -60,21 +60,38 @@ test('an empty row is not a reading', () => {
   assert.deepEqual(conversation.map((row) => row.id), ['outputs'], 'unmeasured rows are dropped')
 })
 
-test('the cards are the four heaviest rows plus the rest of the reading', () => {
+test('the blocks contain the four heaviest rows plus the rest of the reading', () => {
   const sections = contextBuckets(categories, 309_000)
   const cards = contextCards(sections, 309_000)
 
   assert.deepEqual(
     cards.map((card) => card.id),
     ['outputs', 'rules', 'terminal', 'thinking', 'other'],
-    'four rows, then one card for everything they left out'
+    'four rows, then one segment for everything they left out'
   )
   assert.equal(
     cards.reduce((sum, card) => sum + card.tokens, 0),
     309_000,
-    'the cards add up to the reading they describe'
+    'the segments add up to the reading they describe'
   )
   assert.equal(cards.at(-1)?.tokens, 9_000, 'the tail is a subtraction, not another bucket')
+})
+
+test('the blocks distinguish other messages from the remainder and keep tiny shares', () => {
+  const sections = contextBuckets([
+    { category: 'toolResult', tokens: 3540, count: 1 },
+    { category: 'toolCall', tokens: 2020, count: 1 },
+    { category: 'definition', tokens: 1860, count: 1 },
+    { category: 'thinking', tokens: 1520, count: 1 },
+    { category: 'user', tokens: 1000, count: 1 }
+  ], 10_000)
+  const segments = contextCards(sections, 10_000)
+  assert.deepEqual(segments.map(({ share }) => share), ['35.4%', '20.2%', '18.6%', '15.2%', '10.6%'])
+  assert.equal(segments[1].label, 'Other messages')
+  assert.equal(segments[4].label, 'Other')
+  const tiny = contextBuckets([{ category: 'user', tokens: 1, count: 1 }], 100_000)
+  assert.deepEqual(contextCards(tiny, 100_000).map(s => s.tokens), [1, 99_999])
+  assert.deepEqual(contextCards(contextBuckets([], 0), 0), [])
 })
 
 test('the timeline adds one bar per turn and never loses the tail', () => {

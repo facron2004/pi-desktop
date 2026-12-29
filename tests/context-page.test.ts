@@ -10,7 +10,7 @@ import { translate } from '../src/renderer/src/lib/i18n'
 
 const read = (file: string) => readFileSync(path.resolve(process.cwd(), file), 'utf8')
 
-test('the context page reads as cards, a chart, two sections and a ledger', () => {
+test('the context page reads as proportional blocks, a chart, two sections and a ledger', () => {
   const page = read('src/renderer/src/components/SessionContextPanel.tsx')
   const overview = read('src/renderer/src/components/ContextOverview.tsx')
 
@@ -43,10 +43,19 @@ test('the role chips and the entry rows share one vocabulary', () => {
     'the retired group tabs are gone')
 })
 
-test('the page styles hold the cards, the chart, the rows and the folded table', () => {
+test('the page divides the last column into weighted cells and adapts to narrow panels', () => {
   const css = read('src/renderer/src/styles/session-context.css')
+  const overview = read('src/renderer/src/components/ContextOverview.tsx')
 
-  assert.match(css, /\.ctx-cards \{[^}]*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/)
+  assert.doesNotMatch(css, /\.ctx-cards?\b/)
+  assert.match(css, /\.ctx-used \{[^}]*display: flex;/)
+  assert.match(css, /\.ctx-used__block \{[^}]*flex-basis: 0;[^}]*min-width: 0;[^}]*min-height: 0;/)
+  assert.match(css, /\.ctx-used__pair \{[^}]*flex-direction: column;/)
+  assert.match(css, /@container overview [^{]*\{[\s\S]*?\.ctx-used__block \+ \.ctx-used__tail \{[^}]*flex-direction: column;/)
+  assert.match(overview, /flexGrow: total\(pair\)/)
+  assert.match(overview, /flexGrow: tokens, '--block-color': segmentColors\[id\]/)
+  assert.match(overview, /className="ctx-used__block"[^]*?<BucketIcon[^]*?ctx-used__name[^]*?ctx-used__share[^]*?ctx-used__amount/)
+  assert.doesNotMatch(overview, /ctx-used__bar|ctx-used__legend/)
   assert.match(css, /\.ctx-timeline__plot \{[^}]*display: flex;[^}]*height: 64px/)
   assert.match(css, /\.ctx-bucket \{[^}]*grid-template-columns: 16px minmax\(0, 1fr\) 5\.5em 4\.2em/)
   assert.match(css, /\.ctx-usage__figures \{[^}]*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/)
@@ -59,6 +68,7 @@ test('the page styles hold the cards, the chart, the rows and the folded table',
 test('the page labels read Chinese', () => {
   const readings: [string, string][] = [
     ['Used context', '已用上下文'],
+    ['Other messages', '其他消息'],
     ['Added over time', '随时间新增'],
     ['Cumulative', '累计'],
     ['Peak', '峰值'],

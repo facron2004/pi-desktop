@@ -1,11 +1,13 @@
-import { useMemo, useState, type ComponentType } from 'react'
+import { useMemo, useState, type ComponentType, type CSSProperties } from 'react'
 import {
   Brain,
   FileText,
+  Folder,
   Layers,
   MessageSquare,
   Plug,
   Settings2,
+  SlidersHorizontal,
   Sparkles,
   SquareTerminal,
   Wrench,
@@ -25,21 +27,21 @@ import { formatTokens } from '../lib/format'
 import { useT } from '../lib/i18n'
 
 /** The row's own mark. One glyph per bucket, small enough to stay a caption. */
-const ICONS: Record<ContextBucket['id'] | 'other', LucideIcon> = {
+const ICONS: Record<ContextCard['id'], LucideIcon> = {
   outputs: FileText,
   terminal: SquareTerminal,
   thinking: Brain,
   messages: MessageSquare,
   otherMessages: Layers,
-  rules: FileText,
+  rules: Folder,
   tools: Wrench,
   skills: Sparkles,
   system: Settings2,
   mcp: Plug,
-  other: Layers
+  other: SlidersHorizontal
 }
 
-function BucketIcon({ id }: { id: ContextBucket['id'] | 'other' }) {
+function BucketIcon({ id }: { id: ContextCard['id'] }) {
   const Icon: ComponentType<{ size?: number; 'aria-hidden'?: boolean }> = ICONS[id]
   return <Icon size={13} aria-hidden />
 }
@@ -50,30 +52,71 @@ function meter(tokens: number, denominator: number) {
   return Math.max(0, Math.min(100, (tokens * 100) / denominator))
 }
 
-/**
- * The four heaviest rows, then the rest of the reading.
- *
- * A card answers "what is filling this window" in one glance, so it carries the
- * name, the tokens and the share — and no control: the sections below are where
- * a row can be pressed to filter the entry list.
- */
-function Cards({ cards, denominator }: { cards: ContextCard[]; denominator: number }) {
+// A category keeps its colour when another turn changes the ranking.
+const segmentColors: Record<ContextCard['id'], string> = {
+  outputs: 'light-dark(#1269a8, #76acff)',
+  terminal: 'light-dark(#087d61, #4bd1ae)',
+  thinking: 'light-dark(#b74c22, #ff9367)',
+  messages: 'light-dark(#b54373, #f481ac)',
+  otherMessages: 'light-dark(#118b80, #41c4af)',
+  rules: 'light-dark(#987228, #edc572)',
+  tools: 'var(--ctx-tools)',
+  skills: 'var(--ctx-skills)',
+  system: 'var(--ctx-system)',
+  mcp: 'var(--ctx-mcp)',
+  other: 'light-dark(#8793a5, #8794a9)'
+}
+
+function UsedContextBlocks({ segments }: { segments: ContextCard[] }) {
   const t = useT()
-  return (
-    <div className="ctx-cards" role="list">
-      {cards.map((card) => (
-        <div className="ctx-card" role="listitem" key={card.id} data-bucket={card.id}>
-          <span className="ctx-card__head">
-            <BucketIcon id={card.id} />
-            <span className="ctx-card__name">{t(card.label)}</span>
-            <span className="ctx-card__share">{card.share}</span>
-          </span>
-          <span className="ctx-card__value">~{formatTokens(card.tokens)}</span>
-          <span className="ctx-card__meter" aria-hidden="true">
-            <span style={{ width: `${meter(card.tokens, denominator)}%` }} />
-          </span>
+  const ranked = [...segments].sort((a, b) => b.tokens - a.tokens)
+  const total = (items: ContextCard[]) => items.reduce((sum, item) => sum + item.tokens, 0)
+  const tile = ({ id, label, tokens, share }: ContextCard) => {
+    const name = t(label)
+    const amount = formatTokens(tokens)
+    const description = [name, share, '~' + amount].join(' · ')
+    return (
+      <div
+        key={id}
+        role="listitem"
+        className="ctx-used__block"
+        data-bucket={id}
+        style={{ flexGrow: tokens, '--block-color': segmentColors[id] } as CSSProperties}
+        title={description}
+        aria-label={description}
+      >
+        <div className="ctx-used__face">
+          <div className="ctx-used__head">
+            <BucketIcon id={id} />
+            <span className="ctx-used__name">{name}</span>
+          </div>
+          <div className="ctx-used__reading">
+            <span className="ctx-used__share">{share}</span>
+            <span className="ctx-used__amount">{amount}</span>
+          </div>
         </div>
-      ))}
+      </div>
+    )
+  }
+
+  // Each column takes the sum of its cells. Within it the same weights
+  // divide the height, so the area always represents the token share.
+  const stack = ranked.length >= 4 || (ranked.length === 3 && ranked[2]!.tokens < total(ranked) / 10)
+  const pair = ranked.slice(-2)
+  const tail = ranked.slice(-3)
+  return (
+    <div className="ctx-used" role="list">
+      {stack ? (
+        <>
+          {ranked.slice(0, -3).map(tile)}
+          <div className="ctx-used__tail" role="presentation" style={{ flexGrow: total(tail) }}>
+            {tile(tail[0]!)}
+            <div className="ctx-used__pair" role="presentation" style={{ flexGrow: total(pair) }}>
+              {pair.map(tile)}
+            </div>
+          </div>
+        </>
+      ) : ranked.map(tile)}
     </div>
   )
 }
@@ -163,7 +206,7 @@ function BucketRows({
 }
 
 /**
- * The context page's reading below the gauge: the cards, the per-turn chart and
+ * The context page's reading below the gauge: the split, the per-turn chart and
  * the two sections — what the conversation holds and what the harness brings.
  * Every row is a filter into the entry list, the same door the usage table
  * opens, so the page keeps one list of entries rather than three.
@@ -180,7 +223,7 @@ export function ContextOverview({ snapshot, breakdown, used, onFilter }: {
     () => contextBuckets(stats.categories, stats.denominator),
     [stats]
   )
-  const cards = useMemo(() => contextCards(sections, stats.denominator), [sections, stats.denominator])
+  const segments = useMemo(() => contextCards(sections, stats.denominator), [sections, stats.denominator])
   const timeline = useMemo(
     () => contextTimeline(snapshot.turns, stats.messageTokens),
     [snapshot.turns, stats.messageTokens]
@@ -189,7 +232,7 @@ export function ContextOverview({ snapshot, breakdown, used, onFilter }: {
     <div className="ctx-overview">
       <section className="ctx-section" aria-label={t('Used context')}>
         <h3 className="ctx-section__title">{t('Used context')}</h3>
-        <Cards cards={cards} denominator={stats.denominator} />
+        <UsedContextBlocks segments={segments} />
         <Timeline points={timeline.points} peak={timeline.peak} />
       </section>
       <BucketRows

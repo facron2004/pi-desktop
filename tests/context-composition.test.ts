@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { test } from 'node:test'
 
@@ -170,6 +170,41 @@ test('the usage bar ring opens the card', () => {
   const card = read('src/renderer/src/components/ContextCard.tsx')
   assert.match(card, /role="status"/)
   assert.match(card, /Could not read session context/)
+})
+
+/**
+ * One class name, one owner.
+ *
+ * The Session context page used to name its tile group `.ctx-card` too, and
+ * that page's stylesheet is a lazy chunk: visiting the page once put
+ * `.ctx-card__head { align-items: center; font-size: var(--text-2xs) }` in the
+ * document, so from then until the next window reload the ring's popover drew
+ * a centred head and a smaller eyebrow — the card read as a different card.
+ * Neither file looks wrong on its own, which is why the owner is checked
+ * across the bundle instead of inside one stylesheet. The page's tiles are
+ * `.ctx-used__*`; the ring's rows stay the only `ctx-card` surface.
+ */
+test('the ring card is the only surface that names ctx-card classes', () => {
+  const root = path.resolve(process.cwd(), 'src/renderer/src')
+  const owners = new Set(['components/ContextCard.tsx', 'styles/usage-bar.css'])
+  const offenders: string[] = []
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir)) {
+      const full = path.join(dir, entry)
+      if (statSync(full).isDirectory()) {
+        walk(full)
+        continue
+      }
+      if (!/\.(css|tsx?)$/.test(entry)) continue
+      const relative = path.relative(root, full).split(path.sep).join('/')
+      if (owners.has(relative)) continue
+      // `.ctx-card`, `.ctx-cards`, `.ctx-card__head` — every spelling of the
+      // prefix belongs to that one card.
+      if (/\.ctx-card/.test(readFileSync(full, 'utf8'))) offenders.push(relative)
+    }
+  }
+  walk(root)
+  assert.deepEqual(offenders, [], 'a second surface styles the ring card\'s classes')
 })
 
 test('the light theme deepens the marks until they clear the track', () => {

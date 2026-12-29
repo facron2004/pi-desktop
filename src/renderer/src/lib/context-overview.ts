@@ -6,7 +6,7 @@ import { contextShareLabel, contextTokenLabel, contextTurnStats } from './contex
  * holding (messages, tool output, terminal, thinking) and what the harness
  * brings to it (rules, tool catalogue, skills, system prompt, MCP). The two
  * sections are the same split the reference context inspector draws, and the
- * cards above them are its top four rows plus everything else.
+ * blocks above them show the top four rows plus everything else.
  */
 export type ContextBucketId =
   | 'outputs'
@@ -40,7 +40,7 @@ const BUCKETS: readonly BucketSpec[] = [
   { id: 'messages', label: 'Messages', section: 'conversation', categories: ['user', 'assistant'] },
   {
     id: 'otherMessages',
-    label: 'Other',
+    label: 'Other messages',
     section: 'conversation',
     categories: ['toolCall', 'image', 'custom', 'compactionSummary', 'branchSummary']
   },
@@ -130,10 +130,8 @@ export interface ContextCard {
 }
 
 /**
- * The cards above the sections: the four heaviest rows, then one card for the
- * rest of the reading. The tail is a subtraction rather than a bucket sum, so
- * the five cards always add up to the denominator — including the share the
- * breakdown could not attribute.
+ * The four heaviest categories and one segment for the remaining tokens.
+ * Subtraction includes the share the breakdown could not attribute.
  */
 export function contextCards(sections: ContextBucketSections, denominator: number, top = 4): ContextCard[] {
   const ranked = [...sections.conversation, ...sections.configuration]
