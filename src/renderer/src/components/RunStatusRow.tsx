@@ -209,7 +209,7 @@ export const RunStatusRow = memo(function RunStatusRow({
   }
 
   const effectivePhase = waitingCwd ? 'queued' : run.phase
-  const statusIcon = renderStatusIcon(effectivePhase, transport)
+  const statusIcon = renderStatusIcon(effectivePhase, transport, Boolean(compacting))
 
   return (
     <div
@@ -271,8 +271,13 @@ export const RunStatusRow = memo(function RunStatusRow({
 
 function renderStatusIcon(
   phase: RunState['phase'],
-  transport: 'connected' | 'disconnected'
+  transport: 'connected' | 'disconnected',
+  compacting = false
 ) {
+  // Compaction is work, not an outcome: the run it belongs to may already be
+  // idle, and a settled check beside "Compacting context…" read as a finished
+  // turn that was still going.
+  if (compacting) return null
   if (transport === 'disconnected') return <AlertTriangle size={13} />
   if (phase === 'aborting') return <X size={13} />
   if (phase === 'waiting_approval') return <Hand size={13} />
