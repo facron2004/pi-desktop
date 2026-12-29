@@ -69,6 +69,7 @@ export const AssistantMessage = memo(function AssistantMessage({
     .filter(Boolean), [turn.tools])
   const replyStart = replyStartOf(turn)
   let beforeReply = Boolean(replyStart) || turn.tools.length > 0
+  const hasProcessTools = turn.tools.some((tool) => tool.toolName !== 'generate_image')
   let group: ToolItem[] = []
   // One readable thinking stretch waiting to be drawn. A stretch is the run of
   // assistant work between two reader-facing blocks — the prose text, an image,
@@ -165,6 +166,12 @@ export const AssistantMessage = memo(function AssistantMessage({
         flushProcess()
         if (beforeReply && replyStart && !processOpen) return
         emitHead()
+        // While a multi-step turn is still live after tool work, newly streamed
+        // prose usually precedes the next tool call rather than closing the
+        // turn. Keep it styled as commentary until the turn settles so it shares
+        // the exact spacing and ink of earlier steps instead of opening a
+        // premature --sp-5 gap and snapping back on the next tool call.
+        const commentary = beforeReply || (liveTail && hasProcessTools)
         segments.push({
           kind: 'node',
           node: (
@@ -173,7 +180,7 @@ export const AssistantMessage = memo(function AssistantMessage({
               revealKey={`${assistant.id}-${index}`}
               text={text}
               streaming={assistant.streaming && index === lastTextIndex}
-              commentary={beforeReply}
+              commentary={commentary}
             />
           )
         })

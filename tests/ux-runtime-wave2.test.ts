@@ -17,6 +17,9 @@ import {
   readInitialRevealOffset,
   rememberRevealedOffset
 } from '../src/renderer/src/components/conversation/StreamingText'
+import { AssistantMessage } from '../src/renderer/src/components/conversation/AssistantMessage'
+import type { ToolItem } from '../src/renderer/src/lib/thread'
+import type { Turn } from '../src/renderer/src/lib/turns'
 
 const root = process.cwd()
 
@@ -387,4 +390,92 @@ test('F9 — StreamingText resumes live blocks after remount without blanking wh
   } finally {
     clearAllRevealedOffsets()
   }
+})
+
+test('live prose after tool calls stays styled as commentary until the turn settles', () => {
+  const tool: ToolItem = {
+    kind: 'tool',
+    id: 'tool-1',
+    toolCallId: 'call-1',
+    toolName: 'bash',
+    args: { command: 'npm test' },
+    status: 'ok',
+    timestamp: 2,
+    order: 2
+  }
+  const multiStepTurn: Turn = {
+    id: 'turn-1',
+    steers: [],
+    tools: [tool],
+    notices: [],
+    bash: [],
+    assistants: [
+      {
+        kind: 'assistant',
+        id: 'a-1',
+        order: 1,
+        timestamp: 1,
+        streaming: false,
+        blocks: [
+          { type: 'text', text: 'Step one commentary' },
+          { type: 'toolCall', id: 'call-1', name: 'bash' }
+        ]
+      },
+      {
+        kind: 'assistant',
+        id: 'a-2',
+        order: 3,
+        timestamp: 3,
+        streaming: true,
+        blocks: [{ type: 'text', text: 'Step two streaming prose' }]
+      }
+    ]
+  }
+  const toolMap = new Map<string, ToolItem>([[tool.toolCallId, tool]])
+
+  // While live after process tools, the latest streaming paragraph keeps
+  // data-commentary="true" so it matches the spacing and ink of earlier steps.
+  const liveHtml = renderToStaticMarkup(
+    createElement(AssistantMessage, { turn: multiStepTurn, toolMap, liveTail: true, processOpen: true })
+  )
+  assert.match(liveHtml, /data-search-chunk="a-1-0" data-commentary="true"/)
+  assert.match(liveHtml, /data-search-chunk="a-2-0" data-commentary="true"/)
+
+  // Once the turn settles, the closing reply drops data-commentary so it opens
+  // at the document's own rhythm (--sp-5) and full reply ink.
+  const settledTurn: Turn = {
+    ...multiStepTurn,
+    assistants: [
+      multiStepTurn.assistants[0],
+      { ...multiStepTurn.assistants[1], streaming: false }
+    ]
+  }
+  const settledHtml = renderToStaticMarkup(
+    createElement(AssistantMessage, { turn: settledTurn, toolMap, liveTail: false, processOpen: true })
+  )
+  assert.match(settledHtml, /data-search-chunk="a-1-0" data-commentary="true"/)
+  assert.match(settledHtml, /data-search-chunk="a-2-0"(?! data-commentary="true")/)
+
+  // A live turn with no process tools (pure text reply) keeps full reply styling.
+  const pureTextTurn: Turn = {
+    id: 'turn-2',
+    steers: [],
+    tools: [],
+    notices: [],
+    bash: [],
+    assistants: [
+      {
+        kind: 'assistant',
+        id: 'a-3',
+        order: 1,
+        timestamp: 1,
+        streaming: true,
+        blocks: [{ type: 'text', text: 'Direct reply' }]
+      }
+    ]
+  }
+  const pureHtml = renderToStaticMarkup(
+    createElement(AssistantMessage, { turn: pureTextTurn, toolMap: new Map(), liveTail: true, processOpen: true })
+  )
+  assert.match(pureHtml, /data-search-chunk="a-3-0"(?! data-commentary="true")/)
 })

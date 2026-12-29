@@ -1343,7 +1343,7 @@ export interface AppStore {
    */
   newChat: (options?: { agentMode?: AgentMode }) => Promise<void>
   ensureRuntime: (sessionKey?: string, sourceAction?: string) => Promise<string>
-  prewarmRuntime: (sessionKey?: string) => void
+  prewarmRuntime: (sessionKey?: string, trigger?: 'focus' | 'input') => void
   /** Resolve (or lazily bind) the Side Chat thread for the active Main conversation. */
   ensureSideChatForActiveMain: () => Promise<string | undefined>
   /** Start a fresh Side Chat for the active Main conversation without touching Main. */
@@ -1813,6 +1813,9 @@ const modelRestoreAttempts = new Set<string>()
 const retryArmed = new Set<string>()
 /** Composer-focused sessions whose startup is only speculative until Send. */
 const prewarmOnlyRuntimes = new Set<string>()
+// An idle retirement looks ready in the UI. Remember that exact reading
+// until the first interaction, without keeping closed conversations alive.
+const retiredRuntimeStatuses = new WeakSet<RuntimeStatus>()
 // Ready and prewarm adoption can both ask for the same catalog while the
 // first prompt is waiting. Use the client key, which survives draft rekeys.
 const firstPromptReads = new Map<string, { requested: boolean }>()
@@ -3776,6 +3779,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
         }
         // Auto-retry is process-local. A newly starting process must be armed
         // again, and a stopped process must not leave a stale session marker.
+        const wasReady = status.phase === 'stopped' && retryArmed.has(owner)
         if (status.phase === 'starting' || status.phase === 'stopped') retryArmed.delete(owner)
         const ownGet = bindGet(get, owner)
         // An intentionally retired idle worker leaves a cold, usable conversation.
@@ -3786,17 +3790,14 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
         // a transcript nobody has asked Pi to work on; "ready" lands silently
         // below, and a failure already falls back to ready.
         if (status.phase === 'starting' && prewarmOnlyRuntimes.has(owner)) return
-        if (
-          (status.phase === 'error' || status.phase === 'stopped') &&
-          prewarmOnlyRuntimes.has(owner) &&
-          ownGet().run.settled
-        ) {
-          // A speculative start must not strand the composer in an error state.
-          // The real send retries startup and reports its own failure.
-          applyRuntimeStatus(bindSet(set, get, owner), { phase: 'ready', cwd: nextStatus.cwd })
-          return
-        }
-        applyRuntimeStatus(bindSet(set, get, owner), cold ? { ...nextStatus, phase: 'ready' } : nextStatus)
+        // A speculative failure stays usable. The real send retries startup
+        // and reports its own failure. Only a clean stop allows input prewarm.
+        const speculativeStop = (status.phase === 'error' || status.phase === 'stopped') &&
+          prewarmOnlyRuntimes.has(owner) && ownGet().run.settled
+        const projected: RuntimeStatus = speculativeStop ? { phase: 'ready', cwd: nextStatus.cwd }
+          : cold ? { ...nextStatus, phase: 'ready' } : nextStatus
+        if (cold && wasReady) retiredRuntimeStatuses.add(projected)
+        applyRuntimeStatus(bindSet(set, get, owner), projected)
         if (status.phase === 'ready') {
           // A warmed new chat is not read back: its state is still the app's
           // own reading of the draft, and `refreshState` would take the empty
@@ -5188,6 +5189,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     if (typeof window.pi.runtime.ensure !== 'function') return key
     const state = get()
     const thread = state.threads[key]
+    if (thread) retiredRuntimeStatuses.delete(thread.status)
     const fresh = key.startsWith('draft:')
     const isSide = isSideKeyInState(key, state)
     const parentRaw = isSide
@@ -5285,9 +5287,15 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     return liveKey
   },
 
-  prewarmRuntime(sessionKey = viewKeyOf(get())) {
+  prewarmRuntime(sessionKey = viewKeyOf(get()), trigger = 'focus') {
     const key = threadKey(sessionKey)
     if (!key || key.startsWith(SIDE_DRAFT_PREFIX) || typeof window.pi.runtime.ensure !== 'function') return
+    // Focus can survive the supervisor's idle timeout. An edit in that same
+    // box gets one speculative start, never one IPC per keystroke.
+    if (trigger === 'input') {
+      const status = get().threads[key]?.status
+      if (!status || !retiredRuntimeStatuses.has(status) || hasRuntimeEnsure(key)) return
+    }
     // Focusing the composer can beat the new-chat timer by one tick.
     if (scheduledPrewarmKey === key) cancelScheduledPrewarm()
     if (prewarmOnlyRuntimes.has(key) && hasRuntimeEnsure(key)) return

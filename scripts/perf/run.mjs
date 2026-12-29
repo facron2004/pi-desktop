@@ -399,6 +399,20 @@ const CHECKS = [
     }
   },
   {
+    name: 'thinking-split',
+    script: 'thinking-split.mjs',
+    budget:
+      'a streamed thinking stretch splits incrementally: at least 8x cheaper than re-splitting the whole visible prefix every frame, and identical to one fresh split at the end',
+    baseline: '12x at ≈22 200 characters (2.5x at 2 800), frozen steps never change',
+    check: (data) => {
+      const longest = data[data.length - 1]
+      if (!longest || longest.ratio === undefined) return 'the ratio did not run'
+      if (!longest.equal) return 'the incremental split diverged from a fresh split'
+      if (!longest.stable) return 'a frozen step changed while the stretch grew'
+      return longest.ratio >= 8 ? null : `${longest.ratio}x`
+    }
+  },
+  {
     name: 'markdown-cache',
     script: 'markdown-cache.mjs',
     budget: 'a remount reuses every parsed answer; a first paint parses each one once',
@@ -755,10 +769,13 @@ const CHECKS = [
   {
     name: 'commit-read',
     script: 'commit-read.mjs',
-    budget: 'opening a commit starts git processes the first time and none after, and the kept reading is identical',
-    baseline: '2 processes (249 ms) the first time and 0 (0 ms) after — the patch rides with the ± counts — a file inside it 1 then 0 (4 before the warm child)',
+    budget: 'opening a commit starts git processes the first time and none after, a file inside a kept commit takes only its two side processes, and the kept reading is identical',
+    baseline: '2 processes the first time and 0 after; a file inside it on the spawned road 2 processes then 0 (3 before the parent hash came from the kept detail)',
     check: (data) => {
       if (!data.detail) return 'the commit detail did not run'
+      if (data.file?.spawns !== 2) {
+        return `opening a file in a kept commit started ${data.file?.spawns} git processes rather than 2`
+      }
       if (data.detailAgain?.spawns !== 0) {
         return `re-opening the commit started ${data.detailAgain?.spawns} git processes`
       }
@@ -818,6 +835,39 @@ const CHECKS = [
         `the first file view ${review.firstView?.ms} ms with ${review.firstView?.spawns} processes ` +
           `after a ${review.warmUpMs} ms warm-up`
       ].join(', ')
+    }
+  },
+  {
+    name: 'commit-file-sides',
+    script: 'commit-file-sides.mjs',
+    budget: 'opening files inside an already-open commit starts 0 git processes and restarts 0 object children on the warm road (even for added or deleted paths with spaces), and 2 processes on the spawned road, with both sides identical to git\'s own reads',
+    baseline: 'before on the warm road after a metadata-only detail read: a modified file 3 object reads (5.8 ms); an added file 1 spawn (205–221 ms); a deleted file 1–2 spawns and a helper restart (413–520 ms). After: 0 spawns and 0 restarts on every shape; spawned road 3 processes before, 2 after',
+    check: (data) => {
+      const legs = data.warm?.legs
+      if (!Array.isArray(legs) || legs.length !== 6) return 'the six warm file views did not all run'
+      for (const leg of legs) {
+        if (leg.spawns !== 0) return `${leg.path}: started ${leg.spawns} git process(es) on the warm road`
+        if (leg.objectHelpers !== 0) return `${leg.path}: restarted the object child ${leg.objectHelpers} time(s)`
+        if (leg.same !== true) return `${leg.path}: warm sides differ from git's own reads`
+      }
+      for (const key of ['present', 'absent']) {
+        const leg = data.warm?.worktree?.[key]
+        if (!leg || leg.spawns !== 0 || leg.objectHelpers !== 0 || leg.same !== true) {
+          return `the warm worktree ${key} view broke its process or equality budget`
+        }
+      }
+      const spawned = data.spawned?.legs
+      if (!Array.isArray(spawned) || spawned.length !== 2) return 'the spawned file views did not run'
+      for (const leg of spawned) {
+        if (leg.spawns !== 2) return `spawned ${leg.path}: started ${leg.spawns} git processes rather than 2`
+        if (leg.same !== true) return `spawned ${leg.path}: sides differ from git's own reads`
+      }
+      return null
+    },
+    describe: (data) => {
+      const legs = data.warm?.legs ?? []
+      const maxMs = legs.length ? Math.max(...legs.map((leg) => leg.ms)) : 0
+      return `${legs.length} warm file views: ${legs.reduce((sum, leg) => sum + leg.spawns, 0)} git spawns, ${legs.reduce((sum, leg) => sum + leg.objectHelpers, 0)} child restarts (slowest ${maxMs} ms); spawned ${(data.spawned?.legs ?? []).map((leg) => leg.spawns).join('/')} processes`
     }
   },
   {
@@ -1110,6 +1160,54 @@ const CHECKS = [
     },
     describe: (data) =>
       `attention ${data.sidebarAttention?.speedupX}x, sameJson ${data.sameJsonEarlyDiff500KB?.speedupX}x, highlight ${data.codeSearchHighlight15kX500?.speedupX}x, metrics ${data.sessionMetrics400Turns?.speedupX}x`
+  },
+  {
+    name: 'i18n-translate',
+    script: 'i18n-translate.mjs',
+    budget: 'exact oracle equality on every dictionary key and generated pattern input, 0 uncached misses across 25,000 warm repeat lookups, 0 dynamic cache touches from dictionary or English lookups, oversized strings never cached, entry and character ceilings held through a 20,000-string flood',
+    baseline: 'uncached non-dictionary translate ~1.3 us per miss (up to ~12 us on a multi-KB stack string); with the bounded cache 0 uncached misses on warm repeats (~0.12 us/call, 43-49x faster than fresh misses of the same shapes)',
+    check: (data) => {
+      if (data.oracleMismatches !== 0) return `${data.oracleMismatches} oracle mismatches`
+      if (data.warmRepeat?.uncachedMisses !== 0 || data.warmRepeat?.hits !== data.warmRepeat?.calls) {
+        return `warm repeat hits ${data.warmRepeat?.hits}, uncached misses ${data.warmRepeat?.uncachedMisses}`
+      }
+      if (data.warmRepeat?.valueMismatches !== 0) return `${data.warmRepeat?.valueMismatches} warm value mismatches`
+      if (data.bypass?.dictionaryAndEnglishUntouched !== true) return 'dictionary or English lookups touched the dynamic cache'
+      if (data.oversizedRetained !== false) return 'an oversized string was retained in the cache'
+      if (
+        data.bounds?.violations !== 0 ||
+        !(data.bounds?.finalEntries <= data.bounds?.maxEntriesLimit) ||
+        !(data.bounds?.finalChars <= data.bounds?.maxCharsLimit)
+      ) {
+        return `cache bounds violated (${data.bounds?.finalEntries} entries, ${data.bounds?.finalChars} chars)`
+      }
+      if (!(data.bounds?.earlyEntriesRecomputedAfterEviction > 0)) return 'flood never evicted early entries'
+      return null
+    },
+    describe: (data) =>
+      `25k warm lookups ${data.warmRepeat?.uncachedMisses} uncached misses; cold ${data.timing?.coldUsPerCall} us -> warm ${data.timing?.warmUsPerCall} us (${data.timing?.missSpeedupX}x); peak ${data.bounds?.maxEntriesSeen} entries / ${data.bounds?.maxCharsSeen} chars`
+  },
+  {
+    name: 'model-search',
+    script: 'model-search.mjs',
+    budget: 'model haystack normalized once per catalog on the first keystroke, 0 repeat normalizations on 14 later keystrokes, in-place field edits re-normalize only the edited models, exact reference equality and fresh array copy on empty query',
+    baseline: 'uncached filter 2.0 ms per keystroke at 800 models and 3.4 ms at 2,000 (3.0-6.2 ms standalone) -> 0.33 / 0.56 ms warm with 0 repeat haystack normalizations',
+    check: (data) => {
+      const legs = data.legs ?? []
+      if (legs.length !== 2) return `expected 2 model catalog legs, got ${legs.length}`
+      for (const leg of legs) {
+        if (leg.firstKeystrokeMisses !== leg.count) return `${leg.count} catalog first keystroke normalizations ${leg.firstKeystrokeMisses}`
+        if (leg.repeatKeystrokeMisses !== 0) return `${leg.count} catalog repeat keystrokes normalized ${leg.repeatKeystrokeMisses} haystacks`
+        if (leg.mismatches !== 0 || leg.editMismatches !== 0) return `${leg.count} catalog filter results mismatched`
+        if (leg.editMisses !== 2) return `${leg.count} catalog in-place edits normalized ${leg.editMisses} haystacks instead of 2`
+        if (leg.emptyReturnsFreshCopy !== true) return `${leg.count} catalog empty query did not return a fresh copy`
+      }
+      return null
+    },
+    describe: (data) =>
+      (data.legs ?? [])
+        .map((leg) => `${leg.count}: ${leg.uncachedMsPerKeystroke} -> ${leg.warmMsPerKeystroke} ms (${leg.keystrokeSpeedupX}x, ${leg.repeatKeystrokeMisses} repeat normalizations)`)
+        .join(', ')
   }
 ]
 

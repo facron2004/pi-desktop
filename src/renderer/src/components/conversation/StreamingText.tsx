@@ -119,7 +119,7 @@ function subscribeReducedMotion(listener: () => void): () => void {
   }
 }
 
-function useReducedMotion(): boolean {
+export function useReducedMotion(): boolean {
   const [reduced, setReduced] = useState(() => prefersReducedMotion())
   useEffect(() => {
     const sync = () => setReduced(prefersReducedMotion())

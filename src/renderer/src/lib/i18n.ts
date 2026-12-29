@@ -3,6 +3,66 @@ import type { AppLanguage } from '@shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { basename } from './path'
 
+/**
+ * Repeat zh-CN pattern lookups (`Model: …`, dynamic notices, provider errors)
+ * are pure for a given input string, and error/notice rows call `t(message)`
+ * two to three times per paint — once for `title`, once for the body. Without a
+ * kept answer every repeat re-runs ~95 regular expressions (measured 1.31 us
+ * per miss, ~12 us on a multi-kilobyte error string).
+ *
+ * The cache is bounded on both entry count and total retained characters, and
+ * never holds a single oversized string. It only stores non-dictionary zh-CN
+ * lookups: exact dictionary keys are answered from `zhCN` first and never enter
+ * it, and non-`zh-CN` languages never touch it. FIFO eviction keeps hits to a
+ * single Map lookup with no recency bookkeeping.
+ */
+const ZH_PATTERN_CACHE_MAX_ENTRIES = 4_096
+const ZH_PATTERN_CACHE_MAX_CHARS = 4_000_000
+const ZH_PATTERN_CACHE_MAX_TEXT_CHARS = 65_536
+
+const zhPatternCache = new Map<string, string>()
+let zhPatternCacheChars = 0
+let zhPatternCacheHits = 0
+let zhPatternCacheMisses = 0
+
+function rememberZhPattern(text: string, translated: string): void {
+  if (text.length > ZH_PATTERN_CACHE_MAX_TEXT_CHARS) return
+  const entryChars = text.length + translated.length
+  if (entryChars > ZH_PATTERN_CACHE_MAX_CHARS) return
+  while (
+    zhPatternCache.size >= ZH_PATTERN_CACHE_MAX_ENTRIES ||
+    (zhPatternCache.size > 0 && zhPatternCacheChars + entryChars > ZH_PATTERN_CACHE_MAX_CHARS)
+  ) {
+    const oldest = zhPatternCache.keys().next()
+    if (oldest.done) break
+    const oldestKey = oldest.value
+    const oldestValue = zhPatternCache.get(oldestKey)
+    zhPatternCacheChars -= oldestKey.length + (oldestValue?.length ?? 0)
+    zhPatternCache.delete(oldestKey)
+  }
+  zhPatternCache.set(text, translated)
+  zhPatternCacheChars += entryChars
+}
+
+/** Cache bounds and counters for tests and the performance gate. */
+export function getI18nCacheStats(): {
+  entries: number
+  chars: number
+  maxEntries: number
+  maxChars: number
+  hits: number
+  misses: number
+} {
+  return {
+    entries: zhPatternCache.size,
+    chars: zhPatternCacheChars,
+    maxEntries: ZH_PATTERN_CACHE_MAX_ENTRIES,
+    maxChars: ZH_PATTERN_CACHE_MAX_CHARS,
+    hits: zhPatternCacheHits,
+    misses: zhPatternCacheMisses
+  }
+}
+
 export const REMOTE_ACCESS_WARNING =
   'Traffic on your Wi-Fi is not encrypted: use it only on a trusted network, or reach this desktop through an HTTPS tunnel. Mobile messages use the same agent permissions as Pi Desktop; approval requests still need desktop confirmation.'
 
@@ -938,9 +998,10 @@ Unarchive: '取消归档',
   TTFT: '首字延迟',
   'Tokens used in this conversation': '本对话已用 Token',
   'Context used': '上下文用量',
-  // The context page's own reading: the cards, the per-turn chart, the two
+  // The context page's own reading: the split, the per-turn chart, the two
   // sections and the message ledger under them.
   'Used context': '已用上下文',
+  'Other messages': '其他消息',
   'Added over time': '随时间新增',
   Cumulative: '累计',
   Peak: '峰值',
@@ -1664,6 +1725,7 @@ Unarchive: '取消归档',
   'Commands matching': '匹配的命令',
   'No command matches': '没有匹配的命令',
   'Add command arguments…': '输入命令参数…',
+  'Press Enter to run it — this command takes no arguments': '按 Enter 执行，此命令不需要参数',
   'Command': '命令',
   'Press Backspace twice to remove': '按两次退格键移除命令',
   'Choose a slash command before sending': '请先从列表中选择斜杠命令',
@@ -2025,6 +2087,7 @@ Unarchive: '取消归档',
   'Back to files': '返回文件',
   Wrap: '自动换行',
   'Wrap long lines': '长行自动换行',
+  'Scroll long lines horizontally': '横向滚动长行',
   'Copy the patch': '复制补丁',
   'Open this commit': '打开此提交',
   'Reading the commit…': '正在读取提交…',
@@ -3471,6 +3534,24 @@ export function translate(text: string, language: AppLanguage): string {
     return text
   }
   if (Object.hasOwn(zhCN, text)) return zhCN[text]
+  const cached = zhPatternCache.get(text)
+  if (cached !== undefined) {
+    zhPatternCacheHits += 1
+    return cached
+  }
+  zhPatternCacheMisses += 1
+  const translated = translateZhPatterns(text, language)
+  rememberZhPattern(text, translated)
+  return translated
+}
+
+/**
+ * Uncached dynamic zh-CN shapes, in their original order. Kept behind
+ * `translate`'s dictionary and bounded-cache lookups; nothing in here is
+ * reordered, so overlapping prefixes (for example `Model:` carrying a timeout
+ * message) resolve exactly as they always did.
+ */
+function translateZhPatterns(text: string, language: AppLanguage): string {
   const compacting = /^Compacting context \((manual|threshold|overflow)\)…$/.exec(text)
   if (compacting) {
     const reasons: Record<string, string> = {

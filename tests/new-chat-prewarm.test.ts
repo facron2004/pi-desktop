@@ -272,6 +272,55 @@ test('a speculative ready reading neither refreshes nor rekeys the draft', async
   }
 })
 
+test('the first edit after a clean idle stop reopens just that conversation once', async () => {
+  const saved = useAppStore.getState()
+  const key = 'C:/sessions/idle-return.jsonl'
+  const other = 'C:/sessions/idle-other.jsonl'
+  const input = () => useAppStore.getState().prewarmRuntime(key, 'input')
+  const emit = (phase: RuntimeStatus['phase'], error?: string) =>
+    statusHandler!({ ownerId: key, status: { phase, cwd: workspace.path, error } })
+  try {
+    reset()
+    assert.ok(statusHandler)
+    useAppStore.setState({ refreshCommands: async () => {}, refreshState: async () => {} })
+    emit('ready')
+    input()
+    assert.equal(ensures.length, 0, 'typing in a hot session must not start Pi')
+    emit('stopped')
+    assert.equal(useAppStore.getState().threads[key].status.phase, 'ready')
+    useAppStore.getState().prewarmRuntime(other, 'input')
+    assert.equal(ensures.length, 0, 'no request while idle or typing elsewhere')
+    input()
+    input()
+    await warmed()
+    input()
+    assert.equal(ensures.length, 1)
+    assert.equal(ensures[0].prewarm, true)
+    assert.equal(ensures[0].sessionFile, key)
+    assert.equal(ensures[0].cwd, workspace.path)
+    emit('ready')
+    emit('stopped')
+    useAppStore.getState().prewarmRuntime(key)
+    await warmed()
+    input()
+    assert.equal(ensures.length, 2, 'focus already claimed this retirement')
+    emit('ready')
+    emit('stopped', 'crash')
+    input()
+    assert.equal(ensures.length, 2, 'a failed process should not retry on each edit')
+    emit('ready')
+    emit('stopped')
+    ensureAnswer = async () => ({ ok: false, error: 'start failed' })
+    input()
+    await warmed()
+    input()
+    assert.equal(ensures.length, 3, 'failed speculative start retried on an edit')
+  } finally {
+    reset()
+    useAppStore.setState(saved)
+  }
+})
+
 test('leaving a warmed chat stops the process nobody used', async () => {
   const key = useAppStore.getState().draftId
   assert.ok(key)

@@ -15,6 +15,9 @@
  *
  *   node scripts/perf/first-chat-startup.mjs
  *   node scripts/perf/first-chat-startup.mjs --model  # loopback first request
+ *   node scripts/perf/first-chat-startup.mjs --prefix # long tool history across prompts
+ *   node scripts/perf/first-chat-startup.mjs --prefix --resume # reopen after relocating Pi
+ *   node scripts/perf/first-chat-startup.mjs --prefix --warm # active refresh and idle stop
  */
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -33,10 +36,14 @@ const nodeChildProcess = require('node:child_process')
 const realSpawn = nodeChildProcess.spawn
 let spawnCount = 0
 let disableProviderWarmup = false
+let fixturePackageDir
 nodeChildProcess.spawn = function countedSpawn(command, args, options) {
   spawnCount += 1
   if (disableProviderWarmup && options?.env?.PI_DESKTOP_BUNDLED_CLI) {
     options = { ...options, env: { ...options.env, PI_DESKTOP_BUNDLED_CLI: '' } }
+  }
+  if (fixturePackageDir && options?.env?.PI_DESKTOP_BUNDLED_CLI) {
+    options = { ...options, env: { ...options.env, PI_PACKAGE_DIR: fixturePackageDir } }
   }
   return realSpawn.call(this, command, args, options)
 }
@@ -240,14 +247,14 @@ const settings = new SettingsStore()
 const memoryStore = new MemoryStore(path.join(userData, 'memories'))
 const memory = new MemoryService(memoryStore, () => settings.get())
 
-function createSupervisor() {
+function createSupervisor(withCapabilities = false) {
   return new SessionSupervisor(
     () =>
       new PiRuntime({
         getTrustProject: () => false,
         getPermissionMode: () => 'full',
-        getComputerUse: () => false,
-        getBrowserUse: () => false,
+        getComputerUse: () => withCapabilities,
+        getBrowserUse: () => withCapabilities,
         getSkillContext: () => 'on-demand',
         getDefaultPlanMode: () => false
       }),
@@ -506,7 +513,12 @@ async function measureStartup() {
 }
 
 try {
-  if (process.argv.includes('--model')) {
+  if (process.argv.includes('--prefix')) {
+    const { measurePrefix } = await import('./model-prefix.mjs')
+    await measurePrefix({ agentDir, workspace, createSupervisor, wireEnsure,
+      setPackageDir: value => { fixturePackageDir = value }
+    })
+  } else if (process.argv.includes('--model')) {
     const { measureModelRequest } = await import('./model-request.mjs')
     await measureModelRequest({
       agentDir, workspace, createSupervisor, wireEnsure, median, roundMs, rounds: ROUNDS,

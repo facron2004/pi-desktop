@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -138,4 +139,72 @@ test('a folder that is not a repository answers null rather than throwing', asyn
   const reading = await readGitObject(root, 'HEAD:x.txt')
   assert.equal(reading.buffer, null)
   assert.ok(reading.unavailable, 'a child that cannot run was reported as a missing object')
+})
+
+test('missing paths with spaces or non-ASCII come back as missing without killing the child', async (t) => {
+  const { root, git, cleanup: done } = repository()
+  t.after(done)
+  mkdirSync(path.join(root, 'dir with space'))
+  writeFileSync(path.join(root, 'dir with space', 'present file.txt'), 'here\n')
+  git('add', '.')
+  git('commit', '-qm', 'add a path with spaces')
+  await readGitObject(root, 'HEAD:text.txt')
+  const helpersBefore = getGitObjectStats().helpersStarted
+
+  const asciiMissing = await readGitObject(root, 'HEAD:dir with space/no such file.txt')
+  assert.equal(asciiMissing.buffer, null)
+  assert.equal(asciiMissing.missing, true)
+  assert.equal(asciiMissing.unavailable, undefined)
+
+  const utf8Missing = await readGitObject(root, 'HEAD:目录 二/缺失 文件.txt')
+  assert.equal(utf8Missing.buffer, null)
+  assert.equal(utf8Missing.missing, true)
+  assert.equal(utf8Missing.unavailable, undefined)
+
+  // The same child must answer the next real read with no restart, even when a
+  // missing reply sits right before an ordinary blob reply in the pipe.
+  const present = await readGitObject(root, 'HEAD:dir with space/present file.txt')
+  assert.equal(present.buffer?.toString('utf8'), 'here\n')
+  assert.equal(getGitObjectStats().helpersStarted, helpersBefore, 'a space-named missing path restarted the helper')
+})
+
+test('an ambiguous short object id is reported unavailable for the process fallback, not missing', async (t) => {
+  const { root, cleanup: done } = repository()
+  t.after(done)
+
+  // Find a 4-hex prefix shared by two different blob bodies offline (birthday
+  // bound: a few hundred hashes), then write only those two objects.
+  const seen = new Map<string, Buffer>()
+  let collision: { prefix: string; one: Buffer; two: Buffer } | undefined
+  for (let index = 0; index < 200_000 && !collision; index += 1) {
+    const body = Buffer.from(`ambiguous-blob-candidate-${index}`)
+    const oid = createHash('sha1').update(`blob ${body.length}\0`).update(body).digest('hex')
+    const prefix = oid.slice(0, 4)
+    const earlier = seen.get(prefix)
+    if (earlier && !earlier.equals(body)) {
+      collision = { prefix, one: earlier, two: body }
+      break
+    }
+    seen.set(prefix, body)
+  }
+  assert.ok(collision, 'expected a 4-hex blob prefix collision within the search bound')
+  for (const body of [collision.one, collision.two]) {
+    const written = spawnSync('git', ['-C', root, 'hash-object', '-w', '--stdin'], { input: body })
+    assert.equal(written.status, 0, written.stderr?.toString())
+  }
+
+  await readGitObject(root, 'HEAD:text.txt')
+  const helpersBefore = getGitObjectStats().helpersStarted
+  const statsBefore = getGitObjectStats()
+  const ambiguous = await readGitObject(root, collision.prefix)
+  assert.equal(ambiguous.buffer, null)
+  assert.notEqual(ambiguous.missing, true, 'an ambiguous spec was reported as a missing object')
+  assert.ok(ambiguous.unavailable, 'an ambiguous spec did not keep the spawned process door open')
+
+  const after = await readGitObject(root, 'HEAD:text.txt')
+  assert.ok(after.buffer, 'the child stopped framing after an ambiguous reply')
+  assert.equal(getGitObjectStats().helpersStarted, helpersBefore, 'an ambiguous reply restarted the child')
+  const statsAfter = getGitObjectStats()
+  assert.equal(statsAfter.fallbacks - statsBefore.fallbacks, 1, 'the ambiguous read was not counted as a fallback')
+  assert.equal(statsAfter.misses - statsBefore.misses, 0, 'the ambiguous read was counted as a miss')
 })

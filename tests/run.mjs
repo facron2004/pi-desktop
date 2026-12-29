@@ -67,6 +67,7 @@ const suites = [
   'session-timing.test.ts',
   'session-timing-shared.test.ts',
   'generation-timing.test.ts',
+  'model-stalls.test.ts',
   'context-reading.test.ts',
   'session-context.test.ts',
   'context-composition.test.ts',
@@ -147,6 +148,7 @@ const suites = [
   'code-window.test.ts',
   'file-viewer-toolbar.test.ts',
   'code-block-fold.test.ts',
+  'code-block-render.test.ts',
   'sidebar-fold.test.ts',
   'sidebar-project-fold.test.ts',
   'navigation-policy.test.ts',
@@ -170,6 +172,7 @@ const suites = [
   'changes.test.ts',
   'file-change-summary.test.ts',
   'thinking.test.ts',
+  'thinking-format.test.ts',
   'terminal-shell.test.ts',
   'terminal-startup.test.ts',
   'view-state.test.ts',
@@ -329,7 +332,8 @@ const suites = [
   'failure-notice-wave39.test.ts',
   'usage-page-wave40.test.ts',
   'panel-maximize-transition.test.ts',
-  'test-retry.test.ts'
+  'test-retry.test.ts',
+  'cache-controls.test.ts'
 ]
 const debug = process.argv.includes('--debug')
 // `node tests/run.mjs --only=tray` runs one suite while debugging it, with the

@@ -3,7 +3,7 @@ import { lazyDoor } from '../lib/lazy-door'
 import type { Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { renderMarkdown } from '../lib/markdown-render'
-import { Check, Code, Copy, Eye } from 'lucide-react'
+import { Check, Code, Copy, Eye, WrapText } from 'lucide-react'
 import { FileIcon } from './FileIcon'
 import type { InspectorRequest } from '@shared/types'
 import { highlightCode, readHighlightedCodeSync } from '../lib/highlight'
@@ -26,6 +26,7 @@ import {
   CODE_BLOCK_FOLD_LINES,
   codeBlockLineCount
 } from '../lib/code-block-fold'
+import { codeLanguageLabel } from '../lib/code-language-label'
 
 const MermaidDiagram = lazyDoor(() =>
   import('./MermaidDiagram').then((m) => ({ default: m.MermaidDiagram }))
@@ -555,6 +556,7 @@ const CodeBlock = memo(function CodeBlock({ code, language }: CodeBlockProps) {
   // and lives in `lib/view-state.ts`; this is content the reader can reopen
   // with one press.
   const [expanded, setExpanded] = useState(false)
+  const [wrapLines, setWrapLines] = useState(false)
   const isDark = useIsDark()
   const t = useT()
 
@@ -639,6 +641,7 @@ const CodeBlock = memo(function CodeBlock({ code, language }: CodeBlockProps) {
     <div
       className="code-block"
       data-folded={folded ? 'true' : undefined}
+      data-wrap={wrapLines ? 'true' : undefined}
       style={
         fold
           ? ({ '--code-block-fold-lines': String(CODE_BLOCK_FOLD_LINES) } as CSSProperties)
@@ -646,7 +649,7 @@ const CodeBlock = memo(function CodeBlock({ code, language }: CodeBlockProps) {
       }
     >
       <div className="code-block__bar">
-        <span className="code-block__lang">{language ?? 'text'}</span>
+        <span className="code-block__lang" title={language || undefined}>{codeLanguageLabel(language)}</span>
         <span className="code-block__tools">
           {canPreview ? (
             <button
@@ -655,19 +658,32 @@ const CodeBlock = memo(function CodeBlock({ code, language }: CodeBlockProps) {
               data-active={preview ? 'true' : undefined}
               onClick={() => setPreview((value) => !value)}
               title={preview ? t('Show source code') : t('Preview rendered output')}
+              aria-label={preview ? t('Show source code') : t('Preview rendered output')}
             >
-              {preview ? <Code size={11} /> : <Eye size={11} />}
+              {preview ? <Code size={12} /> : <Eye size={12} />}
               {preview ? t('Code') : t('Preview')}
             </button>
           ) : null}
           <button
             type="button"
-            className="code-block__tool"
+            className="code-block__tool code-block__tool--icon"
+            data-active={wrapLines ? 'true' : undefined}
+            onClick={() => setWrapLines((value) => !value)}
+            title={wrapLines ? t('Scroll long lines horizontally') : t('Wrap long lines')}
+            aria-label={wrapLines ? t('Scroll long lines horizontally') : t('Wrap long lines')}
+            aria-pressed={wrapLines}
+          >
+            <WrapText size={12} />
+          </button>
+          <button
+            type="button"
+            className="code-block__tool code-block__tool--icon"
+            data-copied={copied ? 'true' : undefined}
             onClick={() => void copy()}
             title={copied ? t('Copied') : t('Copy code')}
             aria-label={copied ? t('Copied') : t('Copy code')}
           >
-            {copied ? <Check size={11} /> : <Copy size={11} />}
+            {copied ? <Check size={12} /> : <Copy size={12} />}
           </button>
         </span>
       </div>

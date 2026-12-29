@@ -3100,18 +3100,24 @@ transition: background var(--dur-fast) var(--ease);
 
 .thinking {
   display: block;
-  align-self: flex-start;
-  width: fit-content;
+  align-self: stretch;
+  width: 100%;
   max-width: 100%;
   min-width: 0;
 }
 
-.thinking[data-open='true'] {
+.thinking__bar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
   width: 100%;
+  min-width: 0;
+  min-height: var(--ctl-xs);
 }
 
 .thinking__head {
   display: inline-flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: var(--sp-2);
   width: fit-content;
@@ -3135,22 +3141,37 @@ transition: background var(--dur-fast) var(--ease);
 
 .thinking__title {
   font-weight: var(--weight-ui);
+  white-space: nowrap;
+}
+
+/* Collapsed context: the newest thought's tail on one quiet line beside the
+   label, never a second row and never squeezing the label itself. */
+.thinking__preview {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-2xs);
+  line-height: var(--leading-small);
+  color: var(--text-tertiary);
+  user-select: none;
 }
 
 .thinking__body {
-  max-height: 260px;
+  max-height: min(38vh, 360px);
   margin-left: var(--sp-2);
   /* Steps are paragraphs with a real gap between them, so the vertical air is
      a token instead of a full blank line inside pre-wrapped text. */
   display: flex;
   flex-direction: column;
   gap: var(--sp-3);
-  padding: var(--sp-1) var(--sp-3) var(--sp-2);
+  padding: var(--sp-1) var(--sp-4) var(--sp-3);
   overflow: auto;
   overscroll-behavior: contain;
   overflow-wrap: anywhere;
   font-size: var(--text-small);
-  line-height: 1.6;
+  line-height: 1.65;
   color: var(--text-tertiary);
   user-select: text;
   /* A quote mark in the gutter is what separates a reasoning step from the
@@ -3163,6 +3184,27 @@ transition: background var(--dur-fast) var(--ease);
   margin: 0;
   /* A single newline inside one step is still the model's own line break. */
   white-space: pre-wrap;
+}
+
+/* Inline structure without promoting reasoning to full answer weight: code
+   spans get a soft chip and key phrases lift one ink step, while the prose
+   around them stays quiet. */
+.thinking__code {
+  padding: 1px var(--sp-1);
+  border-radius: var(--r-xs);
+  background: var(--surface-sunken);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+}
+
+.thinking__strong {
+  font-weight: var(--weight-semibold);
+  color: var(--text-secondary);
+}
+
+.thinking__del {
+  color: var(--text-tertiary);
 }
 
 .thinking__body:focus-visible {
@@ -3745,6 +3787,153 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   white-space: pre-wrap;
   word-break: break-word;
   color: var(--text-muted);
+}
+
+/* Tool cards place their code and logs on lifted code sheets inside the body
+   rather than painting an unbounded grey pre straight onto the card floor. */
+.tool__body > .snippet,
+.tool__body > .log-output {
+  margin: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-sm);
+  background: var(--code-block-surface);
+  --snippet-gutter-bg: var(--code-block-surface);
+  overflow: clip;
+}
+
+.tool__body > .snippet pre.shiki,
+.tool__body > .snippet.snippet--plain {
+  padding: var(--sp-3) var(--sp-4);
+  background: var(--code-block-surface) !important;
+}
+
+.tool__body > .snippet.snippet--plain {
+  color: var(--text-primary);
+}
+
+.tool__body > .log-output > .tool__pre {
+  padding: var(--sp-3) var(--sp-4);
+  color: var(--text);
+}
+
+.tool__body > .log-output > .tool__pre.tool__error {
+  color: var(--text-muted);
+}
+
+.tool__body > .log-output__actions,
+.tool__body > .log-output > .log-output__actions {
+  background: var(--code-block-surface);
+}
+
+.tool[data-status='error'] > .tool__body > .snippet,
+.tool[data-status='error'] > .tool__body > .log-output {
+  margin: var(--sp-2) 0;
+}
+
+.tool[data-status='error'] > .tool__body > .log-output > .tool__pre:not(.tool__error) {
+  padding: var(--sp-3) var(--sp-4);
+}
+
+/* A tool call's structured arguments on the same code sheet. */
+.tool-code-block {
+  margin: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-sm);
+  background: var(--code-block-surface);
+  --snippet-gutter-bg: var(--code-block-surface);
+  overflow: clip;
+}
+
+.tool-code-block__bar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: 30px;
+  padding: var(--sp-1) var(--sp-2) var(--sp-1) var(--sp-3);
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.tool-code-block__label {
+  font-size: var(--text-assist);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-assist);
+  color: var(--text-primary);
+}
+
+.tool-code-block__lang {
+  font-family: var(--font-mono);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+  color: var(--text-faint);
+}
+
+.tool-code-block__spacer {
+  flex: 1 1 auto;
+}
+
+.tool-code-block__copy {
+  display: grid;
+  place-items: center;
+  width: var(--ctl-xs);
+  height: var(--ctl-xs);
+  flex: 0 0 auto;
+  border-radius: var(--r-xs);
+  color: var(--text-faint);
+  transition: color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+
+.tool-code-block__copy:hover,
+.tool-code-block__copy:focus-visible {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.tool-code-block__code .snippet,
+.tool-code-block__code pre.snippet {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: var(--code-block-surface) !important;
+}
+
+.tool-code-block__code .snippet.shiki-host pre.shiki,
+.tool-code-block__code pre.snippet.snippet--plain {
+  padding: var(--sp-3) var(--sp-4) var(--sp-3) var(--sp-2);
+  background: var(--code-block-surface) !important;
+}
+
+/* Short argument payloads do not need the wide viewer gutter reserved for
+   four-digit line counts; keep numbers close to their lines. */
+.tool-code-block__code .snippet--wrap .line {
+  padding-left: 3.6em;
+}
+
+.tool-code-block__code .snippet .line::before {
+  width: 2.8em;
+  padding-right: 0.4em;
+}
+
+.tool-code-block__more {
+  display: block;
+  width: 100%;
+  min-height: 30px;
+  padding: var(--sp-1) var(--sp-3);
+  border-top: 1px solid var(--border-soft);
+  background: var(--code-block-surface);
+  color: var(--accent-text);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+  text-align: left;
+  transition: background var(--dur-fast) var(--ease);
+}
+
+.tool-code-block__more:hover,
+.tool-code-block__more:focus-visible {
+  background: var(--bg-hover);
+}
+
+.tool[data-status='error'] .tool__body > .tool-code-block {
+  margin: var(--sp-2) 0;
 }
 
 /* A failed call. The output of a failing command is often a whole log,
@@ -4607,21 +4796,25 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   border-radius: var(--r-sm);
 }
 
+/* Bare, compact × over the thumbnail's top-right corner — no outer disc, ring
+   or shadow. The 24px (--ctl-xs) box stays as an invisible hit target only. */
 .composer__attachment-remove {
   position: absolute;
-  top: -6px;
-  right: -6px;
+  top: -10px;
+  right: -10px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: var(--ctl-xs);
   height: var(--ctl-xs);
   padding: 0;
-  border: 1px solid var(--border);
+  border: none;
   border-radius: var(--r-full);
-  background: var(--bg-panel);
-  color: var(--text-muted);
-  box-shadow: var(--shadow-sm);
+  background: transparent;
+  color: #3f3f46;
+  /* A faint light halo on the glyph strokes (never a circle) keeps the small ×
+     legible over dark corners of a picture as well as light ones. */
+  filter: drop-shadow(0 0 2px rgba(255, 255, 255, 0.9));
   cursor: pointer;
   /* The control appears with the thumbnail under the pointer, so resting
      attachments read as pictures rather than as buttons. */
@@ -4639,8 +4832,8 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 
 .composer__attachment-remove:hover,
 .composer__attachment-remove:focus-visible {
-  background: var(--bg-active);
-  color: var(--text);
+  background: transparent;
+  color: #18181b;
 }
 
 /* A non-image attachment is a chip, not a path: icon first, then the basename
@@ -7201,19 +7394,21 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
    reserved in the code padding below, so it never covers a line. */
 .code-block__bar {
   position: absolute;
-  top: var(--sp-1);
-  right: var(--sp-1);
+  top: var(--sp-2);
+  right: var(--sp-2);
   z-index: 1;
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: var(--sp-1);
-  min-height: 26px;
-  padding: 0 var(--sp-1);
-  border: 0;
-  border-radius: var(--r-sm);
-  background: var(--code-block-surface);
-  box-shadow: -8px 0 12px var(--code-block-surface);
+  gap: 2px;
+  min-height: 28px;
+  padding: 2px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--r-md);
+  background: var(--surface-glass);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: var(--shadow-sm);
   opacity: 0;
   pointer-events: none;
   transition: opacity var(--dur-fast) var(--ease);
@@ -7226,6 +7421,8 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 }
 
 .code-block__lang {
+  max-width: 160px;
+  padding: 0 var(--sp-1) 0 var(--sp-2);
   font-family: var(--font-mono);
   font-size: var(--text-assist);
   font-weight: var(--weight-medium);
@@ -7234,6 +7431,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  user-select: none;
 }
 
 .code-block__tools {
@@ -7255,6 +7453,14 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   font-size: var(--text-assist);
   color: var(--text-faint);
 transition: color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+
+.code-block__tool--icon {
+  padding: 0;
+}
+
+.code-block__tool[data-copied='true'] {
+  color: var(--green);
 }
 
 .code-block__tool:hover,
@@ -10030,7 +10236,7 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   text-align: right;
   font-variant-numeric: tabular-nums;
   color: var(--text-faint);
-  background: var(--bg-deep);
+  background: var(--snippet-gutter-bg, var(--bg-deep));
   border-right: 1px solid var(--border-soft);
   user-select: none;
 }
@@ -10073,6 +10279,11 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   color: var(--text-muted);
   white-space: pre;
   overflow: auto;
+}
+
+/* Keep the plain-to-Shiki handoff from shifting every line sideways. */
+.snippet.shiki-host pre.shiki {
+  padding: var(--sp-4) var(--sp-5);
 }
 
 /* A code block in a narrow column wraps instead of scrolling sideways.
@@ -11292,7 +11503,6 @@ button:focus-visible,
     height: 30px;
   }
 
-  .composer__attachment-remove,
   .composer__image-ref-remove {
     opacity: 1;
     pointer-events: auto;
@@ -11333,6 +11543,13 @@ button:focus-visible,
   .user-msg__actions .ghost-btn {
     width: 30px;
     height: 30px;
+  }
+
+  /* Touch-only screens have no hover to reveal the remove glyph; keep it on
+     screen at its compact size rather than inflating it to 30px. */
+  .composer__attachment-remove {
+    opacity: 1;
+    pointer-events: auto;
   }
 }
 
@@ -11462,6 +11679,24 @@ button:focus-visible,
 .code-block > pre {
   padding: var(--sp-4) calc(var(--sp-7) + var(--sp-3)) var(--sp-4) var(--sp-5);
   background: var(--code-block-surface);
+  font-size: var(--text-code-block);
+  line-height: var(--leading-code-block);
+  color: var(--text-primary);
+}
+
+/* Optional soft-wrap for long single-line JSON, URLs or logs: off by default so
+   code keeps its shape and sideways scroll, switched from the floating bar. */
+.code-block[data-wrap='true'] .shiki-host pre.shiki,
+.code-block[data-wrap='true'] > pre {
+  overflow-x: hidden;
+}
+
+.code-block[data-wrap='true'] .shiki-host pre.shiki code,
+.code-block[data-wrap='true'] > pre code {
+  width: 100%;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .code-block__preview-wrap {

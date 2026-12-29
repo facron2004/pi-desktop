@@ -399,13 +399,13 @@ test('a heavy block opens with its own beat, and a disclosure arrives instead of
   // short rise only — animating the height would fight the mount, and a
   // reader's scroll position must not move because a row opened.
   assert.match(streamCss, /@keyframes disclosure-open \{/)
-  const entrance = extractBlock(streamCss, '.process__body,\n.thinking__body {')
+  const entrance = extractBlock(streamCss, '.process__body,\n.thinking__body,\n.tool__body {')
   assert.match(entrance, /animation:\s*disclosure-open var\(--dur-base\) var\(--ease\);/)
   assert.doesNotMatch(entrance, /height|max-height/, 'the entrance must not animate height')
 
   // Turning the entrance off must never leave the body invisible: the end
   // state is the resting one, not a paused first frame.
-  assert.match(streamCss, /@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?\.process__body,\s*\.thinking__body \{\s*animation:\s*none;/, 'the platform preference turns the entrance off')
+  assert.match(streamCss, /@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?\.process__body,\s*\.thinking__body,\s*\.tool__body,[\s\S]*?animation:\s*none;/, 'the platform preference turns the entrance off')
   assert.match(streamCss, /html\[data-reduce-motion='true'\] \.process__body,/, "the reader's own switch turns it off too")
 
   // A tool row answers the pointer with ink, and its glyph with 1px: the

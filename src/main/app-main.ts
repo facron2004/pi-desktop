@@ -27,7 +27,6 @@ import { ScheduledTaskBridgeServer } from './scheduled-tasks-bridge'
 import { cleanupStaticExtensionCache, isActiveRuntimeScratchEntry, PiRuntime } from './pi/runtime'
 import { readAgentPresets } from './pi/agents'
 import { fetchNpmCatalog } from './npm-catalog'
-import { canonicalPath } from './pi/session-file'
 import { SessionSupervisor } from './pi/supervisor'
 import { MainConversationMirror } from './pi/main-mirror'
 import { SideChatBridgeServer } from './pi/side-chat-bridge'
@@ -73,7 +72,15 @@ import {
   mainPermissionAllowed,
   type BrowserHistoryDirection
 } from './webview-policy'
-import { isolateUserDataEnvironment } from './user-data'
+import { folderKey } from './folder-key'
+import {
+  APP_USER_DATA_NAME,
+  isProjectlessPath,
+  isolateUserDataEnvironment,
+  legacyUserDataDir,
+  migrateLegacyUserData,
+  resolveDefaultUserDataDir
+} from './user-data'
 import { flushSessionTimingStoreSync } from './session-timing'
 
 const isMac = process.platform === 'darwin'
@@ -108,6 +115,24 @@ const realUserEnvironment = {
   LOCALAPPDATA: process.env.LOCALAPPDATA
 }
 
+/**
+ * The harness's snapshot of `appData`, taken before `isolateUserDataEnvironment`
+ * swaps `USERPROFILE` — after which every later `app.getPath('appData')` throws
+ * "Failed to get 'appData' path" on Windows (Electron resolves `appData` through
+ * the swapped home and refuses the result). `undefined` on a normal launch,
+ * where `getPath` keeps answering; every read goes through `appDataDir()` below
+ * so a harness never trips the throw a second time.
+ */
+let harnessAppDataDir: string | undefined
+const appDataDir = (): string | undefined => {
+  if (harnessAppDataDir !== undefined) return harnessAppDataDir
+  try {
+    return app.getPath('appData')
+  } catch {
+    return undefined
+  }
+}
+
 // Keep a harness run from reading or writing the user's regular app data.
 // The name of the variable is the whole contract: it points the app at a
 // throwaway data folder, whatever else the run is doing. It comes before the
@@ -115,7 +140,25 @@ const realUserEnvironment = {
 if (process.env.PI_DESKTOP_USER_DATA) {
   const userData = path.resolve(process.env.PI_DESKTOP_USER_DATA)
   app.setPath('userData', userData)
+  // `getPath('appData')` resolves through `USERPROFILE` on Windows, and the
+  // isolation below swaps it for the harness home — after which every later
+  // `app.getPath('appData')` throws "Failed to get 'appData' path" (Electron
+  // refuses the path it just derived). Snapshot it first, before the swap,
+  // so the harness's own `appData` reads (the projectless-path checks below)
+  // keep answering.
+  harnessAppDataDir = app.getPath('appData')
   isolateUserDataEnvironment(userData)
+} else {
+  // Keep Pi Desktop's data folder (`<appData>/Pi Desktop`) distinct from the
+  // legacy npm-name folder (`<appData>/pi-desktop`), which collides on Windows
+  // with the separate `PI-Desktop` app (`net.aiuo.pi-desktop`). This must run
+  // before `claimSingleInstance()` because Electron keys its single-instance
+  // lock on `userData`.
+  app.setName(APP_USER_DATA_NAME)
+  const defaultUserData = resolveDefaultUserDataDir(app.getPath('appData'))
+  if (folderKey(app.getPath('userData')) !== folderKey(defaultUserData)) {
+    app.setPath('userData', defaultUserData)
+  }
 }
 
 // A harness window is not the reader's foreground window. Windows can report it
@@ -832,6 +875,16 @@ interface CoreServices {
 async function initCoreServicesAndStandby(): Promise<CoreServices | null> {
   if (!(await userDataAclReady)) return null
   markBoot('main-acl-ready')
+  const legacyDir = legacyUserDataDir(app.getPath('userData'), appDataDir())
+  if (legacyDir) {
+    const migration = await migrateLegacyUserData({
+      userData: app.getPath('userData'),
+      legacyDir
+    })
+    if (migration.failed.length > 0) {
+      console.error('[pi-desktop] legacy userData migration warnings:', migration.failed)
+    }
+  }
   const settingsStore = new SettingsStore()
   settings = settingsStore
   configureExternalSessionRoots(() => {
@@ -900,16 +953,16 @@ async function initCoreServicesAndStandby(): Promise<CoreServices | null> {
     getTrustProject: (cwd?: string) => effectiveTrust(settingsStore.get(), cwd),
     getSessionRoots: () => resolveSessionRoots(settingsStore.get().externalChatFolder),
     getSessionDir: (cwd: string, options?: { role?: SessionRuntimeRole }) => {
-      const projectless = path.join(app.getPath('userData'), 'chats')
+      const isProjectless = isProjectlessPath(cwd, app.getPath('userData'), appDataDir())
       const externalRoot = settingsStore.get().externalChatFolder?.trim()
       if (options?.role === 'side') {
         const baseRoot =
-          canonicalPath(cwd) === canonicalPath(projectless) && externalRoot
+          isProjectless && externalRoot
             ? path.resolve(externalRoot)
             : resolveSessionRoot()
         return path.join(baseRoot, SIDE_CHAT_DIR_NAME, encodeWorkspaceDir(cwd))
       }
-      if (canonicalPath(cwd) !== canonicalPath(projectless)) return undefined
+      if (!isProjectless) return undefined
       return externalRoot || undefined
     },
     registerSideChatBridge: async (

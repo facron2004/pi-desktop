@@ -2347,10 +2347,12 @@ export const Composer = memo(function Composer() {
               }
               prewarmRuntime(draftKeyOrNothing)
             }}
+            onCompositionStart={() => prewarmRuntime(draftKeyOrNothing, 'input')}
             onChange={(event) => {
               const value = event.target.value
               const cursor = event.target.selectionStart ?? value.length
               if (historyIndex !== -1) setHistoryIndex(-1)
+              if (value) prewarmRuntime(draftKeyOrNothing, 'input')
               const recognized = command ? undefined : recognizeCommandInput(value, commands, language)
               if (recognized) {
                 const argumentStart = value.length - recognized.argument.length

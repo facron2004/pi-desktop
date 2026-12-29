@@ -74,6 +74,7 @@ import type {
   Workspace
 } from '@shared/types'
 import { generateImages, normaliseImageOutputDir } from './image-generation'
+import { isProjectlessPath, legacyUserDataDir, projectlessPaths } from './user-data'
 import type { BrowserUseService } from './browser-use'
 import { isQuitting, setTrayConversations, setTrayTheme } from './tray'
 import {
@@ -117,6 +118,7 @@ import {
   removePiCliOverlaySite
 } from './pi/cli-overlay'
 import { spawn } from './pi/spawn'
+import { modelStallRecord, recordModelStall } from './pi/model-stalls'
 import {
   configureSkillCommandsCache,
   discoverSkillCommands,
@@ -329,7 +331,7 @@ async function runtimeCwdsMatch(a: string, b: string): Promise<boolean> {
 /** Scope a renderer stop request to one registered workspace or projectless root. */
 async function resolveRuntimeStopCwd(context: IpcContext, cwd: unknown): Promise<string | null> {
   if (typeof cwd !== 'string') return null
-  const requested = cwd.trim() ? cwd : projectlessPath()
+  const requested = !cwd.trim() || isProjectlessCwd(cwd) ? projectlessPath() : cwd
   if (requested && !path.isAbsolute(requested)) return null
   const roots = [projectlessPath(), ...(context.settings.get().workspaces ?? []).map(workspace => workspace.path)]
   for (const root of roots) {
@@ -568,8 +570,24 @@ async function isRefusedExistingFolder(root: string, dir: string): Promise<boole
   }
 }
 
+function appDataPath(): string | undefined {
+  try {
+    return app.getPath('appData')
+  } catch {
+    return undefined
+  }
+}
+
 function projectlessPath(): string {
   return path.join(app.getPath('userData'), 'chats')
+}
+
+function allProjectlessPaths(): string[] {
+  return projectlessPaths(app.getPath('userData'), appDataPath())
+}
+
+function isProjectlessCwd(candidate: string): boolean {
+  return isProjectlessPath(candidate, app.getPath('userData'), appDataPath())
 }
 
 function projectlessRoot(): string {
@@ -583,7 +601,7 @@ function projectlessRoot(): string {
 
 /** Keep the default working directory out of the user's project list. */
 function withoutProjectFolder<T extends { cwd: string }>(session: T): T {
-  return session.cwd && path.relative(projectlessPath(), session.cwd) === ''
+  return session.cwd && isProjectlessCwd(session.cwd)
     ? { ...session, cwd: '' }
     : session
 }
@@ -598,7 +616,7 @@ function withoutProjectFolder<T extends { cwd: string }>(session: T): T {
  * the library's, so the keep list travels with the same two doors.
  */
 function scratchKeepRoots(settings: AppSettings): string[] {
-  const keep = [projectlessPath()]
+  const keep = [...allProjectlessPaths()]
   for (const workspace of settings.workspaces) {
     if (workspace.path) keep.push(workspace.path)
     for (const folder of workspace.folders ?? []) keep.push(folder)
@@ -692,10 +710,12 @@ function sessionFolderRoot(context: IpcContext, rawRoot: unknown): string | unde
 function appSecretFiles(): string[] {
   try {
     const userData = app.getPath('userData')
-    return [
-      path.join(userData, 'im-channels.json'),
-      path.join(userData, 'remote-access.json')
-    ]
+    const legacy = legacyUserDataDir(userData, appDataPath())
+    const dirs = legacy ? [userData, legacy] : [userData]
+    return dirs.flatMap((dir) => [
+      path.join(dir, 'im-channels.json'),
+      path.join(dir, 'remote-access.json')
+    ])
   } catch {
     return []
   }
@@ -736,7 +756,7 @@ async function resolveRuntimeCwd(
   if (cwd !== undefined && cwd !== null && typeof cwd !== 'string') return null
   const requested = typeof cwd === 'string' ? cwd : ''
   if (requested && !path.isAbsolute(requested)) return null
-  const target = requested || projectlessRoot()
+  const target = !requested || isProjectlessCwd(requested) ? projectlessRoot() : requested
   const projectless = projectlessPath()
   const roots: { path: string; registration: RuntimeCwdRegistration }[] = [
     { path: projectless, registration: { kind: 'projectless', path: projectless } }
@@ -895,7 +915,7 @@ export async function prebootStartupConversation(
 /** An explicit directory belongs to the original hand-off, even after a view change. */
 export function resolveTerminalCwd(context: IpcContext, requested: unknown): string {
   if (requested === undefined) return workspaceRoot(context) || projectlessRoot()
-  if (requested === '') return projectlessRoot()
+  if (requested === '' || (typeof requested === 'string' && isProjectlessCwd(requested))) return projectlessRoot()
   const wanted = typeof requested === 'string' ? requested.trim() : ''
   if (!path.isAbsolute(wanted)) throw new Error('Working folder is not an available workspace.')
   const candidate = path.resolve(wanted)
@@ -2564,7 +2584,7 @@ export function registerIpc(context: IpcContext): void {
     if (path.dirname(realDir) === realDir) {
       throw new Error('A filesystem root cannot be opened as a project.')
     }
-    const reservedRoots = [projectlessPath(), app.getPath('userData')]
+    const reservedRoots = [...allProjectlessPaths(), app.getPath('userData')]
     const dirKey = workspacePathKey(dir)
     const realDirKey = workspacePathKey(realDir)
     for (const reserved of reservedRoots) {
@@ -4967,8 +4987,16 @@ export function bridgeRuntime(context: IpcContext): void {
   // One immediate delivery per text block. The rest of a fast provider's
   // output still shares the regular batch timer with the other sessions.
   const awaitingText = new Set<string>()
+  // One bounded log for the answers that took minutes. Recording is the whole
+  // contract: the run is left alone, because stopping it would throw away the
+  // work it already did.
+  const stallLogFile = path.join(app.getPath('userData'), 'model-stalls.jsonl')
   supervisor.on('event', (payload: { ownerId: string; event: PiEvent }) => {
     const event = payload.event
+    if (event.type === 'message_end') {
+      const stall = modelStallRecord(payload.ownerId, (event as { message?: AgentMessage }).message)
+      if (stall) recordModelStall(stall, stallLogFile)
+    }
     if (event.type === 'message_update') {
       const part = event.assistantMessageEvent as { type?: string; delta?: unknown } | undefined
       if (part?.type === 'text_start') awaitingText.add(payload.ownerId)

@@ -794,7 +794,9 @@
    a state change: the body arrives rather than grows. Without an entrance it
    simply appeared and the column jumped. The entrance is opacity and a short
    rise only — animating the height would fight the mount, and the reader's
-   scroll position must not move because a row opened. */
+   scroll position must not move because a row opened. Every fold in the
+   stream opens the same way — the thought row, the batch head, the tool row
+   and the command row — so they all arrive on the same beat. */
 @keyframes disclosure-open {
   from {
     opacity: 0;
@@ -802,9 +804,42 @@
   }
 }
 
+/* The closing half of the same beat. Folding unmounts the body, so without
+   help the close is a one-frame vanish while the caret beside it eases its
+   own turn. `useDelayedUnmount` keeps the body mounted one beat past the
+   fold with `data-closing` on it, it leaves on the rise it arrived with, and
+   `both` holds the end state until the unmount lands. */
+@keyframes disclosure-close {
+  to {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+}
+
 .process__body,
-.thinking__body {
+.thinking__body,
+.tool__body {
   animation: disclosure-open var(--dur-base) var(--ease);
+}
+
+.process__body[data-closing='true'],
+.thinking__body[data-closing='true'],
+.tool__body[data-closing='true'] {
+  animation: disclosure-close var(--dur-base) var(--ease) both;
+}
+
+/* The turn's own fold closes many rows at once — thought rows, batch heads,
+   notices and progress commentary — and each of them keeps the state it had.
+   The wrapper carries the mark so the whole region leaves on one beat while
+   the folded caption lands above it; the answer itself is not part of the
+   fold and does not fade. Only the reader's own fold closes this way: the
+   fold a settle makes on its own is instant, so the beat is never armed
+   without the toggle. */
+.assistant__body[data-process-closing='true'] > .process,
+.assistant__body[data-process-closing='true'] > .thinking,
+.assistant__body[data-process-closing='true'] > .notice,
+.assistant__body[data-process-closing='true'] > .assistant__text[data-commentary='true'] {
+  animation: disclosure-close var(--dur-base) var(--ease) both;
 }
 
 /* A code operation in the trace is a link, not a card. The verb says what
@@ -2122,11 +2157,21 @@ html[data-reduce-motion='true'] .ellipsis-anim__dots > span {
     animation: none;
   }
 
-  /* A disclosure still opens; it just arrives at once. Turning the entrance
-     off must never leave the body invisible, so the end state is the resting
-     one and not a paused first frame. */
+  /* A disclosure still opens and closes; it just arrives and leaves at once.
+     Turning either off must never leave the body invisible: the end state is
+     the resting one, and the unmount the hook holds for the exit beat is
+     skipped under reduced motion, so nothing waits on an animation that is
+     not there. */
   .process__body,
-  .thinking__body {
+  .thinking__body,
+  .tool__body,
+  .process__body[data-closing='true'],
+  .thinking__body[data-closing='true'],
+  .tool__body[data-closing='true'],
+  .assistant__body[data-process-closing='true'] > .process,
+  .assistant__body[data-process-closing='true'] > .thinking,
+  .assistant__body[data-process-closing='true'] > .notice,
+  .assistant__body[data-process-closing='true'] > .assistant__text[data-commentary='true'] {
     animation: none;
   }
 
@@ -2139,7 +2184,15 @@ html[data-reduce-motion='true'] .ellipsis-anim__dots > span {
 /* Appearance → Reduce motion is the reader's own switch over the platform's:
    the media query above stays the system's say, this is theirs. */
 html[data-reduce-motion='true'] .process__body,
-html[data-reduce-motion='true'] .thinking__body {
+html[data-reduce-motion='true'] .thinking__body,
+html[data-reduce-motion='true'] .tool__body,
+html[data-reduce-motion='true'] .process__body[data-closing='true'],
+html[data-reduce-motion='true'] .thinking__body[data-closing='true'],
+html[data-reduce-motion='true'] .tool__body[data-closing='true'],
+html[data-reduce-motion='true'] .assistant__body[data-process-closing='true'] > .process,
+html[data-reduce-motion='true'] .assistant__body[data-process-closing='true'] > .thinking,
+html[data-reduce-motion='true'] .assistant__body[data-process-closing='true'] > .notice,
+html[data-reduce-motion='true'] .assistant__body[data-process-closing='true'] > .assistant__text[data-commentary='true'] {
   animation: none;
 }
 

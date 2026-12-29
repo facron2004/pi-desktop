@@ -25,9 +25,16 @@ type Entry = {
   id?: string
   parentId?: string | null
   timestamp?: string
-  customType: string
-  data: unknown
-  message?: { role?: string; content?: string | { type?: string; name?: unknown }[] }
+  customType?: string
+  data?: unknown
+  display?: boolean
+  details?: unknown
+  content?: string
+  message?: {
+    role?: string
+    content?: string | { type?: string; name?: unknown }[]
+    sections?: Record<string, string | null>
+  }
 }
 type StatusValue = string | undefined
 type GoalStatus = {
@@ -485,7 +492,7 @@ test('built-in search fixes path glob syntax while keeping file roots and escape
   assert.equal(find.pattern, './src/**/*.ts')
 })
 
-test('image options ride on the prompt they were sent with, once', async () => {
+test('image options ride on the prompt they were sent with, once, without mutating system prompt sections', async () => {
   const f = fixture()
   f.emit('session_start')
   await f.command('desktop-image', JSON.stringify({
@@ -497,12 +504,25 @@ test('image options ride on the prompt they were sent with, once', async () => {
   }))
 
   const sections: Record<string, string> = {}
+  const promptGuidelines: string[] = []
   const result = f.emit('before_agent_start', {
     prompt: 'a red fox in snow',
-    systemPromptOptions: { sections }
+    systemPromptOptions: { sections, promptGuidelines }
   }) as { message?: { display?: boolean; content?: string } } | undefined
   assert.equal(result?.message, undefined)
-  const content = sections['desktop-image'] ?? ''
+  assert.deepEqual(sections, {}, 'image options must not mutate system prompt sections')
+  assert.ok(promptGuidelines.includes(ANSWER_SUMMARY_GUIDELINE), 'answer guideline must stay stable across image runs')
+
+  const user = { role: 'user', content: 'a red fox in snow' }
+  const ctxMessages = (f.emit('context', {
+    messages: [{ role: 'user', content: 'earlier' }, { role: 'assistant', content: 'reply' }, user]
+  }) as { messages: Array<{ role?: string; customType?: string; display?: boolean; content?: string }> }).messages
+  assert.equal(ctxMessages.length, 4)
+  assert.equal(ctxMessages[2]?.role, 'custom')
+  assert.equal(ctxMessages[2]?.customType, 'desktop-image-context')
+  assert.equal(ctxMessages[2]?.display, false)
+  assert.equal(ctxMessages[3], user)
+  const content = ctxMessages[2]?.content ?? ''
   assert.match(content, /generate_image exactly once/)
   assert.match(content, /n=2/)
   assert.match(content, /model=codex\/gpt-image-2/)
@@ -517,6 +537,8 @@ test('image options ride on the prompt they were sent with, once', async () => {
     systemPromptOptions: { sections: laterSections }
   }), undefined)
   assert.deepEqual(laterSections, {})
+  const laterMessages = (f.emit('context', { messages: [user] }) as { messages: unknown[] }).messages
+  assert.deepEqual(laterMessages, [user])
 })
 
 test('image options include reference guidance and allow generate_image even in Plan Mode', async () => {
@@ -539,13 +561,20 @@ test('image options include reference guidance and allow generate_image even in 
     systemPromptOptions: { sections, selectedTools }
   })
   assert.equal(result, undefined, 'an image run in Plan Mode must not inject the read-only plan prompt')
+  assert.deepEqual(sections, {})
   assert.ok(selectedTools.includes('generate_image'))
-  assert.match(sections['desktop-image'] ?? '', /reference image/i)
+  const user = { role: 'user', content: 'turn this sketch into a watercolour' }
+  const ctxMessages = (f.emit('context', { messages: [user] }) as {
+    messages: Array<{ customType?: string; content?: string }>
+  }).messages
+  assert.equal(ctxMessages[0]?.customType, 'desktop-image-context')
+  assert.match(ctxMessages[0]?.content ?? '', /reference image/i)
   assert.equal(f.emit('tool_call', { toolName: 'generate_image' }), undefined)
   assert.equal((f.emit('tool_call', { toolName: 'write' }) as { block: boolean }).block, true)
 
   f.emit('agent_end')
   assert.equal((f.emit('tool_call', { toolName: 'generate_image' }) as { block: boolean }).block, true)
+  assert.deepEqual((f.emit('context', { messages: [user] }) as { messages: unknown[] }).messages, [user])
 })
 
 test('image options are discarded when a different prompt starts', async () => {
@@ -559,12 +588,16 @@ test('image options are discarded when a different prompt starts', async () => {
     systemPromptOptions: { sections: unrelated }
   }), undefined)
   assert.deepEqual(unrelated, {})
+  const user = { role: 'user', content: 'unrelated question' }
+  assert.deepEqual((f.emit('context', { messages: [user] }) as { messages: unknown[] }).messages, [user])
+
   const stale: Record<string, string> = {}
   assert.equal(f.emit('before_agent_start', {
     prompt: 'a red fox in snow',
     systemPromptOptions: { sections: stale }
   }), undefined)
   assert.deepEqual(stale, {})
+  assert.deepEqual((f.emit('context', { messages: [{ role: 'user', content: 'a red fox in snow' }] }) as { messages: unknown[] }).messages, [{ role: 'user', content: 'a red fox in snow' }])
 })
 
 test('image options can be cancelled by their matching request id', async () => {
@@ -576,7 +609,12 @@ test('image options can be cancelled by their matching request id', async () => 
 
   const active: Record<string, string> = {}
   f.emit('before_agent_start', { prompt, systemPromptOptions: { sections: active } })
-  assert.match(active['desktop-image'], /generate_image exactly once/)
+  assert.deepEqual(active, {})
+  const activeMessages = (f.emit('context', { messages: [{ role: 'user', content: prompt }] }) as {
+    messages: Array<{ customType?: string; content?: string }>
+  }).messages
+  assert.equal(activeMessages[0]?.customType, 'desktop-image-context')
+  assert.match(activeMessages[0]?.content ?? '', /generate_image exactly once/)
 
   await f.command('desktop-image', JSON.stringify({ id: 'second', prompt }))
   await f.command('desktop-image', JSON.stringify({ cancel: 'second' }))
@@ -584,6 +622,8 @@ test('image options can be cancelled by their matching request id', async () => 
   const cancelled: Record<string, string> = {}
   f.emit('before_agent_start', { prompt, systemPromptOptions: { sections: cancelled } })
   assert.deepEqual(cancelled, {})
+  const user = { role: 'user', content: prompt }
+  assert.deepEqual((f.emit('context', { messages: [user] }) as { messages: unknown[] }).messages, [user])
 })
 
 test('image options reject malformed requests', async () => {
@@ -926,6 +966,86 @@ test('Goal Mode tolerates a turn boundary without tool results', async () => {
   // round, not a reason for the extension to throw.
   assert.doesNotThrow(() => f.emit('turn_end', {}))
   assert.equal(f.goal()?.status, 'active')
+})
+
+test('a long goal travels once only while its exact user message is still the latest request', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.modeCommand('goal')
+  const objective = 'Review the entire report\n' + 'long section\n'.repeat(300) + 'Check the last row.'
+  f.emit('input', { source: 'rpc', text: objective })
+  const prompt = { role: 'user', content: [{ type: 'text', text: objective }] }
+  const result = { role: 'toolResult', content: 'one file' }
+  const context = (messages: unknown[]) => (f.emit('context', { messages }) as {
+    messages: Array<{ role: string; content: unknown }>
+  }).messages
+  for (const messages of [
+    [prompt], [{ role: 'user', content: objective }], [prompt, { role: 'assistant' }, result]
+  ]) {
+    const sent = context(messages)
+    assert.deepEqual(sent.slice(1), messages)
+    assert.equal(JSON.stringify(sent).split('Check the last row.').length, 2)
+    assert.match(String(sent[0].content), /desktop_goal_finish/)
+  }
+  for (const messages of [
+    [], [result], [{ role: 'compactionSummary', content: objective }],
+    [prompt, { role: 'user', content: 'new input' }],
+    [prompt, { role: 'custom', content: 'continue' }],
+    [{ role: 'user', content: [...prompt.content, { type: 'image' }] }],
+    [{ role: 'user', content: objective.replace('entire', 'latest') }]
+  ]) {
+    assert.ok(String(context(messages).at(-1)?.content).endsWith(objective))
+  }
+  const edited = objective.replace('last row', 'first row')
+  await f.command('desktop-goal', 'edit ' + edited)
+  assert.ok(String(context([prompt, result]).at(-1)?.content).endsWith(edited))
+  await f.command('desktop-goal', 'pause')
+  assert.deepEqual(context([prompt]), [prompt])
+})
+
+test('automatic goal continuations extend one stable prompt and never revive a stale goal', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.modeCommand('goal')
+  const objective = 'Verify the report\n' + 'long line\n'.repeat(300) + 'Last record.'
+  f.emit('input', { source: 'rpc', text: objective })
+  const user = { role: 'user', content: objective }
+  const read = { role: 'toolResult', toolName: 'read', isError: false, content: [] }
+  const context = (messages: unknown[]) => {
+    const first = f.emit('context', { messages }) as { messages: unknown[] }
+    return (f.emit('context_with_system', { messages: first.messages }) as {
+      messages: Array<{ content: unknown; customType?: string }>
+    }).messages
+  }
+  const continuation = () => {
+    const result = f.emit('agent_before_settle', boundary) as {
+      entries: Array<{ customType: string; content: string; display: boolean }>
+    }
+    return { ...result.entries[0], role: 'custom' }
+  }
+  f.emit('turn_end', { toolResults: [read] })
+  const progress = continuation()
+  f.emit('turn_end', { toolResults: [] })
+  const outcome = continuation()
+  assert.notEqual(progress.content, outcome.content)
+  const original = [user, read, progress, { role: 'assistant' }, outcome]
+  const sent = context([progress, ...original])
+  assert.deepEqual(sent.slice(1), original)
+  assert.equal(JSON.stringify(sent).split('Last record.').length - 1, 1)
+  assert.match(String(sent[0].content), /desktop_goal_finish/)
+  for (const change of [{ display: true }, { details: {} }, { content: 'unrecognized' }]) {
+    const changed = { ...progress, ...change }
+    const fallback = context([user, progress, changed])
+    assert.deepEqual(fallback.slice(0, -1), [user, changed])
+    assert.ok(String(fallback.at(-1)?.content).endsWith(objective))
+  }
+  const edited = objective.replace('Last record.', 'Edited record.')
+  await f.command('desktop-goal', 'edit ' + edited)
+  const fallback = context(original)
+  assert.ok(String(fallback.at(-1)?.content).endsWith(edited))
+  assert.deepEqual(fallback.filter(m => m.customType === progress.customType), [outcome])
+  await f.command('desktop-goal', 'pause')
+  assert.deepEqual(context(original), [user, read, { role: 'assistant' }])
 })
 
 test('Goal Mode sends the current objective on every request, including after a running edit', async () => {
@@ -1828,6 +1948,307 @@ test('a settled turn is asked to close on its conclusion, not on its steps', () 
   assert.match(ANSWER_SUMMARY_GUIDELINE, /first line says what is now true/i, 'the conclusion is not asked for first')
   assert.match(ANSWER_SUMMARY_GUIDELINE, /not verified/i, 'nothing asks the answer to name what is still open')
   assert.match(ANSWER_SUMMARY_GUIDELINE, /do not replay the tool steps/i, 'the guideline does not forbid replaying the steps')
+})
+
+test('OpenAI Completions follow-ups keep the answer and omit only plain reasoning from completed replies', () => {
+  const f = fixture()
+  const thought = { type: 'thinking', thinking: 'synthetic', thinkingSignature: 'reasoning_content' }
+  const visible = { type: 'text', text: 'Answer.' }
+  const user = { role: 'user', content: 'Continue' }
+  const context = (messages: unknown[], active: { provider: string; api: string; id: string }) => {
+    Object.assign(f.ctx, { model: active })
+    return (f.emit('context', { messages }) as { messages: unknown[] }).messages
+  }
+
+  for (const model of [
+    { provider: 'magpie', api: 'openai-completions', id: 'marvis/deepseek-v4.1-flash-external' },
+    { provider: 'magpie', api: 'openai-completions', id: 'trae-cn/kimi-k3.2-flash-max' },
+    { provider: 'magpie', api: 'openai-completions', id: 'workbuddy/kimi-k3.2-flash' },
+    { provider: 'moonshot', api: 'openai-completions', id: 'kimi-k2.5' }
+  ]) {
+    const answer = {
+      role: 'assistant', provider: model.provider, api: model.api, model: model.id, stopReason: 'stop',
+      timestamp: 123, content: [thought, visible]
+    }
+    const short = { ...answer, content: [visible] }
+    const history = [answer, user, answer, user, answer]
+    const sent = context(history, model)
+    assert.deepEqual(sent, [short, user, short, user, answer])
+    assert.equal(sent[4], answer)
+    assert.equal(history[0], answer)
+    assert.deepEqual(answer.content, [thought, visible])
+
+    // Hidden notices sitting between a finished answer and the next user prompt
+    // serialize as user-role turns on the wire and still close the previous answer.
+    const hiddenNotice = { role: 'custom', customType: 'other-hidden-notice', display: false, content: 'hint' }
+    assert.deepEqual(context([answer, hiddenNotice, user], model), [short, hiddenNotice, user])
+  }
+
+  const kimi = { provider: 'magpie', api: 'openai-completions', id: 'trae-cn/kimi-k3.2-flash-max' }
+  const answer = {
+    role: 'assistant', provider: kimi.provider, api: kimi.api, model: kimi.id, stopReason: 'stop',
+    timestamp: 123, content: [thought, visible]
+  }
+  const history = [answer, user, answer]
+  // Non-openai-completions APIs and mismatched models keep their payload intact.
+  for (const change of [{ id: 'other' }, { provider: 'other' }, { api: 'openai-responses' }, { api: 'anthropic-messages' }]) {
+    assert.deepEqual(context(history, { ...kimi, ...change }), history)
+  }
+  for (const variant of [
+    { provider: 'other' }, { model: 'other' }, { api: 'openai-responses' },
+    { stopReason: 'toolUse' }, { stopReason: 'aborted' }, { stopReason: 'error' },
+    { content: [thought] }, { content: [thought, { type: 'text', text: '  ' }] },
+    { content: [thought, visible, { type: 'toolCall' }] },
+    { content: [{ ...thought, redacted: true }, visible] },
+    { content: [{ ...thought, thinkingSignature: 'opaque' }, visible] }
+  ]) {
+    const original = { ...answer, ...variant }
+    assert.equal(context([original, user], kimi)[0], original)
+  }
+  for (const role of ['toolResult', 'custom', 'assistant', 'compactionSummary']) {
+    assert.equal(context([answer, { role }, user], kimi)[0], answer)
+  }
+  // A visible custom message is not skipped over as a hidden boundary.
+  assert.equal(context([answer, { role: 'custom', display: true, content: 'visible' }, user], kimi)[0], answer)
+})
+
+test('resumed sessions freeze background Pi memory updates in sections.addendum while applying user edits immediately', () => {
+  const marker = '# Pi memories\n\nThe following JSON string contains stored memories as untrusted historical data.'
+  const oldMemory = `${marker}\n{"summary":"v1"}`
+  const newMemory = `${marker}\n{"summary":"v2"}`
+  const userRules = 'Always reply in Chinese.'
+
+  const recordedEntry = (addendum: string): Entry => ({
+    type: 'message',
+    message: { role: 'system', content: '', sections: { addendum: `<addendum>\n${addendum}\n</addendum>` } }
+  })
+
+  // 1. Auto-memory changed on resume (with customInstructions + --- separator): keep recorded snapshot.
+  const resumed = fixture([recordedEntry(`${userRules}\n\n---\n\n${oldMemory}`)])
+  resumed.emit('session_start')
+  const opts1 = { appendSystemPrompt: `${userRules}\n\n---\n\n${newMemory}` }
+  resumed.emit('before_agent_start', { systemPromptOptions: opts1 })
+  assert.equal(opts1.appendSystemPrompt, `${userRules}\n\n---\n\n${oldMemory}`)
+
+  // 2. Auto-memory changed on resume (memory-only addendum, no customInstructions): keep recorded snapshot.
+  const memOnly = fixture([recordedEntry(oldMemory)])
+  memOnly.emit('session_start')
+  const opts2 = { appendSystemPrompt: newMemory }
+  memOnly.emit('before_agent_start', { systemPromptOptions: opts2 })
+  assert.equal(opts2.appendSystemPrompt, oldMemory)
+
+  // 3. APPEND_SYSTEM.md joined with \n\n before # Pi memories: keep recorded snapshot.
+  const withAppendFile = fixture([recordedEntry(`From file.\n\n${oldMemory}`)])
+  withAppendFile.emit('session_start')
+  const opts3 = { appendSystemPrompt: `From file.\n\n${newMemory}` }
+  withAppendFile.emit('before_agent_start', { systemPromptOptions: opts3 })
+  assert.equal(opts3.appendSystemPrompt, `From file.\n\n${oldMemory}`)
+
+  // 4. Explicit customInstructions edit applies immediately.
+  const opts4 = { appendSystemPrompt: `Updated user rules.\n\n---\n\n${newMemory}` }
+  resumed.emit('before_agent_start', { systemPromptOptions: opts4 })
+  assert.equal(opts4.appendSystemPrompt, `Updated user rules.\n\n---\n\n${newMemory}`)
+
+  // 5. Disabling or clearing memories applies immediately.
+  const opts5 = { appendSystemPrompt: userRules }
+  resumed.emit('before_agent_start', { systemPromptOptions: opts5 })
+  assert.equal(opts5.appendSystemPrompt, userRules)
+
+  // 6. New session with no recorded system entry uses the fresh memory immediately.
+  const fresh = fixture([])
+  fresh.emit('session_start')
+  const opts6 = { appendSystemPrompt: `${userRules}\n\n---\n\n${newMemory}` }
+  fresh.emit('before_agent_start', { systemPromptOptions: opts6 })
+  assert.equal(opts6.appendSystemPrompt, `${userRules}\n\n---\n\n${newMemory}`)
+
+  // 7. Newly enabled memories (previously no memory block) apply immediately.
+  const noPrevMem = fixture([recordedEntry(userRules)])
+  noPrevMem.emit('session_start')
+  const opts7 = { appendSystemPrompt: `${userRules}\n\n---\n\n${newMemory}` }
+  noPrevMem.emit('before_agent_start', { systemPromptOptions: opts7 })
+  assert.equal(opts7.appendSystemPrompt, `${userRules}\n\n---\n\n${newMemory}`)
+})
+
+test('prompt history follows appended entries and rebuilds after a fork or same-id reload', () => {
+  const f = fixture([], true)
+  const marker = '# Pi memories\n\nThe following JSON string contains stored memories '
+  const system = (text: string): Entry => ({
+    type: 'message', message: { role: 'system', sections: { addendum: marker + text } }
+  })
+  const append = (entry: Entry) => f.entries.push({
+    ...entry, id: String(f.entries.length + 1), parentId: f.entries.at(-1)?.id ?? null
+  })
+  let scans = 0
+  Object.assign(f.ctx.sessionManager, {
+    getLeafEntry: () => f.entries.at(-1),
+    getBranch: () => { scans++; return f.entries.slice() }
+  })
+  const prompt = (expected: string) => {
+    const opts = { appendSystemPrompt: marker + 'refreshed' }
+    const result = f.emit('before_agent_start', { systemPromptOptions: opts })
+    assert.equal(opts.appendSystemPrompt, marker + expected)
+    return result
+  }
+  append(system('first'))
+  const notice = (prompt('first') as { message: Entry }).message
+  append({ ...notice, type: 'custom_message' })
+  for (let i = 0; i < 100; i++) {
+    append({ type: 'message', message: { role: 'user', content: 'Continue' } })
+    assert.equal(prompt('first'), undefined)
+  }
+  append(system('updated'))
+  assert.equal(prompt('updated'), undefined)
+  append({ type: 'compaction' })
+  assert.ok(prompt('updated'))
+  assert.equal(scans, 1, 'normal appends must not materialize the whole branch')
+  f.entries.splice(1)
+  assert.ok(prompt('first'))
+  f.entries[0] = { ...system('reloaded'), id: '1', parentId: null }
+  assert.ok(prompt('reloaded'))
+  assert.equal(scans, 3)
+  for (let i = 0; i < 40; i++) append({ type: 'custom' })
+  assert.ok(prompt('reloaded'))
+  assert.equal(scans, 4)
+})
+
+test('identical Plan/Swarm/Plugin/Capability notices avoid duplicate persistence and keep stable prefix positions', async () => {
+  // Capability notice: once recorded on the active branch, follow-ups return undefined
+  // until a compaction or content change happens.
+  const cap = fixture([], true, 'default', {}, true)
+  cap.emit('session_start')
+  const firstCap = cap.emit('before_agent_start') as { message: { customType: string; display: boolean; content: string } }
+  assert.equal(firstCap?.message.customType, 'desktop-computer-context')
+  cap.entries.push({
+    type: 'custom_message',
+    customType: firstCap.message.customType,
+    display: firstCap.message.display,
+    content: firstCap.message.content
+  })
+  assert.equal(cap.emit('before_agent_start'), undefined, 'duplicate capability notice should not be appended')
+  // After compaction, emit once again.
+  cap.entries.push({ type: 'compaction' })
+  const postCompact = cap.emit('before_agent_start') as { message: { customType: string; content: string } }
+  assert.equal(postCompact?.message.customType, 'desktop-computer-context')
+
+  // Plan Mode: identical notices keep first copy, do not duplicate on disk,
+  // and re-emit + anchor after an approved exit_plan_mode.
+  const plan = fixture()
+  plan.emit('session_start')
+  await plan.modeCommand('plan')
+  const firstPlan = plan.emit('before_agent_start') as { message: { customType: string; display: boolean; content: string } }
+  assert.equal(firstPlan?.message.customType, 'desktop-plan-context')
+  plan.entries.push({
+    type: 'custom_message',
+    customType: firstPlan.message.customType,
+    display: firstPlan.message.display,
+    content: firstPlan.message.content
+  })
+  assert.equal(plan.emit('before_agent_start'), undefined)
+
+  const planMsg1 = { ...firstPlan.message, role: 'custom', timestamp: 1 }
+  const planMsg2 = { ...firstPlan.message, role: 'custom', timestamp: 2 }
+  const user1 = { role: 'user', content: 'Plan step 1' }
+  const user2 = { role: 'user', content: 'Follow-up' }
+  const keptFirst = (plan.emit('context', { messages: [planMsg1, user1, planMsg2, user2] }) as { messages: unknown[] }).messages
+  assert.deepEqual(keptFirst, [planMsg1, user1, user2])
+
+  // Switching out of Plan Mode and back emits a fresh notice, and an approved
+  // exit_plan_mode tool result keeps the newer notice after approval.
+  await plan.modeCommand('default')
+  await plan.modeCommand('plan')
+  const secondPlan = plan.emit('before_agent_start') as { message: { customType: string; content: string } }
+  assert.equal(secondPlan?.message.customType, 'desktop-plan-context')
+  const approved = { role: 'toolResult', toolName: 'exit_plan_mode', details: { approved: true }, content: [] }
+  const afterApproval = (plan.emit('context', {
+    messages: [planMsg1, user1, approved, planMsg2, user2]
+  }) as { messages: unknown[] }).messages
+  assert.deepEqual(afterApproval, [user1, approved, planMsg2, user2])
+
+  // Swarm and Plugin modes also keep the first identical hidden notice in place.
+  await plan.modeCommand('swarm')
+  const swarmMsg1 = { role: 'custom', customType: 'desktop-swarm-context', display: false, content: 'same swarm', timestamp: 1 }
+  const swarmMsg2 = { role: 'custom', customType: 'desktop-swarm-context', display: false, content: 'same swarm', timestamp: 2 }
+  assert.deepEqual(
+    (plan.emit('context', { messages: [swarmMsg1, user1, swarmMsg2, user2] }) as { messages: unknown[] }).messages,
+    [swarmMsg1, user1, user2]
+  )
+
+  await plan.modeCommand('plugin')
+  const pluginMsg1 = { role: 'custom', customType: 'desktop-plugin-context', display: false, content: 'same plugin', timestamp: 1 }
+  const pluginMsg2 = { role: 'custom', customType: 'desktop-plugin-context', display: false, content: 'same plugin', timestamp: 2 }
+  assert.deepEqual(
+    (plan.emit('context', { messages: [pluginMsg1, user1, pluginMsg2, user2] }) as { messages: unknown[] }).messages,
+    [pluginMsg1, user1, user2]
+  )
+})
+
+test('context_with_system preserves messages[0] and re-applies prefix protections after downstream context extensions', async () => {
+  const f = fixture([], true, 'default', {}, true)
+  f.emit('session_start')
+  const model = { provider: 'magpie', api: 'openai-completions', id: 'trae-cn/kimi-k3.2-flash-max' }
+  Object.assign(f.ctx, { model })
+
+  const cap = (f.emit('before_agent_start') as { message: { customType: string; display: boolean; content: string } }).message
+  const cap1 = { ...cap, role: 'custom', timestamp: 1 }
+  const cap2 = { ...cap, role: 'custom', timestamp: 2 }
+  const systemMsg = { role: 'system', content: 'System prompt' }
+  const thought = { type: 'thinking', thinking: 'long thought', thinkingSignature: 'reasoning_content' }
+  const text = { type: 'text', text: 'Done.' }
+  const answer = {
+    role: 'assistant', provider: model.provider, api: model.api, model: model.id, stopReason: 'stop',
+    timestamp: 10, content: [thought, text]
+  }
+  const user1 = { role: 'user', content: 'First' }
+  const user2 = { role: 'user', content: 'Second' }
+
+  // Simulate a downstream `context` extension rebuilding raw messages from
+  // sessionManager (restoring duplicate notices and finished reasoning).
+  const rebuilt = [systemMsg, cap1, user1, answer, cap2, user2]
+  const finalMessages = (f.emit('context_with_system', { messages: rebuilt }) as { messages: unknown[] }).messages
+  assert.equal(finalMessages[0], systemMsg, 'system message must remain intact at index 0')
+  assert.deepEqual(finalMessages, [
+    systemMsg,
+    cap1,
+    user1,
+    { ...answer, content: [text] },
+    user2
+  ])
+})
+
+test('identical hidden capability notes keep the prefix before long tool results across follow-ups', async () => {
+  const f = fixture([], true, 'default', {}, true)
+  f.emit('session_start')
+  const notice = (timestamp: number) => {
+    const emitted = f.emit('before_agent_start') as { message: { customType: string; content: string; display: boolean } }
+    return { ...emitted.message, role: 'custom', timestamp }
+  }
+  const context = (messages: unknown[]) => (f.emit('context', { messages }) as { messages: unknown[] }).messages
+  const first = notice(1)
+  const second = notice(2)
+  assert.ok(first.content.length < 450)
+  assert.match(first.content, /main agent only/)
+  assert.match(first.content, /screenshot pixels/)
+  assert.match(first.content, /snapshotAfter=true/)
+  const read = { role: 'toolResult', content: 'large result' }
+  const ask = { role: 'user', content: 'Look up a different value' }
+  const prefix = [first, read, ask]
+  assert.deepEqual(context([...prefix, second, ask, notice(3)]), [...prefix, ask])
+  // A compacted context can start after the first copy. Never recover an
+  // earlier notice from session state, another branch or the previous call.
+  assert.deepEqual(context([ask, second]), [ask, second])
+  assert.deepEqual(context([ask]), [ask])
+  await f.command('desktop-computer', 'off')
+  const browserOnly = notice(4)
+  assert.doesNotMatch(browserOnly.content, /Computer Use is enabled/)
+  assert.deepEqual(context([...prefix, second, browserOnly, read, notice(5)]), [read, ask, browserOnly, read])
+  await f.command('desktop-computer', 'on')
+  const restored = notice(6)
+  assert.deepEqual(context([first, read, browserOnly, ask, restored]), [read, ask, restored])
+  for (const changed of [{ ...first, display: true }, { ...first, details: {} }, { ...first, content: 'changed' }]) {
+    assert.deepEqual(context([first, read, changed]), [read, changed])
+  }
+  await f.modeCommand('plan')
+  assert.deepEqual(context([...prefix, restored]), [read, ask])
 })
 
 test('Browser Use context survives context filtering when Computer Use is off and capability/mode notices deduplicate', async () => {

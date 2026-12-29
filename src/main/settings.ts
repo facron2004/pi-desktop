@@ -29,6 +29,7 @@ import { syncAgentDefaults } from './pi/retry-policy'
 import { isSafeImageOutputDir, normaliseImageOutputDir, OUTPUT_DIR_ERROR } from './image-generation'
 import { properLockfile } from './proper-lockfile'
 import { isScratchSessionCwd } from './scratch-path'
+import { projectlessPaths } from './user-data'
 
 /** Same folder, whatever slash style or drive-letter case it was opened with. */
 function workspaceKey(value: string): string {
@@ -46,8 +47,14 @@ function workspaceKey(value: string): string {
  * so an already-poisoned settings file heals, and `hiddenProjects` keeps a
  * session-derived row from bringing it back.
  */
-function projectlessFolder(): string {
-  return path.join(app.getPath('userData'), 'chats')
+function projectlessFolderKeys(): Set<string> {
+  let appData: string | undefined
+  try {
+    appData = app.getPath('appData')
+  } catch {
+    appData = undefined
+  }
+  return new Set(projectlessPaths(app.getPath('userData'), appData).map(workspaceKey))
 }
 
 /**
@@ -1002,10 +1009,10 @@ export class SettingsStore {
       customBg: optionalString(saved.customBg),
       customFg: normalizeThemeForeground(saved)
     })
-    // A projectless chat's folder is not a project (see `projectlessFolder`).
-    const projectlessKey = workspaceKey(projectlessFolder())
+    // A projectless chat's folder is not a project (see `projectlessFolderKeys`).
+    const projectlessKeys = projectlessFolderKeys()
     const workspaces = dedupeWorkspaces(saved.workspaces)
-      .filter((workspace) => workspaceKey(workspace.path) !== projectlessKey)
+      .filter((workspace) => !projectlessKeys.has(workspaceKey(workspace.path)))
       // A project auto-registered from a conversation recorded under the OS
       // temp folder is a harness fixture or Pi's own runtime, not a folder the
       // reader chose: opening one of those sessions wrote a `session-<id>` row
@@ -1068,7 +1075,7 @@ export class SettingsStore {
       // uses — while a folder the reader registered keeps its place.
       projectOrder: normalizeProjectOrder(saved.projectOrder).filter(
         (item) =>
-          workspaceKey(item) !== projectlessKey &&
+          !projectlessKeys.has(workspaceKey(item)) &&
           (!isScratchSessionCwd(item) || keptWorkspaceKeys.has(workspaceKey(item)))
       ),
       externalChatFolderHistory: normalizeExternalChatFolderHistory(

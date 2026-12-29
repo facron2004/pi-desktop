@@ -7,6 +7,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import type { SetupLocale, SetupProgress } from '@shared/setup'
 import { properLockfile } from '../proper-lockfile'
+import { APP_USER_DATA_NAME } from '../user-data'
 import { cleanAppEnv } from './args'
 import { APP_EXE, isInstalledFolder, MARKER, readMarker, type Marker } from './installed-folder'
 import { removeTree, statPayloadFile, verifyPayload, type SourceEntry } from './payload'
@@ -655,8 +656,11 @@ async function removeLegacyInstall(targetDir: string): Promise<void> {
 }
 
 async function removeAppData(): Promise<void> {
-  const roaming = path.join(app.getPath('appData'), 'Pi Desktop')
-  const local = path.join(process.env.LOCALAPPDATA ?? app.getPath('home'), 'Pi Desktop')
+  // Remove only Pi Desktop's own `<appData>/Pi Desktop` directory — never the
+  // legacy `<appData>/pi-desktop` spelling, which on Windows resolves to the
+  // separate `PI-Desktop` application's directory.
+  const roaming = path.join(app.getPath('appData'), APP_USER_DATA_NAME)
+  const local = path.join(process.env.LOCALAPPDATA ?? app.getPath('home'), APP_USER_DATA_NAME)
   await rm(roaming, { recursive: true, force: true }).catch(() => undefined)
   await rm(local, { recursive: true, force: true }).catch(() => undefined)
 }

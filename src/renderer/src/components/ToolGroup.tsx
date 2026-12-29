@@ -7,6 +7,7 @@ import { toneIconOf } from '../lib/tool-icons'
 import { useSearchQuery } from '../lib/search-context'
 import { useAppStore } from '../store/useAppStore'
 import { readToolOpen, writeToolOpen } from '../lib/view-state'
+import { useDelayedUnmount } from '../hooks/useDelayedUnmount'
 import { ToolCard } from './ToolCard'
 import { useT } from '../lib/i18n'
 
@@ -103,6 +104,7 @@ export function ToolGroup({ items }: { items: ToolItem[] }) {
   )
   const [expandedItems, setExpandedItems] = useState<Record<string, boolean>>({})
   const open = searchMatch || (manualOpen ?? (status === 'error' || items.some((item) => expandedItems[item.id] === true)))
+  const bodyMounted = useDelayedUnmount(open)
   const toggleOpen = () => {
     const next = !open
     setManualOpenState(next)
@@ -159,8 +161,8 @@ export function ToolGroup({ items }: { items: ToolItem[] }) {
         </button>
       </div>
 
-      {open ? (
-        <div className="tool__body tool__body--group">
+      {bodyMounted ? (
+        <div className="tool__body tool__body--group" data-closing={!open || undefined}>
           {items.map(renderItem)}
         </div>
       ) : null}

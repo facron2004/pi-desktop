@@ -126,6 +126,59 @@ test('provider saves preserve other providers, advanced model fields and credent
   assert.equal(JSON.parse(readFileSync(path.join(root, 'auth.json'), 'utf8')).oauth.access, 'keep-access')
 })
 
+test('a model that prices cached reads declares a prompt-cache lifetime, and an explicit one wins', t => {
+  const root = directory(t)
+  const store = new ProviderStore(root)
+  const priced = { id: 'cached', contextWindow: 128000,
+    cost: { input: 0.15, output: 0.6, cacheRead: 0.003, cacheWrite: 0 } }
+  const saved = store.save({ ...input(), models: [priced, { id: 'plain', contextWindow: 128000,
+    cost: { input: 0.15, output: 0.6, cacheRead: 0, cacheWrite: 0 } }], selectedModel: 'cached' })
+  const written: Array<{ id: string; promptCache?: unknown }> = JSON.parse(readFileSync(store.file, 'utf8')).providers[saved.id].models
+  assert.deepEqual(written.find(model => model.id === 'cached')!.promptCache, { short: 300 },
+    'a route that prices cached reads can cache, so Pi’s warmer must be eligible to keep it warm')
+  assert.equal(written.find(model => model.id === 'plain')!.promptCache, undefined,
+    'a route that prices no cached reads must not start warming')
+
+  const before = JSON.parse(readFileSync(store.file, 'utf8'))
+  before.providers[saved.id].models.find((model: { id: string }) => model.id === 'cached').promptCache = { short: 900 }
+  writeFileSync(store.file, JSON.stringify(before))
+  const refreshed = store.list().find(provider => provider.id === saved.id)!
+  store.save({ ...input(), id: saved.id, revision: refreshed.revision, apiKey: undefined,
+    models: [priced], selectedModel: 'cached' })
+  assert.deepEqual(JSON.parse(readFileSync(store.file, 'utf8')).providers[saved.id].models[0].promptCache, { short: 900 },
+    'an explicit lifetime survives an edit instead of being replaced by the default')
+})
+
+test('a list re-declares the cache lifetime a regenerated catalog dropped, and keeps an explicit one', async t => {
+  const root = directory(t)
+  const store = new ProviderStore(root)
+  const priced = { id: 'cached', contextWindow: 128000,
+    cost: { input: 0.15, output: 0.6, cacheRead: 0.003, cacheWrite: 0 } }
+  const saved = store.save({ ...input(), models: [priced, { id: 'plain', contextWindow: 128000 }], selectedModel: 'cached' })
+  const disk = () => JSON.parse(readFileSync(store.file, 'utf8')) as {
+    providers: Record<string, { models: Array<{ id: string; promptCache?: { short?: number } }> }>
+  }
+  assert.deepEqual(disk().providers[saved.id].models.find(model => model.id === 'cached')!.promptCache, { short: 300 })
+
+  // A tool that regenerates the catalog wholesale drops the desktop's
+  // declaration (magpie rewrites models.json from its own route list).
+  const regenerated = disk()
+  delete regenerated.providers[saved.id].models.find(model => model.id === 'cached')!.promptCache
+  regenerated.providers[saved.id].models.find(model => model.id === 'plain')!.promptCache = { short: 900 }
+  writeFileSync(store.file, JSON.stringify(regenerated))
+
+  const listed = await store.listAsync()
+  assert.ok(listed.some(provider => provider.id === saved.id), 'the read still answered')
+  const after = disk().providers[saved.id].models
+  assert.deepEqual(after.find(model => model.id === 'cached')!.promptCache, { short: 300 },
+    'the read that launches the app re-declares the lifetime a regenerated catalog dropped')
+  assert.deepEqual(after.find(model => model.id === 'plain')!.promptCache, { short: 900 },
+    'an explicit lifetime written by hand is not replaced by the default')
+  const unchanged = readFileSync(store.file, 'utf8')
+  await store.listAsync()
+  assert.equal(readFileSync(store.file, 'utf8'), unchanged, 'a catalog that needs nothing writes nothing')
+})
+
 test('stale edits and invalid parameters cannot overwrite provider configuration', t => {
   const store = new ProviderStore(directory(t))
   const saved = store.save(input())
@@ -634,6 +687,104 @@ test('401 failures redact secrets and HTTP 200 HTML or unrelated JSON never coun
     assert.equal(result.ok, false)
     assert.equal(result.error?.includes('private-secret-key'), false)
   }
+})
+
+test('only an unambiguous Pi docs relocation keeps the previous system prefix', () => {
+  const hooks = new Map<string, (event: unknown, ctx: unknown) => unknown>()
+  const source = providerControlsExtension().replace('export default function', 'return function')
+  const install = new Function('process', source)({ argv: ['node', 'cli'], env: { PI_DESKTOP_BUNDLED_CLI: 'cli' } })
+  install({ on: hooks.set.bind(hooks), registerCommand() {} })
+  const send = hooks.get('before_provider_request')!
+  const model = { provider: 'magpie', api: 'openai-completions', id: 'marvis/deepseek-v4.1-flash-external' }
+  const docs = (root: string) => [
+    '<docs>', 'Pi documentation (read only when needed):',
+    '- Main documentation: ' + root + '\\README.md', '- Additional docs: ' + root + '\\docs',
+    '- Examples: ' + root + '\\examples (extensions, custom tools, SDK)', '</docs>'
+  ].join('\n')
+  const old = docs('C:\\SDK-old')
+  const current = docs('C:\\SDK-new')
+  const system = (section: string) => ({ role: 'system', content: 'Instructions\n\n' + section })
+  const user = { role: 'user', content: 'Start' }
+  const answer = { role: 'assistant', content: 'Answer' }
+  const question = { role: 'user', content: [{ type: 'text', text: 'Continue' }] }
+  const messages = [system(current), user, answer, question]
+  const payload = { model: model.id, messages, tools: [{ name: 'read' }] }
+  const initial = { role: 'system', sections: { docs: old } }
+  const prev = { ...answer, ...model, model: model.id, stopReason: 'stop', content: [{ type: 'text', text: 'Answer' }] }
+  const update = { role: 'system', sections: { docs: current }, content: '' }
+  const branch = (delta: unknown = update, prior: unknown = prev) =>
+    [initial, user, prior, delta, { role: 'user', content: 'Continue' }].map(message => ({ type: 'message', message }))
+  function apply(entries: unknown[] = branch(), wire = messages, selection: unknown = model) {
+    return send({ payload: { ...payload, messages: wire } }, { model: selection, sessionManager: { getBranch: () => entries } })
+  }
+  const moved = { role: 'system', content: 'Updated system prompt section "docs":\n\n' + current }
+  assert.deepEqual(apply(), { ...payload, messages: [system(old), user, answer, moved, question] })
+  assert.deepEqual(messages, [system(current), user, answer, question])
+  const second = { ...answer, content: 'Second answer' }
+  const follow = { role: 'user', content: 'Next question' }
+  const back = { ...moved, content: 'Updated system prompt section "docs":\n\n' + old }
+  const roundTrip = [...branch(), ...[{ ...prev, content: second.content }, initial, follow]
+    .map(message => ({ type: 'message', message }))]
+  const wire = [system(old), user, answer, question, second, follow]
+  assert.deepEqual(apply(roundTrip, wire), { ...payload,
+    messages: [system(old), user, answer, moved, question, second, back, follow] })
+  // A docs delta can land before its question is recorded. The incremental
+  // reader must complete that pair on the next append and recheck every wire.
+  const chain = roundTrip.map((entry, i) => ({ ...entry, id: String(i), parentId: i ? String(i - 1) : null }))
+  let length = 3
+  let scans = 0
+  const sessionManager = {
+    getBranch() { scans++; return chain.slice(0, length) },
+    getLeafEntry: () => chain[length - 1],
+    getEntry: (id: string) => chain[Number(id)]
+  }
+  const incremental = (list = messages) => send({ payload: { ...payload, messages: list } }, { model, sessionManager })
+  assert.equal(incremental(), undefined)
+  length = 4
+  assert.equal(incremental(), undefined)
+  length = 5
+  assert.deepEqual(incremental(), { ...payload, messages: [system(old), user, answer, moved, question] })
+  length = chain.length
+  assert.deepEqual(incremental(wire), { ...payload,
+    messages: [system(old), user, answer, moved, question, second, back, follow] })
+  assert.equal(incremental([...wire, answer, question]), undefined)
+  assert.equal(scans, 1)
+  assert.equal(apply(branch(), [system(old), user, answer, question]), undefined)
+  assert.ok(incremental(wire))
+  length = 3
+  assert.equal(incremental(), undefined)
+  assert.equal(scans, 3, 'switching managers and rewinding each rebuild once')
+  assert.equal(apply(roundTrip, [system(old), user, second, follow, answer, question]), undefined)
+  assert.equal(apply(roundTrip, [system(old), user, second, follow]), undefined)
+  assert.equal(apply(roundTrip, [...wire, answer, question]), undefined)
+  assert.equal(apply([...roundTrip, { type: 'branch_summary' }], wire), undefined)
+  assert.equal(apply([...roundTrip.slice(0, -3), { type: 'compaction' }, ...roundTrip.slice(-3)], wire), undefined)
+  const rules = { type: 'message', message: { role: 'system', sections: { rules: 'Updated' } } }
+  const reset = [...roundTrip.slice(0, -3), rules, ...roundTrip.slice(-3)]
+  assert.deepEqual(apply(reset, wire), { ...payload, messages: [...messages, second, back, follow] })
+  // Older system updates in long-lived sessions are already in the cached head.
+  const previous = docs('C:\\SDK-previous')
+  const older = branch()
+  older.splice(1, 0,
+    { type: 'message', message: { role: 'system', sections: { docs: previous, project: 'Current project' } } },
+    { type: 'message', message: { role: 'system', sections: { rules: 'Current rules' } } })
+  const active = (section: string) => ({ role: 'system', content: 'Current project\nCurrent rules\n\n' + section })
+  assert.deepEqual(apply(older, [active(current), user, answer, question]),
+    { ...payload, messages: [active(previous), user, answer, moved, question] })
+  assert.equal(apply([...older, { type: 'message', message: { role: 'system', sections: { rules: 'Changed' } } },
+    { type: 'message', message: user }]), undefined)
+  assert.equal(apply(branch(), [system(old), user, answer, question]), undefined)
+  assert.equal(apply(branch(), [...messages, answer, question]), undefined)
+  assert.equal(apply(branch(), [system(current), user, answer, user]), undefined)
+  assert.equal(apply([...branch(), { type: 'compaction' }]), undefined)
+  assert.equal(apply(branch({ ...update, sections: { docs: current, project: 'new rules' } })), undefined)
+  assert.equal(apply(branch({ ...update, toolsAdded: ['edit'] })), undefined)
+  const edited = current.replace('needed', 'requested')
+  assert.equal(apply(branch({ ...update, sections: { docs: edited } }), [system(edited), user, answer, question]), undefined)
+  assert.equal(apply(branch(update, { ...prev, model: 'other' })), undefined)
+  assert.equal(apply(branch(), messages, { ...model, provider: 'other' }), undefined)
+  assert.equal(apply(branch(), messages, { ...model, compat: { supportsMidConvoSystemMessages: true } }), undefined)
+  assert.equal(send({ payload }, { model }), undefined)
 })
 
 test('only the active bundled API is warmed, once, with no provider calls', async () => {

@@ -193,7 +193,39 @@ What that buys, and what it costs:
   between its rounds gets its thoughts at the places they were written. The
   row starts collapsed, mounts its body on demand and folds with the process,
   like the tool rows around it. Provider-redacted thinking and signatures stay
-  out of the transcript.
+  out of the transcript. **Reasoning streams on one reveal cursor, not in dumped
+  paragraphs** (`lib/thinking-format.ts` + `hooks/useThinkingReveal.ts`): while
+  the row is open and streaming, `useThinkingReveal` paces the whole stretch's
+  visible prefix through `advanceReveal`, so a provider handing over several
+  paragraphs in one delta flows in over frames instead of landing whole; while
+  collapsed its offset stays pinned to the end of the text, so opening the
+  disclosure shows everything already written at once and paces only what
+  arrives next. The cursor is a **character count**, and the steps come from
+  `createThinkingSplitter`, an incremental `splitThinkingParagraphs`: the parts
+  the cursor has passed are final, and inside the part it has reached three
+  forward-only scans (the blank-line split, the whitespace that ends a block,
+  the soft wrap) freeze every finished step by reference, so a frame pays for
+  the characters it just revealed and never for the stretch again — the same
+  shape as `streaming-markdown.ts`, and for the same reason (a per-frame
+  re-split of a 22 000-character stretch cost 12x more; `scripts/perf/
+  thinking-split.mjs` holds the gate). The splitter trusts its kept prefix only
+  while the parts still start, middle and end the way they did; a part that
+  shrank or was replaced restarts the split. Steps split on the model's own
+  blank lines and render with
+  `white-space: pre-wrap` (single newlines and indentation stay in both the
+  layout and `textContent`); only a single paragraph past
+  `THINKING_WRAP_MAX_CHARS` soft-wraps at sentence boundaries, with each cut
+  chosen inside `[start + minChars, start + maxChars]` — a window whose
+  characters have all already arrived — so a step that was drawn never re-wraps
+  when more deltas come. Inline marks are only `` `code` ``, `**bold**` and
+  `~~strike~~` (never `*italic*`, which mangles globs and `snake_case`), and
+  plain segments keep their exact characters. Collapsed, one quiet
+  `.thinking__preview` line beside — never inside — `.thinking__head` carries
+  the newest thought's tail (the head keeps its one label and one caret). Open,
+  the capped `.thinking__body` follows the bottom only while the reader stays
+  near it and never fights an upward scroll; a settled row opens at its top.
+  `tests/thinking-format.test.ts` holds the helpers, the prefix-stability rule,
+  the splitter's equivalence to a fresh split at every cut and the wiring.
 - `tool_execution_update.partialResult` is the tool's **newest** partial
   result, not an increment. It replaces the previous one; appending it
   repeats the whole output on every update.
@@ -932,17 +964,23 @@ either theme.
 
 **A fenced block is Codex's lifted sheet, not a panel with a header bar.**
 `.code-block` sits on `--code-block-surface` (#f9f9f9 light / #181818 dark)
-behind one 1px `--border` and the `--r-md` radius. Language, preview and copy
-are an absolutely positioned toolbar at the top-right, at rest `opacity: 0` and
-`pointer-events: none`, revealed by the block's hover or by focusing one of its
-controls; a touch pointer has no hover, so there the toolbar stays visible and
-hittable. The code keeps a 40px right gutter
-(`calc(var(--sp-7) + var(--sp-3))`) so the floating toolbar never covers a
-line, with `--sp-4`/`--sp-5` padding elsewhere; the streaming fallback `<pre>`
-and the preview wrap take the same sheet. `tests/ux-visual-wave2.test.ts` holds
-the declarations; `tests/ui-regressions.mjs` measures the painted block (the
-token surface, the absolute resting toolbar, the focus reveal and the code
-gutter); `output/audit/check-codex-prose.mjs` reports it in either theme.
+behind one 1px `--border` and the `--r-md` radius. Language, wrap, preview and
+copy are an absolutely positioned toolbar at the top-right (a small
+`--surface-glass` blurred pill), at rest `opacity: 0` and `pointer-events: none`,
+revealed by the block's hover or by focusing one of its controls; a touch pointer
+has no hover, so there the toolbar stays visible and hittable. The language label
+uses `codeLanguageLabel` (`lib/code-language-label.ts`) rather than the raw fence
+tag (`ts` reads `TypeScript`, `src/main/index.ts` reads `index.ts`, and an
+unnamed fence reads `text`). The wrap toggle writes `data-wrap="true"` on
+`.code-block`, switching `pre`/`code` to `pre-wrap` with `overflow-wrap: anywhere`;
+wrapping is off by default so code keeps its sideways scroll. The code keeps a
+40px right gutter (`calc(var(--sp-7) + var(--sp-3))`) with `--sp-4`/`--sp-5`
+padding elsewhere; the streaming fallback `<pre>` and the preview wrap take the
+same sheet. `tests/ux-visual-wave2.test.ts` holds the declarations;
+`tests/code-block-render.test.ts` holds the label mapping and wrap rules;
+`tests/ui-regressions.mjs` measures the painted block (the token surface, the
+absolute resting toolbar, the focus reveal and the code gutter);
+`output/audit/check-codex-prose.mjs` reports it in either theme.
 
 **A fence past twenty lines folds, and a live fence is never folded.** A long
 reply fence shows its first twenty lines and a full-width `Show all N lines` /
@@ -970,6 +1008,24 @@ a wide surface, and there the line keeps its shape. The newline between two
 lines sits between the line elements and not inside one, so a wrapped block
 can lay its lines out as rows. `tests/ux-core-wave3.test.ts` holds the
 declarations.
+
+**Tool arguments and context payloads get their own code sheet, never a bare grey
+`<pre>`.** Inside `.tool__body`, direct-child `.snippet` and `.log-output` blocks
+sit on a lifted `--code-block-surface` card (`1px var(--border-subtle)` border,
+`--r-sm` radius) with `--snippet-gutter-bg` matching that surface so the gutter
+never paints a second colour. A tool call whose input has no dedicated block
+(command, write, edit diff, read content, subagent brief, plan, image prompt or
+question) renders `<ToolArgumentsBlock>` above its result
+(`conversation/ToolArgumentsBlock.tsx`): a small Input header with a copy button,
+pretty-printed JSON via `formatToolArguments` (`lib/code-format.ts`, cyclic-safe)
+highlighted by `CodeSnippet` (`language="json"`, wrapped), folded past 16 lines.
+In the context page (`SessionContextPanel.tsx`, `ContextTurnRows.tsx`), expanded
+entry text renders `<ContextCodeBlock>` (`ContextCodeBlock.tsx`): `prepareContextCode`
+pretty-prints and highlights text that parses cleanly as a JSON object or array,
+leaves truncated JSON or prose verbatim, and offers wrap, copy and a 24-line fold.
+`.context-row__body` stays transparent and unbordered so the code sheet is not
+nested inside a second grey box. `tests/code-block-render.test.ts` holds the
+formatting rules and surface declarations.
 
 **An inline file reference is one file vocabulary, not a second code mark.** A
 backtick span that names a file (or `path:line`) becomes `md-file-link`: the
@@ -1196,11 +1252,6 @@ choice, the recommendation and which one was taken — and a typed answer appear
 there under `Custom answer`. The reply *after* an answer is the model's, so it is
 asked for in the tool's own guidelines: open with the decision in one line, then
 do the work, and never repeat the options.
-
-Manual context compaction refreshes session state and keeps the transcript.
-Pi's `compaction_end` supplies the notice. The `get_messages` response is the
-compacted model context, so using it here would remove older messages and tool
-results from the view.
 
 `Thread` remembers the scroll position per conversation (session file or draft
 key) in a process-level map so switching to an empty chat cannot forget it;
@@ -3713,6 +3764,18 @@ The rules that keep the window from disappearing for good:
   a shortcut left in the tray — focuses the window that already exists
   instead of opening a second app beside it. The lock is claimed before any
   startup work, so the duplicate process exits at once.
+- **Keep `userData` on `<appData>/Pi Desktop`, never `<appData>/pi-desktop`.**
+  Electron keys `requestSingleInstanceLock()` on `userData`. Without
+  `"productName": "Pi Desktop"` in `package.json` and the pre-lock guard in
+  `app-main.ts`, Electron fell back to the npm name `pi-desktop`, which on
+  Windows resolves case-insensitively to `<appData>/PI-Desktop` — the live
+  data directory of the separate `PI-Desktop` app (`net.aiuo.pi-desktop`).
+  That caused the two apps to hijack each other's launches and share Chromium
+  profile files. `src/main/user-data.ts` pins `<appData>/Pi Desktop`, copies
+  Pi Desktop's own allowlisted state non-destructively once from the legacy
+  folder (leaving foreign/Chromium files untouched), and keeps legacy
+  `<appData>/pi-desktop/chats` recognized as projectless so existing chats
+  stay grouped under Chats. `tests/user-data.test.ts` holds these rules.
 - The lock is not tied to `trayPersistent`; turning close-to-tray off must not
   release it. With close-to-tray on, closing the window still only hides it, and
   a second launch is the way back to that window.
@@ -5587,6 +5650,19 @@ Git Bash or WSL. Each tab keeps its shell for its lifetime, including an
 explicit restart. Adding a shell means adding it in `resolveShellSpec`
 (`src/main/shell.ts`) and in the Settings select.
 
+**The PowerShell choice names the engine it will actually start.** `powershell`
+is PowerShell itself, not one of its two editions: the tab starts PowerShell 7
+(`pwsh.exe`) whenever one is installed — the MSI's
+`%ProgramFiles%\PowerShell\7`, the Store build's execution alias, a per-user
+MSI, and last a PATH shim, each of them checked as a real file rather than
+handed to `spawn` as a bare name — and falls through to the `powershell.exe`
+every Windows has, so a machine without 7 opens a working tab instead of
+failing one. The label carries the engine that started (`PowerShell 7` /
+`PowerShell 5.1`) because the dialect a command ran in is the one thing the
+header must not leave the reader to guess, and `powershell51` is the setting
+value that pins Windows PowerShell for a script that only runs there. Pi's own
+`powershell` tool resolves its engine separately, inside the bundled CLI.
+
 **The terminal tabs are a real tablist.** `role="tab"`, `aria-selected` and the
 roving tab index sit on `.terminal__tab-main`, not on the wrapper div; only the
 active tab is a Tab stop, and Left/Right/Home/End move through the tabs and
@@ -5708,6 +5784,39 @@ reads the two sides of that file from git.
 `output/audit/check-commit-detail-nav.mjs` opens a three-file commit and prints
 the focused index with `expanded: 0`. Copying the patch can ask git for the
 text first, so that button reads *Copying…* until the clipboard has it.
+
+**A commit's file sides come from the warm child without a confirming
+process.** `commitSides` reads `parentHash` from the kept commit detail (full or
+metadata-only — the dialog already read one; `undefined` on a root commit) and
+only falls back to `firstParentOf` when no detail is kept, so it no longer reads
+the commit object twice or spawns `git rev-parse` for a parent it already holds
+(spawned road: 2 side processes per file instead of 3). Its `showSide` passes
+`trustMissing` to `readRevision`: `showSide` turns both a missing side and an
+unreadable one into `''` anyway, so a child `missing` answer needs no confirming
+`git show` — an added or deleted file's absent side costs no process and no
+child restart. **`readFileDiff` never passes `trustMissing`**: `cat-file
+--batch` answers `<spec> missing` both for a path absent from the tree and for a
+tree entry whose blob object is missing from `.git/objects`, and Review must
+show `bad object` as an error rather than draw it as an all-added file.
+
+**`<spec> missing` and `<spec> ambiguous` match by suffix, never by splitting on
+spaces.** A filename can contain spaces, and the batch protocol echoes `<spec>`
+verbatim (`HEAD:added file.txt missing`). `src/main/git-objects.ts` matches
+`header.text.endsWith(' missing')` / `endsWith(' ambiguous')` — splitting on
+`' '` and requiring two fields treated a space-named missing path as a broken
+protocol, killed a healthy helper, returned `unavailable`, and paid a `git show`
+spawn plus a helper restart on the next read (520 ms for a deleted file with a
+space). A `missing` reply sets `missing: true` on `GitObjectRead`; `ambiguous`
+returns `unavailable: 'ambiguous object name'` so the spawned fallback shows
+git's own ambiguity error rather than an empty "missing" side. After a metadata
+detail read, warm views of modified, added, deleted, space-named and renamed
+files all start **0** `git` processes and restart **0** helpers (measured:
+added/deleted views dropped from 205–520 ms with 1–2 spawns and a helper restart
+to 2.7–4.2 ms with none). `scripts/perf/commit-file-sides.mjs` (in `npm run
+perf`) holds those process and child counts and byte equality with `git show`'s
+sides; `tests/git-objects.test.ts` and `tests/git-history-cache.test.ts` hold the
+framing, `ambiguous` fallback counting, corrupt-blob guard and root-commit
+shapes.
 
 The Review tab reads the same status through `git:fileDiff`: old side from
 `git show HEAD:path` (or `HEAD:oldPath` for a rename — `parsePorcelain` keeps the
@@ -7342,6 +7451,40 @@ the failure names the string and its file.
 - Model-facing tool protocol text (`pi/subagent.ts`, `pi/computer-use.ts`,
   `channels/wechat.ts` replies) is not a sentence for a reader and stays out of
   `MAIN_DOORS`; a message the renderer can meet belongs in it.
+
+**Non-dictionary `zh-CN` lookups answer from a bounded FIFO cache before touching
+the pattern body.** `translate` checks `language !== 'zh-CN'` and the exact
+`zhCN` table first — neither ever enters the dynamic cache — then consults a
+`Map` bounded to 4,096 entries and 4,000,000 retained characters (FIFO eviction;
+single strings over 65,536 characters are computed without being stored). Only
+cache misses run `translateZhPatterns`, which is the original pattern body moved
+verbatim: **never reorder its regular expressions**, because shapes overlap
+(`Timed out waiting for "compact" response` is matched before `Model: …`, so
+`'Model: Timed out waiting for "compact" response'` is a timeout notice, not a
+model name) and several shapes recurse through `translate` on their detail.
+Notice rows and `ErrorNotice` call `t(message)` two or three times per paint on
+the same string; measured repeat lookups go from ~1.3 µs per uncached miss to
+~0.12 µs with **0 uncached misses across 25,000 warm calls**, and outputs match
+the uncached body on every one of 3,223 dictionary keys plus 25,049 generated
+inputs. `tests/i18n.test.ts` pins equivalence, prototype-like keys
+(`constructor`/`toString`/`__proto__` via `Object.hasOwn` + `Map`, never plain
+object maps), bounds and non-caching of oversized strings; the gate is
+`scripts/perf/i18n-translate.mjs` (`npm run perf` check `i18n-translate`), and
+`getI18nCacheStats()` exposes the counters for both.
+
+**`filterModels` reuses each model's normalized haystack until its source text
+changes.** `src/renderer/src/lib/model-search.ts` keeps a `WeakMap` keyed by the
+model object storing `{ source, haystack }`, where `source` is the exact
+`${model.name ?? ''} ${model.id} ${model.provider}` string. Each lookup compares
+`source` first, so an in-place edit of `name`, `id` or `provider` rebuilds only
+that model's haystack, and the `WeakMap` never keeps a replaced catalog alive.
+Empty/whitespace queries still return a fresh `[...models]` copy. Repeat
+keystrokes perform **0 haystack normalizations** (`getModelSearchCacheStats()`
+counts hits and misses): 14 follow-up keystrokes on 800 or 2,000 models go from
+one full regex normalization per model per keystroke to 0 (~2.0/3.4 ms → ~0.33/0.56 ms
+warm per keystroke). `tests/renderer-utils.test.ts` holds reference equality,
+mutation invalidation and the copy contract; the gate is
+`scripts/perf/model-search.mjs` (`npm run perf` check `model-search`).
 
 ## Screenshot harness
 

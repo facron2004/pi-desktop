@@ -105,6 +105,8 @@ under load, which is why the gate holds counts where a count exists.
 | Sidebar attention signature & empty-archive filter (6 000 sessions) | 7 798 µs / 5 379 µs | **4.62 µs** (0 file reads) / **4.53 µs** | **1 401–1 861x** / **1 109–1 279x** (`renderer-fastpaths.mjs`) |
 | incremental `sessionMetrics` (400 turns / 1 600 items, live tool update) | 29.8 ms full scan | **20.6 µs** prefix snapshot + cached timing sums | **877–1 447x** (`renderer-fastpaths.mjs`) |
 | Launcher action assembly (6 000 sessions, 24 projects) & ANSI log (380 KB) | 4 044 µs / 13.9 ms | **45.8 µs** / **2.05 ms** parse (**1.42 ms** strip) | **88–115x** / **6.8–9.7x** (`renderer-fastpaths.mjs`) |
+| Repeat non-dictionary `translate(text, 'zh-CN')` (notice `title` + body, `ErrorNotice`, toasts) | ~1.31 µs per uncached miss (~12 µs on multi-KB stack strings), re-run on every render | **0 uncached misses** on warm repeats, **0.12–0.16 µs** per call | **43–49x** (`i18n-translate.mjs`) |
+| `filterModels` per keystroke (800 / 2 000 model catalog) | 2.0 / 3.4 ms in-script uncached filter (3.0 / 6.2 ms standalone) — every model re-normalized per keystroke | **0.33 / 0.56 ms**, **0 repeat haystack normalizations** | **6.1–6.2x** (`model-search.mjs`) |
 
 The gate (`node scripts/perf/run.mjs`) holds each of these where a count exists;
 the sections below say what each one protects and why it was built.
@@ -990,6 +992,36 @@ per session) or per store notification (the model picker scans the session
 list twice). The second one is the only one on a frame path: **0.066 ms per
 second of streaming** with 300 conversations, 0.6 ms with 3 000, 7.2 ms with
 30 000 — not worth a change.
+
+### A streamed thinking stretch splits incrementally
+
+A thinking row that is open while it streams used to re-split its whole visible
+prefix on every reveal frame — the join of the stretch's parts, the blank-line
+split, and the soft wrap of every paragraph, all over again as the cursor
+advanced. That is the same quadratic shape a streamed answer had before
+`streaming-markdown.ts`, on a path that runs up to sixty times a second.
+`createThinkingSplitter` (`lib/thinking-format.ts`) keeps three monotonically
+forward cursors inside the one part the reveal cursor has reached — the
+blank-line scan, the whitespace scan that finds where content ends, and the
+soft wrap itself — so finished steps are frozen and a frame pays only for the
+characters the cursor just revealed. The cursor `useThinkingReveal` paces is a
+character count the splitter consumes part by part, so nothing is re-joined or
+re-sliced either. The same stretch, fed a growing reveal cursor 32 characters
+at a time:
+
+| stretch | frames | every frame re-split | incremental | ratio |
+| --- | --- | --- | --- | --- |
+| 2 776 chars | 87 | 2.5 ms | 1.0 ms | 2.5x |
+| 7 406 chars | 232 | 8.3 ms | 1.8 ms | 4.8x |
+| 22 222 chars | 695 | 39.4 ms | 3.3 ms | **12x** |
+
+The ratio grows with the stretch's length because only the plain shape is
+quadratic, and the incremental shape ends identical to one fresh split of the
+finished text — `scripts/perf/thinking-split.mjs` asserts both that and that a
+frozen step never changes while the stretch grows, and
+`tests/thinking-format.test.ts` pins the splitter to a fresh
+`splitThinkingParagraphs` of the same revealed prefix at every cut, including
+budgets that land inside the join between two parts.
 
 ### A live child transcript reuses the rows that did not change
 
@@ -2146,6 +2178,22 @@ obvious suspect is not the price: the scan awaits once per message, and an
 isolated benchmark of that loop puts the await at **0.44 µs per entry** (32 000
 entries: 14.2 ms awaited, 5.5 ms synchronous). Removing the await would saveabout 6 % of a search. Whoever optimises this path should look at what the
 other ~6.5 µs per message are, not at the await.
+
+**Re-measured 2026-12-29, and the question is answered: there is no single
+hotspot left.** The rounds since (the parallel candidate scan, the anchored
+prefix guard, the kept-text cache) brought the same fixture to a **median
+66 ms** for 32 000 messages — about **2.0–2.2 µs a message** — on fresh file
+paths with a cold cache, over ten rounds (instrument:
+`output/audit/search-cold-prof.mjs`, which pre-generates its libraries and
+profiles the pure scan phase). A CPU profile of that phase shows the scan
+callback itself is the whole CPU cost, **balanced across** `JSON.parse`, the
+prefix guards and the string work (trim, `includes`, `toLowerCase`) with the
+garbage collector beside them — no one name holds more than a few per cent of
+the remainder, so a bounded fix has nothing bounded to take. The scan's wall
+time beyond its CPU (66 ms median against ~33 ms of CPU) is the disk's own
+read of 8 MB, already parallelised six ways. This lead is closed as *no
+further win available at this shape*; the sidecar threshold below is what
+keeps the cold scan off the reader's repeated queries.
 
 **A conversation worth a sidecar keeps its extracted text.** The per-file
 sidecar used to start at 8 MB, so every conversation between 256 KB and 8 MB was
@@ -3780,6 +3828,7 @@ times the measured headroom where only a number can be measured:
 | `subagent-projection` | a child update keeps the rows and turns it did not change | 239 of 240 rows and 59 of 60 turns kept, 1 turn rebuilt by one row, and 99 turns rebuilt over 40 updates against 2 400 |
 | `remote-render` | the phone client's markdown cost stays bounded | 3000 ms for 400 messages (563 ms) |
 | `streaming-markdown` | the split shape of a streamed answer stays incremental | at least 2.5x cheaper than a whole-answer re-parse (4.75x) |
+| `thinking-split` | a streamed thinking stretch splits incrementally, stays identical to one fresh split, and never re-cuts a frozen step | at least 8x cheaper than re-splitting the whole visible prefix every frame (12x at ≈22 200 characters) |
 | `session-read` | reading a conversation off disk stays bounded, and a read after a turn extends the projection | 400 ms for 8 MB (141 ms), and 0 files read again by a later read (19 ms) |
 | `remote-stream` | the phone's own markdown component over a growing answer stays bounded | 400 ms for a 5.6 KB answer (102 ms) |
 | `phone-cache` | the phone's transcript cache is written once per burst, not once per frame | 1 write for a 60-frame burst, and at least 20x cheaper than writing every frame (78x at 138 KB) |
@@ -3787,8 +3836,9 @@ times the measured headroom where only a number can be measured:
 | `mirror-stream` | the live answer is joined when a reader asks, not on every delta | at least 20x cheaper than joining per delta (198x) |
 | `file-search` | the `@` menu per keystroke | one walk answers the next queries (5 keystrokes: 0 walks, 3–4 ms each), and a forgotten list walks again |
 | `file-diff` | one changed file's diff | the first read starts git, a second read of an unchanged file starts none, and an edit or a stage reads again (**1** process / 358 ms once — the old side comes from the warm child — 0 / 2 ms after) |
-| `commit-read` | the **spawned** road of a commit read (`PI_DESKTOP_GIT_CHILDREN=off`): what a machine without the warm children still pays | 2 processes once and 0 after on the metadata, 1 then 0 on a file inside it, and the kept reading identical |
+| `commit-read` | the **spawned** road of a commit read (`PI_DESKTOP_GIT_CHILDREN=off`): what a machine without the warm children still pays | 2 processes once and 0 after on the metadata, 2 then 0 on a file inside it (3 before the parent hash came from the kept detail), and the kept reading identical |
 | `commit-open` | a commit open is no process at all on one warm child, a second commit and a re-open start nothing, and the ± counts read warms the review child | 0 processes for a commit (187–215 ms first, then 6–8 ms), 0 for a file inside it and for its patch, and the first file view ~10 ms with 0 processes after the warm-up |
+| `commit-file-sides` | files opened inside an already-open commit (metadata-only detail first, then one file diff per click) on the warm and spawned roads | warm: **0** `git` spawns and **0** object-helper restarts on all 6 shapes and both worktree views, sides equal to `git show` (2.74–5.75 ms); spawned: **2** processes per file view (3 before, 895 ms → 308 ms) |
 | `git-nonrepo` | a folder outside every repository never starts git, a repository still does, and its branch menu asks the disk what the disk knows | 0 processes for six reads (14 before, 1.49 s), a repository 2 for status and at most 2 for branches (1 now, 5 before), 2 again after that folder's `git init` |
 | `branch-menu` | the first branch menu is one process, a re-open and an edit after it start none, the list is git's own and kept until a ref moves, and no row carries a changed-file count nothing draws | 1 process (786 ms first, 225 now) then 0 (415 ms before) against 3 every open; a created branch reads it again (1 then 0); a linked worktree puts the porcelain list back (2 for two worktrees) |
 | `git-objects` | one warm `cat-file` child answers a review's object reads, a commit's file diff is one process, and a stopped child is replaced | 1 child for 3 reads (169–202 ms first, 4–12 ms after) against 147–177 ms a `git show`, every byte equal to `git show`'s, a commit file diff 1 process (4 before), 1 child again after a stop |
@@ -3801,6 +3851,8 @@ times the measured headroom where only a number can be measured:
 | `main-fastpaths` | batch secret-store checking, O(limit) memory pruning, zero-`where.exe` editor/icon caches, disk-cached fonts, and stat-validated usage/delta/search caches | batch secret checker >= 10x (50x), memory `pathMisses <= 8` (4), 0 warm icon PATH scans/loads, 1 000 small sessions cached in `searchTextCache` with 0 repeat reads, usage cache >= 25x (992x) and search repeat >= 10x (128x) |
 | `pi-git-fastpaths` | 4-tier skill catalog, replenishable 2nd-chat standby, PR disk precheck, Buffer[] diff-tree framing, and known-total context breakdown skip | 0 spawns on disk/cache skill lookups and 2nd standby chat (>= 50x; baseline 3 408x), PR precheck <= 50 ms (3.76 ms), 0 extra reads on commit patch open, diff-tree 4 MB >= 10x (142x), context breakdown >= 2x (6x) |
 | `renderer-fastpaths` | Sidebar/Launcher indexed selectors, bounded structural `sameJsonBounded`, O(R log S) code highlight, incremental `sessionMetrics`, and ANSI scan | 0 warm file-field reads in sidebar attention (>= 50x; baseline 1 401–1 861x), archiveEmpty >= 50x (1 109–1 279x), `sameJson` early diff >= 100x (5 269–7 832x), code highlight >= 50x (1 694–2 609x), `sessionMetrics` >= 50x (877–1 447x), ANSI >= 2x (6.7–9.7x) |
+| `i18n-translate` | Bounded FIFO cache for non-dictionary `zh-CN` dynamic `translate` strings (entry, total-character and per-string ceilings; `zhCN` and other languages bypass it) | 0 oracle mismatches against uncached `translateZhPatterns` + `zhCN` (3 223 keys + 25 049 inputs), 0 uncached misses on 25 000 warm repeat calls, 0 cache touches from dictionary or English lookups, oversized strings not retained, and entry/char bounds held with real eviction across a 20 000-string flood |
+| `model-search` | WeakMap model haystack cache guarded by raw `source` string in `filterModels` | 1 normalization per model on the first keystroke, 0 repeat normalizations on 14 later keystrokes, exactly 2 after 2 in-place model edits, exact reference filter equality and fresh array copy on empty query |
 
 One more gate runs beside them, in the `ui` job that already builds the app:
 `scripts/perf/long-session.mjs` holds the transcript's **node counts** — the
@@ -3851,7 +3903,10 @@ node scripts/perf/hydrate-payload.mjs   # a reopened conversation's bridge copy,
 node scripts/perf/tool-output-batch.mjs # expanded rows: one read of the conversation against one per row
 node scripts/perf/main-fastpaths.mjs     # main-process fast paths: secret checker, memory pruning, editor/icons/fonts, usage/search/delta caches
 node scripts/perf/pi-git-fastpaths.mjs   # Pi/git fast paths: skill catalog, replenishable standby, PR precheck, win-desktop.exe, diff-tree, context breakdown
+node scripts/perf/commit-file-sides.mjs  # files clicked inside an open commit: warm child counts, spawned process count, byte equality
 node scripts/perf/renderer-fastpaths.mjs # renderer fast paths: Launcher/Sidebar selectors, sameJsonBounded, code highlight, incremental sessionMetrics, ANSI
+node scripts/perf/i18n-translate.mjs    # non-dictionary zh-CN translate cache: uncached-miss count, oracle equality, bounds
+node scripts/perf/model-search.mjs      # filterModels haystack cache: repeat normalization count, in-place edits, per-keystroke ms
 node scripts/perf/launch-ipc.mjs        # a launch's main-process handlers, as a timeline (needs npm run build)
 ```
 
@@ -3882,3 +3937,181 @@ overhead is steadier — 14–31 ms — and it is only meaningful because the ca
 run in **alternating order**: with a fixed order, a machine that got busier
 during a round made the later cases look worse and the overhead read 142 ms
 instead of 14.
+
+## Commit file views on an open commit dialog
+
+**The reader's order was already cached; two of its steps were still paying
+processes.** Opening a commit calls `git:commitDetail` (`readCommitDetail` with
+`{ includePatch: false }`), which writes the metadata detail to `commitCache`.
+Every file row clicked after that reads `readCommitFileDiff` (`commitSides`
+with `against: 'parent'`). Even with that detail kept, three things went wrong:
+
+1. **The parent hash was re-read instead of taken from the kept detail.**
+   `commitSides` called `firstParentOf(root, hash)` unconditionally. On the warm
+   `cat-file` child that read the whole commit object a second time; on a spawned
+   road (`PI_DESKTOP_GIT_CHILDREN=off`) it spawned `git rev-parse --verify <hash>^`
+   — a third process per file click. Taking `keptDetail.parentHash` (`undefined`
+   on a root commit, which then reads no old side, as before) removes that work
+   and lets the new-side and old-side requests queue back-to-back instead of
+   waiting for the new side to finish before the old side is even asked.
+2. **A child `missing` on an absent side spawned a confirming `git show`.**
+   An added file has no old side and a deleted file has no new side, so `git
+   show` was guaranteed to fail and return nothing — yet `readRevision` spawned
+   it (~200 ms) anyway, because `showSide` threw away `missing` and `stderr`.
+   `showSide` now passes `trustMissing` to `readRevision`: when the child marks
+   `GitObjectRead.missing`, it returns an empty side immediately. Only
+   `unavailable` (newline in spec, oversized object, stopped child, `ambiguous`)
+   and `readFileDiff` (working-tree Review, which must tell an absent path from
+   a blob deleted from `.git/objects` — verified: `cat-file` answers `missing`
+   for a deleted blob too, and `git show` answers `fatal: bad object`) still
+   spawn a process.
+3. **A space in a missing path's name killed the warm `cat-file` child.** The
+   framing in `src/main/git-objects.ts` parsed `header.text.split(' ')` and
+   expected two fields for a missing reply. For `HEAD:added file.txt missing`
+   there are four, so it hit the "unexpected reply" branch, called `stopHelper`,
+   rejected the in-flight read with `unavailable` (spawning `git show`), and
+   forced the next read to start a fresh child. An added or deleted path with a
+   space in its name is routine (the commit dialog already tests UTF-8 and
+   space renames, but only for files present on both sides). Matching
+   `endsWith(' missing')` / `endsWith(' ambiguous')` fixes the framing, and
+   `ambiguous` is now kept apart from `missing` (`unavailable`, so the fallback
+   process reports git's ambiguity rather than an empty side).
+
+Instrument: [`scripts/perf/commit-file-sides.mjs`](../../scripts/perf/commit-file-sides.mjs),
+gated in `npm run perf` on process and helper-restart counts plus byte equality
+against direct `git show` side reads. Unit coverage lives in
+[`tests/git-objects.test.ts`](../../tests/git-objects.test.ts) (space and
+non-ASCII missing specs, ambiguous 4-hex collision, child survival) and
+[`tests/git-history-cache.test.ts`](../../tests/git-history-cache.test.ts)
+(warm and spawned file views, rename old path, root commit, corrupt-blob guard).
+
+| warm view (after metadata-only detail, child warm) | before | now |
+| --- | --- | --- |
+| `mod.txt` (modified) | 5.8 ms, 0 spawns, 3 object reads | 5.75 ms, 0 spawns, 2 object reads |
+| `add.txt` (added) | 221.1 ms, 1 spawn | **2.99 ms, 0 spawns** |
+| `added file.txt` (added, space in name) | 205 ms, 1 spawn | **4.23 ms, 0 spawns** |
+| `del.txt` (deleted) | 413.6 ms, 1 spawn, 1 helper restart | **3.72 ms, 0 spawns, 0 restarts** |
+| `deleted file.txt` (deleted, space in name) | 520.4 ms, 2 spawns, 1 helper restart | **2.74 ms, 0 spawns, 0 restarts** |
+| `renamed space name.txt` (rename from space path) | — | 3.72 ms, 0 spawns, old side from `old space name.txt` |
+| commit → worktree (present / absent in commit) | — | 10 / 6.6 ms, 0 spawns, 0 restarts |
+| spawned road per file view | 3 processes (`commit-read`: 895 ms) | **2 processes** (`commit-read`: 308 ms) |
+
+## Repeat dynamic translations and model search haystacks
+
+Two pure renderer helpers were recomputing the same strings on every paint or
+keystroke, with real callers paying them repeatedly on identical input:
+
+1. **Dynamic `zh-CN` `translate` re-ran ~95 regular expressions per repeat.**
+   `translate` is pure for a given `(text, language)`, yet notice rows in
+   `src/renderer/src/components/MessageItem.tsx` call `t(item.text)` for both
+   the `title` attribute and the row body on every render, `ErrorNotice.tsx`
+   translates `message` twice, and toasts, extension dialogs and form error
+   surfaces pass provider/git error strings (often multi-kilobyte stacks)
+   through `t(error)` on every paint. Measured before: exact dictionary hits
+   ~0.10 µs, pattern hits ~0.34 µs, non-dictionary pass-through strings ~1.31 µs,
+   and a 5.6 KB stack ~12 µs per call.
+
+   `src/renderer/src/lib/i18n.ts` now keeps a `Map` FIFO bounded by three
+   ceilings: 4,096 entries, 4,000,000 total retained characters (`key.length +
+   value.length` summed, decremented on eviction) and 65,536 characters maximum
+   for any single input string (longer strings compute without caching). Exact
+   `zhCN` dictionary keys are answered before the cache, non-`zh-CN` languages
+   never touch it, and hits do no recency writes. Cache misses call
+   `translateZhPatterns`, which holds the **verbatim, unreordered** original
+   regex body — order matters because shapes overlap (`Timed out waiting for
+   "compact" response` precedes `Model: …`) and compound shapes recurse through
+   `translate` on their detail. `Map` plus `Object.hasOwn` for `zhCN` keep
+   prototype-shaped inputs (`__proto__`, `constructor`, `toString`) safe.
+
+   **Gate and tests.** `scripts/perf/i18n-translate.mjs` bundles `i18n.ts` with
+   an esbuild `onLoad` hook exporting `translateZhPatterns` and `zhCN`, so the
+   gate compares `translate` against the uncached truth rather than against
+   itself: 0 mismatches across all 3 223 dictionary keys and 25 049 explicit +
+   seeded-combinatorial inputs checked on both a filling pass and a cached pass.
+   Deterministic counters from `getI18nCacheStats()` require **25 000 hits and 0
+   misses** over 50 warm repeats of 500 dynamic strings (300 pass-through +
+   200 pattern hits), 0 cache touches from dictionary and English lookups,
+   non-retention of an 80,000-char input, and 0 entry/character ceiling
+   violations during a 20 000-string mixed-length flood (peaks 4,096 entries /
+   3.79 M chars, with sampled early entries verifiably evicted and recomputed
+   identically). Warm repeats measure **0.12–0.16 µs/call** against **5.4–8.0 µs**
+   for fresh never-seen strings of the same shapes (**43–49x**), with no timing
+   assertion in the gate. Unit coverage lives in
+   [`tests/i18n.test.ts`](../../tests/i18n.test.ts), oracle checker in
+   [`scripts/perf/i18n-translate.mjs`](../../scripts/perf/i18n-translate.mjs).
+
+2. **`filterModels` re-normalized every model's text on every keystroke.**
+   `filterModels` in `src/renderer/src/lib/model-search.ts` called
+   `normalizeModelSearchText` (lowercase plus two regex replaces) on
+   `${model.name ?? ''} ${model.id} ${model.provider}` for every model on each
+   query. On large provider directories (OpenRouter/multi-provider setups)
+   standalone measurement before the change was **0.36 ms at 100 models, 2.98 ms
+   at 800 and 6.20 ms at 2,000 per keystroke** — a fifth to a third of a 16.7 ms
+   frame budget spent only re-normalizing static labels.
+
+   `modelHaystack` now caches `{ source, haystack }` in a `WeakMap` keyed by the
+   model object and reuses `haystack` only when `source` (rebuilt cheaply per
+   lookup from the three fields) matches. In-place mutations of `name`, `id` or
+   `provider` therefore invalidate themselves without stale results, and
+   replaced catalogs stay garbage-collectable. `filterModels` keeps its exact
+   result and copy semantics (empty query returns `[...models]`).
+
+   **Gate and tests.** `scripts/perf/model-search.mjs` checks deterministic
+   `getModelSearchCacheStats()` counts on 800 and 2,000 model catalogs: the first
+   keystroke normalizes exactly `count` haystacks, **14 follow-up keystrokes
+   normalize 0** (all hits), 2 in-place field edits trigger **2** re-normalizations
+   on the next keystroke and 0 after that, and every result — plus the two in-place
+   edit queries and the empty-query copy — equals the pre-change filter logic.
+   Warm per-keystroke cost in the script drops from **2.01 → 0.33 ms** at 800
+   models and **3.43 → 0.56 ms** at 2,000 models (**~6.1–6.2x**; remaining time is
+   the token `includes` scan, not normalization). Unit coverage lives in
+   [`tests/renderer-utils.test.ts`](../../tests/renderer-utils.test.ts) and the
+   instrument in [`scripts/perf/model-search.mjs`](../../scripts/perf/model-search.mjs).
+
+| reading | before | now |
+| --- | --- | --- |
+| warm dynamic `zh-CN` repeat (25 000 calls) | 25 000 full pattern runs | **0 uncached misses (25 000 cache hits)** |
+| non-dictionary miss vs warm hit per call | ~5.4–8.0 µs fresh / ~1.31 µs short miss | **~0.12–0.16 µs**, exact uncached output |
+| cache size under 20 000-string flood | unbounded if cached naively | **<= 4 096 entries and <= 4 000 000 chars**, oversized never stored |
+| `filterModels` repeat normalizations (14 keystrokes) | 14 × N model normalizations | **0**, exact reference matches |
+| `filterModels` warm keystroke (800 / 2 000 models) | 2.01 / 3.43 ms (in-script uncached) | **0.33 / 0.56 ms** |
+
+## Prompt cache and model time, a real library
+
+Measured on 2026-12-28 over this machine's Pi session store (136 conversations,
+12,484 assistant requests) with four untracked instruments in `output/audit/`:
+`cache-report.mjs` (hit rate by idle gap and by model), `within-run-gaps.mjs`
+(gaps that belong to a run's own tool step), `cache-prefill.mjs` (duration at a
+fixed output size), `model-time-tail.mjs` (the shape of `durationMs`).
+
+| reading | value | instrument |
+| --- | --- | --- |
+| overall prompt-cache hit, 1.016B prompt tokens | **92.2%** (937M read) | `cache-report.mjs` |
+| hit after a 5–30 minute idle gap | **58.1%** of 187 requests | `cache-report.mjs` |
+| hit after a gap over 30 minutes | **21.8%** of 90 requests | `cache-report.mjs` |
+| requests whose gap is inside a run (a tool step of 4+ minutes) | **196**, 6.9M tokens re-prefilled at input price | `within-run-gaps.mjs` |
+| priced routes that lost their `promptCache` declaration to a catalog regeneration | **47 restored** (44 priced + 3 evidence-backed unpriced), now self-healing on the launch's `providers:list` | `restore-cache-declarations.mjs`, `tests/providers.test.ts` |
+| short-gap fully cold requests with nothing between them (upstream eviction) | **22.3M tokens across 52 sessions**, concentrated 10:00–13:00 local | `prefix-breakage-deep.mjs`, `cold-by-hour.mjs` |
+| answers stopped on the output cap by reasoning | **2 of 12 488**; the DeepSeek route's 32 000 cap raised to 65 536 after a gateway probe, warning added in `context-breakdown.ts` | `output-overrun.mjs` |
+| model time in calls longer than 5 minutes | **10.5 h of 53.5 h (19.7%) from 34 calls (0.3%)** | `model-time-tail.mjs` |
+| the longest single call | **13,228 s**, no output, `stopReason: error` | `model-time-tail.mjs` |
+| duration at a fixed 100–500 token answer, by uncached input | **5.34 s** under 2K → **6.67 s** at 2–8K → **13.07 s** over 50K | `cache-prefill.mjs` |
+
+A model call here is generation-bound, not prefill-bound: `durationMs`
+correlates with output tokens (0.15, 7.5 ms/token) far more than with uncached
+input (0.077, 0.34 ms/token), and a 4,000-token answer has a 61 s median. The
+tail is the part the app can act on, and it is not generation at all — 34 calls
+of more than five minutes hold a fifth of the accumulated model time, and the
+two longest (3.7 h and 2.6 h) produced nothing or a trickle. Pi's own
+`httpIdleTimeoutMs` is five minutes and does not catch them because the stream
+keeps trickling.
+
+**They are recorded, not aborted.** An answer Pi timed at five minutes or more
+is appended as one JSON line to `model-stalls.jsonl` in the app's data
+directory (`src/main/pi/model-stalls.ts`, wired at the runtime event stream in
+`src/main/ipc.ts`): provider, model, duration, prompt/cache-read/output tokens,
+reasoning count, stop reason and a clipped error — never a prompt or a tool
+argument. The file is bounded at 1 MB with one rotation, and a write that fails
+is swallowed, because a finished answer must never become a failed one. The
+record is what a later decision needs; stopping a run would throw away the work
+it already did.

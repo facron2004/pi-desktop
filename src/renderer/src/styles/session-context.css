@@ -544,10 +544,10 @@
 
 .context-row__body {
   margin: 0 var(--sp-1) var(--sp-4);
-  padding: var(--sp-4);
-  border: 1px solid var(--border-subtle);
+  padding: 0;
+  border: 0;
   border-radius: var(--r-sm);
-  background: var(--surface-sunken);
+  background: transparent;
   user-select: text;
 }
 
@@ -571,12 +571,13 @@
   font-size: var(--text-xs);
 }
 
-/* ---- used context: the cards, the chart and the two sections ---------- */
+/* ---- used context: the split, the chart and the two sections ---------- */
 
 /* The page below the gauge answers "what is filling this window" three ways:
-   the four heaviest rows as cards, the per-turn chart, then the same rows
-   again split into what the conversation holds and what the harness brings. */
+   proportional blocks, a per-turn chart, and sections for the conversation
+   and its configuration. */
 .ctx-overview {
+  container: overview / inline-size;
   margin-top: var(--sp-4);
 }
 
@@ -591,56 +592,147 @@
   font-weight: var(--weight-semibold);
 }
 
-.ctx-cards {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--sp-2);
-}
-
-.ctx-card {
-  display: grid;
-  gap: 2px;
-  min-width: 0;
-  padding: var(--sp-3);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--r-sm);
-  background: var(--surface-sunken);
-}
-
-.ctx-card__head {
+/* Thin inset seams preserve the weighted boxes even for very small cells. */
+.ctx-used {
   display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  color: var(--text-tertiary);
-  font-size: var(--text-2xs);
-  min-width: 0;
-}
-
-.ctx-card__head svg {
-  flex: none;
-  color: var(--text-faint);
-}
-
-.ctx-card__name {
-  flex: 1;
-  min-width: 0;
+  height: 104px;
+  padding: 3px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-md);
+  background: var(--surface-sunken);
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.ctx-card__share,
-.ctx-card__value {
+.ctx-used__tail {
+  display: contents;
+}
+
+.ctx-used__pair,
+.ctx-used__tail,
+.ctx-used__block {
+  flex-basis: 0;
+  min-width: 0;
+  min-height: 0;
+}
+
+.ctx-used__pair {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Give the three smallest categories a shared column in a narrow pane. */
+@container overview (width < 480px) {
+  .ctx-used:has(> .ctx-used__block + .ctx-used__tail) {
+    height: 136px;
+  }
+
+  .ctx-used__block + .ctx-used__tail {
+    display: flex;
+    flex-direction: column;
+  }
+}
+
+.ctx-used__block {
+  position: relative;
+  container: cell / size;
+  overflow: hidden;
   font-variant-numeric: tabular-nums;
 }
 
-.ctx-card__value {
+.ctx-used__face {
+  position: absolute;
+  inset: 1px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 8px 10px;
+  overflow: hidden;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--block-color) 20%, var(--border-subtle));
+  background: linear-gradient(
+    color-mix(in srgb, var(--block-color) 9%, var(--surface-canvas)),
+    color-mix(in srgb, var(--block-color) 14%, var(--surface-canvas))
+  );
   color: var(--text-primary);
-  font-size: var(--text-md);
-  line-height: var(--leading-ui);
 }
 
-.ctx-card__meter,
+.ctx-used__head,
+.ctx-used__reading {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+.ctx-used__head {
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+}
+
+.ctx-used__head svg {
+  flex: none;
+  color: var(--block-color);
+}
+
+.ctx-used__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ctx-used__reading {
+  align-items: baseline;
+}
+
+.ctx-used__share {
+  font-size: 16px;
+  font-weight: var(--weight-medium);
+}
+
+.ctx-used__amount {
+  font-size: var(--text-2xs);
+  color: var(--text-tertiary);
+}
+
+@container cell (width < 100px) or (height < 84px) {
+  .ctx-used__face { padding: 6px 7px; }
+  .ctx-used__head { font-size: var(--text-2xs); gap: 4px; }
+  .ctx-used__share { font-size: var(--text-md); }
+}
+
+@container cell (width < 94px) or (height < 64px) {
+  .ctx-used__amount { display: none; }
+}
+
+@container cell (height < 80px) {
+  .ctx-used__face { justify-content: flex-start; gap: 2px; padding: 4px 6px; }
+  .ctx-used__reading { color: var(--text-secondary); }
+  .ctx-used__share { font-size: var(--text-2xs); font-weight: var(--weight-regular); }
+}
+
+@container cell (height < 46px) {
+  .ctx-used__face { justify-content: center; padding-block: 0; }
+  .ctx-used__reading { display: none; }
+}
+
+@container cell (width < 82px) {
+  .ctx-used__face { padding-inline: 4px; }
+  .ctx-used__head { gap: 3px; }
+}
+
+@container cell (width < 54px) {
+  .ctx-used__name { display: none; }
+  .ctx-used__share { font-size: 11px; }
+}
+
+@container cell (width < 44px) {
+  .ctx-used__reading { display: none; }
+}
+
+@container cell (height < 18px) or (width < 24px) {
+  .ctx-used__head { display: none; }
+}
+
 .ctx-bucket__meter {
   display: block;
   height: 2px;
@@ -649,7 +741,6 @@
   background: color-mix(in srgb, var(--text-primary) 7%, transparent);
 }
 
-.ctx-card__meter > span,
 .ctx-bucket__meter > span {
   display: block;
   height: 100%;
@@ -910,4 +1001,34 @@
   margin-top: 0;
   border-bottom: none;
   padding-bottom: 0;
+}
+
+.context-code {
+  margin: var(--sp-2) 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-sm);
+  background: var(--code-block-surface);
+  --snippet-gutter-bg: var(--code-block-surface);
+  overflow: clip;
+}
+
+.context-code__bar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-height: 30px;
+  padding: 2px var(--sp-1) 2px var(--sp-3);
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.context-code__lang {
+  font-family: var(--font-mono);
+  font-size: var(--text-assist);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-assist);
+  color: var(--text-tertiary);
+}
+
+.context-code__spacer {
+  flex: 1 1 auto;
 }

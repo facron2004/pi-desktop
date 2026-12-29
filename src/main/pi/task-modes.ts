@@ -13,6 +13,7 @@ import {
 import { TOOL_TYPES } from './tool-types'
 import { WORKSPACE_TOOL_HOOKS } from './workspace-tools'
 import { TURN_UNDO_HOOKS } from './turn-undo'
+import { BRANCH_READER } from './branch-reader'
 
 export type TaskModeSeed = 'default' | 'plan'
 
@@ -77,6 +78,8 @@ export default function (pi) {
   const goalType = ${JSON.stringify(GOAL_STATUS_KEY)};
   const planContextType = 'desktop-plan-context';
   const goalContextType = 'desktop-goal-context';
+  const imageContextType = 'desktop-image-context';
+  const memoryAddendumMarker = '# Pi memories\\n\\nThe following JSON string contains stored memories';
   const finishTool = 'desktop_goal_finish';
   const exitPlanTool = 'exit_plan_mode';
   const questionTool = ${JSON.stringify(ASK_USER_TOOL_NAME)};
@@ -199,6 +202,8 @@ export default function (pi) {
   // one-shot: the run they belong to consumes them, a later prompt does not.
   let imageRequest;
   let imageRunActive = false;
+  let imageRunInstruction;
+  let imageRunStartedAt = 0;
 
   ${WORKSPACE_TOOL_HOOKS}
   ${TURN_UNDO_HOOKS}
@@ -310,7 +315,8 @@ export default function (pi) {
     goalRoundWorked = false;
     goalAskedForOutcome = false;
   }
-  function goalContinueContent() {
+  function goalContinueContent(askForOutcome = false) {
+    if (askForOutcome) return 'Goal Mode is still active. If all the work is verified complete, call desktop_goal_finish with status complete now instead of replying with text only. If work remains, continue it. If you need the user, call desktop_goal_finish with status blocked and explain the blocker.';
     return 'Continue toward the active goal. If all work is verified complete, call desktop_goal_finish with complete. If progress requires user input or an external change, call it with blocked and explain the blocker.';
   }
   function baseTools() {
@@ -431,7 +437,7 @@ export default function (pi) {
     const fromTree = event?.type === 'session_tree';
     const previousBase = originalTools;
     if (!fromTree && previousBase) pi.setActiveTools(previousBase);
-    mode = startMode; goal = undefined; originalTools = undefined; imageRequest = undefined; imageRunActive = false;
+    mode = startMode; goal = undefined; originalTools = undefined; imageRequest = undefined; imageRunActive = false; imageRunInstruction = undefined; imageRunStartedAt = 0;
     seedPending = false;
     planReviewState = 'ready';
     questionCallId = undefined;
@@ -782,6 +788,77 @@ export default function (pi) {
     persist(ctx);
   });
 
+  function splitMemoryAddendum(text) {
+    if (typeof text !== 'string' || !text) return null;
+    if (text.startsWith(memoryAddendumMarker)) return { user: '', memory: text };
+    const separator = '\\n\\n---\\n\\n' + memoryAddendumMarker;
+    const index = text.indexOf(separator);
+    if (index >= 0) {
+      return { user: text.slice(0, index), memory: text.slice(index + 7) };
+    }
+    const plainSeparator = '\\n\\n' + memoryAddendumMarker;
+    const plainIndex = text.indexOf(plainSeparator);
+    if (plainIndex >= 0) {
+      return { user: text.slice(0, plainIndex), memory: text.slice(plainIndex + 2) };
+    }
+    return { user: text, memory: '' };
+  }
+
+  ${BRANCH_READER}
+
+  function recordedAddendum(raw) {
+    if (typeof raw !== 'string') return undefined;
+    if (raw.startsWith('<addendum>\\n') && raw.endsWith('\\n</addendum>')) {
+      return raw.slice('<addendum>\\n'.length, -'\\n</addendum>'.length);
+    }
+    return raw;
+  }
+
+  // Read the last memory snapshot and the four hidden notices in one pass.
+  // Compaction resets notice deduplication but keeps the recorded addendum.
+  const noticeTypes = new Set([planContextType, 'desktop-swarm-context', 'desktop-plugin-context', 'desktop-computer-context']);
+  const promptHistory = branchReader(() => ({ notices: new Map() }), (state, entry, activeMode) => {
+    if (entry?.type === 'message' && entry.message?.role === 'system') {
+      const sections = entry.message.sections;
+      if (sections && typeof sections === 'object' && Object.hasOwn(sections, 'addendum')) {
+        state.addendum = recordedAddendum(sections.addendum);
+      }
+    } else if (entry?.type === 'compaction' ||
+        (entry?.type === 'custom' && entry.customType === stateType && entry.data?.mode !== activeMode)) {
+      state.notices.clear();
+    } else if (entry?.type === 'custom_message' && noticeTypes.has(entry.customType)) {
+      if (entry.display === false && entry.details === undefined) state.notices.set(entry.customType, entry.content);
+      else state.notices.delete(entry.customType);
+    }
+  });
+
+  // Background memory extraction can refresh the memory summary between runs.
+  // Rewriting sections.addendum on a resumed session folds into message[0] on
+  // OpenAI Completions / Anthropic / Gemini and invalidates 100% of the KV
+  // cache. Keep the session's recorded memory snapshot when only the auto-memory
+  // tail changed; explicit customInstructions edits, disabling memories, or
+  // clearing memories still apply immediately.
+  function stabilizeResumeAddendum(event, ctx) {
+    const options = event?.systemPromptOptions;
+    if (!options || typeof options.appendSystemPrompt !== 'string' || !options.appendSystemPrompt) return;
+    const previous = promptHistory(ctx?.sessionManager, mode).addendum;
+    if (!previous || previous === options.appendSystemPrompt) return;
+    const prevParts = splitMemoryAddendum(previous);
+    const nextParts = splitMemoryAddendum(options.appendSystemPrompt);
+    if (!prevParts || !nextParts) return;
+    if (prevParts.memory && nextParts.memory && prevParts.user === nextParts.user) {
+      options.appendSystemPrompt = previous;
+    }
+  }
+
+  // Avoid appending identical hidden mode/capability notices on every follow-up
+  // turn: duplicate custom_messages on disk bloat history and get re-injected
+  // by downstream context extensions that rebuild from sessionManager entries.
+  function emitModeNotice(ctx, customType, content) {
+    if (promptHistory(ctx?.sessionManager, mode).notices.get(customType) === content) return undefined;
+    return { message: { customType, display: false, content } };
+  }
+
   pi.on('before_agent_start', (event, ctx) => {
     // The first turn is where a seeded mode reaches the session. Doing it here
     // rather than at session start keeps a warmed-but-unused new chat from
@@ -790,12 +867,21 @@ export default function (pi) {
     // The run's skill catalog, before the prompt is filtered: an unused skill
     // stays out of the conversation's context, and the tool keeps the index.
     syncSkillContext(event);
+    stabilizeResumeAddendum(event, ctx);
     guideWorkspaceTools(event);
     const guidelines = event?.systemPromptOptions?.promptGuidelines;
     if (Array.isArray(guidelines) && !guidelines.includes(progressGuideline)) {
       guidelines.push(progressGuideline);
     }
+    // Keep the answer guideline stable across default-mode turns (including
+    // one-shot image runs) so sections.rules never churns mid-session and busts
+    // the system-prompt KV cache. Plan Mode asks for a plan document instead.
+    if (mode !== 'plan' && Array.isArray(guidelines) && !guidelines.includes(answerGuideline)) {
+      guidelines.push(answerGuideline);
+    }
     imageRunActive = false;
+    imageRunInstruction = undefined;
+    imageRunStartedAt = 0;
     if (imageRequest) {
       const request = imageRequest;
       imageRequest = undefined;
@@ -803,6 +889,7 @@ export default function (pi) {
       // prompt must not inherit them just because the first send failed.
       if (mode !== 'swarm' && typeof event?.prompt === 'string' && event.prompt.trim() === request.prompt) {
         imageRunActive = true;
+        imageRunStartedAt = Date.now();
         const selected = event?.systemPromptOptions?.selectedTools;
         if (Array.isArray(selected) && !selected.includes('generate_image')) {
           selected.push('generate_image');
@@ -815,47 +902,43 @@ export default function (pi) {
         const referenceNote = hasReferences
           ? 'The user attached reference image(s) to this message. Carefully inspect their subject, style, composition, lighting, colour palette and key visual details, and fold those details into your refined prompt so the generated picture follows the reference. '
           : '';
-        const content = 'Image generation request: ' + request.prompt + '\\n\\n' + referenceNote + 'Refine it into one detailed image prompt: name the subject, style, composition, colours and any exact text that must appear in the picture. Then call generate_image exactly once with prompt set to the refined prompt and these options unchanged (' + options.join(', ') + '). Do not use any other tool, and do not ask questions when the request is clear. After the tool returns, keep your visible reply to one short sentence. Do not repeat the refined prompt or the saved file paths: the app shows the pictures below your reply and keeps the prompt folded inside the image card.';
-        // A section lives for this run only. A returned message would stay in
-        // the session and tell every later turn to draw another picture.
-        const sections = event?.systemPromptOptions?.sections;
-        if (sections && typeof sections === 'object') {
-          sections['desktop-image'] = content;
-          return;
-        }
-        return { systemPrompt: String(event?.systemPrompt || '') + '\\n\\n' + content };
+        // Deliver the one-shot image instruction as an ephemeral context message
+        // right before the user's prompt rather than mutating system prompt
+        // sections, which caused two full KV-cache busts (adding and removing
+        // the section) on every image turn.
+        imageRunInstruction = 'Image generation request: ' + request.prompt + '\\n\\n' + referenceNote + 'Refine it into one detailed image prompt: name the subject, style, composition, colours and any exact text that must appear in the picture. Then call generate_image exactly once with prompt set to the refined prompt and these options unchanged (' + options.join(', ') + '). Do not use any other tool, and do not ask questions when the request is clear. After the tool returns, keep your visible reply to one short sentence. Do not repeat the refined prompt or the saved file paths: the app shows the pictures below your reply and keeps the prompt folded inside the image card.';
+        return;
       }
     }
-    // The answer's own shape travels with the commentary's: one turn is a live
-    // narration and a settled conclusion, and the second half is asked for here
-    // because no tool owns it. An image run asks for one short sentence and Plan
-    // Mode for a plan document, so neither is told to open with a conclusion.
-    if (mode !== 'plan' && !imageRunActive && Array.isArray(guidelines) && !guidelines.includes(answerGuideline)) {
-      guidelines.push(answerGuideline);
-    }
-    if (mode === 'plan') return { message: {
-      customType: planContextType, display: false,
-      content: 'Plan Mode is active. Inspect the relevant code with read-only tools. If a decision needs user input, use ' + questionTool + ' with clear options and wait for the choice. Once the plan is ready, show the complete Markdown in the visible reply with the goal, ordered checkbox steps, affected areas, verification, and any material risks. Then submit that same Markdown in one exit_plan_mode call on its own. Approval restores the implementation tools. If the user keeps planning, wait for their next message before revising or submitting again.'
-    } };
-    if (mode === 'swarm') return { message: {
-      customType: 'desktop-swarm-context', display: false,
-      content: 'Swarm Mode is active. You are the orchestrator. Only decompose tasks, schedule named workers, review results and integrate approved changes. Delegate ALL implementation, including small edits, tests, documentation, debugging, fixes and conflict resolution, to workers. Give requirements and acceptance criteria, never write the solution or a patch yourself. Use relative paths. Assign non-overlapping files to parallel workers and serialize overlapping edits. Git is optional. In a shared folder workers edit project files directly. Do not initialize Git. Review changed files, delegate verification to workers and skip swarm_integrate. In a Git repository each worker uses an isolated worktree without uncommitted edits. The target is local main if present, otherwise the current branch or detached HEAD. An unborn branch starts empty. Successful edits are committed and merged into the orchestrator. Choose the team size for the work and available resources. Launch independent work in one swarm_task with a tasks array. Give each entry a distinct name and task. Include create with a role for new workers. If all these workers can handle the remaining independent tasks, put self-contained briefings in backlog. Each backlog request omits prior jobs. For many short related read-only checks use groupSize=4 to share model turns while keeping individual reports. Set keepAlive=false on swarm_task when no follow-up needs the worker context so idle processes exit promptly. Reuse names for follow-ups with swarm_message. Use swarm_spawn for advance setup or configuration changes, swarm_collect for background reports, swarm_status to inspect the team and swarm_disband to end it. Check swarm_status for the workspace mode. For Git teams review the destination and combined diff using diffOffset=0 and follow any next offsets. Send every issue back to the responsible worker with swarm_message. For a merge conflict, the same worker will receive the conflicted files in its own worktree. Review the new result before integration. For Git teams only, when changes are ready, call swarm_integrate with the exact reviewed orchestrator HEAD and the applicable predefined project checks. Only this tool may update the original destination. Never skip checks, force a merge, or push. On failure report the issue and retained paths. Disband the team after verification and any required integration. Give every assignment a complete briefing and report each worker result faithfully. Computer Use is unavailable in Swarm Mode.'
-    } };
-    if (mode === 'plugin') return { message: {
-      customType: 'desktop-plugin-context', display: false,
-      content: 'Plugin Mode is active. Build or modify a Pi extension for the user. Read the Pi extension documentation and a working example first (docs/extensions.md and examples/extensions in the Pi package). Keep the extension small and self-contained: register tools, commands, UI or hooks through the pi API instead of changing Pi itself. Put a global extension in ~/.pi/agent/extensions/<name>.ts, or a project-local one in .pi/extensions/<name>.ts. After writing it, load it with a throwaway pi run using -e ./path.ts to confirm it registers, then stop that process. Report the file path and how the user enables or reloads it.'
-    } };
+    if (mode === 'plan') return emitModeNotice(
+      ctx,
+      planContextType,
+      'Plan Mode is active. Inspect the relevant code with read-only tools. If a decision needs user input, use ' + questionTool + ' with clear options and wait for the choice. Once the plan is ready, show the complete Markdown in the visible reply with the goal, ordered checkbox steps, affected areas, verification, and any material risks. Then submit that same Markdown in one exit_plan_mode call on its own. Approval restores the implementation tools. If the user keeps planning, wait for their next message before revising or submitting again.'
+    );
+    if (mode === 'swarm') return emitModeNotice(
+      ctx,
+      'desktop-swarm-context',
+      'Swarm Mode is active. You are the orchestrator. Only decompose tasks, schedule named workers, review results and integrate approved changes. Delegate ALL implementation, including small edits, tests, documentation, debugging, fixes and conflict resolution, to workers. Give requirements and acceptance criteria, never write the solution or a patch yourself. Use relative paths. Assign non-overlapping files to parallel workers and serialize overlapping edits. Git is optional. In a shared folder workers edit project files directly. Do not initialize Git. Review changed files, delegate verification to workers and skip swarm_integrate. In a Git repository each worker uses an isolated worktree without uncommitted edits. The target is local main if present, otherwise the current branch or detached HEAD. An unborn branch starts empty. Successful edits are committed and merged into the orchestrator. Choose the team size for the work and available resources. Launch independent work in one swarm_task with a tasks array. Give each entry a distinct name and task. Include create with a role for new workers. If all these workers can handle the remaining independent tasks, put self-contained briefings in backlog. Each backlog request omits prior jobs. For many short related read-only checks use groupSize=4 to share model turns while keeping individual reports. Set keepAlive=false on swarm_task when no follow-up needs the worker context so idle processes exit promptly. Reuse names for follow-ups with swarm_message. Use swarm_spawn for advance setup or configuration changes, swarm_collect for background reports, swarm_status to inspect the team and swarm_disband to end it. Check swarm_status for the workspace mode. For Git teams review the destination and combined diff using diffOffset=0 and follow any next offsets. Send every issue back to the responsible worker with swarm_message. For a merge conflict, the same worker will receive the conflicted files in its own worktree. Review the new result before integration. For Git teams only, when changes are ready, call swarm_integrate with the exact reviewed orchestrator HEAD and the applicable predefined project checks. Only this tool may update the original destination. Never skip checks, force a merge, or push. On failure report the issue and retained paths. Disband the team after verification and any required integration. Give every assignment a complete briefing and report each worker result faithfully. Computer Use is unavailable in Swarm Mode.'
+    );
+    if (mode === 'plugin') return emitModeNotice(
+      ctx,
+      'desktop-plugin-context',
+      'Plugin Mode is active. Build or modify a Pi extension for the user. Read the Pi extension documentation and a working example first (docs/extensions.md and examples/extensions in the Pi package). Keep the extension small and self-contained: register tools, commands, UI or hooks through the pi API instead of changing Pi itself. Put a global extension in ~/.pi/agent/extensions/<name>.ts, or a project-local one in .pi/extensions/<name>.ts. After writing it, load it with a throwaway pi run using -e ./path.ts to confirm it registers, then stop that process. Report the file path and how the user enables or reloads it.'
+    );
+    // The computer and browser tool schemas already describe the individual
+    // actions, coordinate system, browser profile and ref lifetime.
     const capabilityNotices = [];
     if (computerEnabled && !hasActiveGoal()) {
-      capabilityNotices.push('Computer Use is enabled in Settings. Operate the Windows desktop with the computer tool. Call screenshot before any click, move or scroll, and use only pixels from that image (origin top-left). Window bounds are not click coordinates. After each action, screenshot again before deciding the next step. Prefer a file, command or API when one can do the job; use the desktop for a native app UI. Do not delegate Computer Use to a subagent. The setting already approved these actions.');
+      capabilityNotices.push('Computer Use is enabled and approved for the main agent only. Prefer files, commands or APIs. For native UI, use computer with fresh screenshot pixels before and after actions.');
     }
     if (browserEnabled && !hasActiveGoal()) {
-      capabilityNotices.push('Browser Use is enabled in Settings. For a web page, a localhost app or a UI check, use the browser tool instead of Computer Use: open the URL, then act on the refs a snapshot prints. Open and reload already return fresh refs. For click, type or press that changes the page, set snapshotAfter=true to see the result in the same call. Use the latest returned refs. For delayed changes use wait with a selector or text. Read console when a page does not react; an uncaught error there usually explains it. Type with submit to press Enter for a form. The browser runs on its own profile, so sign-ins there are not the reader\\'s own. The setting already approved these actions.');
+      capabilityNotices.push('Browser Use is enabled and approved. Use browser for web and localhost UI. Open and reload return fresh refs. Use snapshotAfter=true on page-changing actions, wait for delayed changes and check console on errors.');
     }
-    if (capabilityNotices.length > 0) return { message: {
-      customType: 'desktop-computer-context', display: false,
-      content: capabilityNotices.join('\\n\\n')
-    } };
+    if (capabilityNotices.length > 0) return emitModeNotice(
+      ctx,
+      'desktop-computer-context',
+      capabilityNotices.join('\\n\\n')
+    );
   });
 
   pi.on('message_end', ({ message }) => {
@@ -926,6 +1009,8 @@ export default function (pi) {
   // conversations still see outside context from earlier turns.
   pi.on('agent_end', () => {
     imageRunActive = false;
+    imageRunInstruction = undefined;
+    imageRunStartedAt = 0;
     appendContextClassification();
     if (externalToolOverrides.size) {
       pi.appendEntry(externalOverrideEntry, { toolNames: [...externalToolOverrides] });
@@ -1267,13 +1352,13 @@ export default function (pi) {
     goalRounds += 1;
     goalRoundWorked = false;
     return { continue: true, entries: [...(event.entries ?? []), { type: 'custom_message', customType: goalContinueCustomType, display: false,
-      content: goalAskedForOutcome
-        ? 'Goal Mode is still active. If all the work is verified complete, call desktop_goal_finish with status complete now instead of replying with text only. If work remains, continue it. If you need the user, call desktop_goal_finish with status blocked and explain the blocker.'
-        : goalContinueContent() }] };
+      content: goalContinueContent(goalAskedForOutcome) }] };
   });
 
   pi.on('agent_settled', (event, ctx) => {
     imageRunActive = false;
+    imageRunInstruction = undefined;
+    imageRunStartedAt = 0;
     questionCallId = undefined;
     questionDismissed = false;
     // The session-level run is over (retries, compaction and goal
@@ -1286,41 +1371,166 @@ export default function (pi) {
     if (changed) persist(ctx);
   });
 
-  pi.on('context', event => {
+  // Pi sends hidden mode and capability notices as user messages. Moving an
+  // unchanged notice past the last answer invalidates the cached prefix,
+  // including all tool results after it. Keep the first copy in the current
+  // identical run; a changed notice still moves to the newest copy.
+  // Only inspect this branch's actual context, which may have been compacted.
+  function stableNoticePosition(messages, customType) {
+    let position = -1;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = messages[i];
+      if (customType === planContextType && position !== -1 &&
+          message.role === 'toolResult' && message.toolName === exitPlanTool &&
+          message.details?.approved === true) {
+        break;
+      }
+      if (message.customType !== customType) continue;
+      if (message.role !== 'custom' || message.display !== false ||
+          typeof message.content !== 'string' || message.details !== undefined) {
+        return position === -1 ? i : position;
+      }
+      if (position !== -1 && message.content !== messages[position].content) break;
+      position = i;
+    }
+    return position;
+  }
+
+  // An automatic continuation extends the same objective. Accept only the two
+  // hidden reminders we generate. A user edit, attachment, compaction or any
+  // unfamiliar context still needs the full current goal.
+  function goalPromptIndex(messages, objective) {
+    if (typeof objective !== 'string' || objective.length < 2048) return -1;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = messages[i];
+      if (message.role === 'assistant' || message.role === 'toolResult') continue;
+      if (message.role === 'custom' && message.customType === goalContinueCustomType &&
+          message.display === false && message.details === undefined &&
+          (message.content === goalContinueContent() || message.content === goalContinueContent(true))) continue;
+      if (message.role !== 'user') break;
+      const content = message.content;
+      const text = Array.isArray(content) && content.length === 1 && content[0]?.type === 'text'
+        ? content[0].text : content;
+      return text === objective ? i : -1;
+    }
+    return -1;
+  }
+
+  function isNextUserBoundary(messages, index) {
+    for (let j = index + 1; j < messages.length; j++) {
+      const next = messages[j];
+      if (!next) continue;
+      if (next.role === 'user') return true;
+      // Hidden notices (goal/image/capability/digest) travel immediately before
+      // the next user prompt and serialize as user-role messages on the wire.
+      if (next.role === 'custom' && next.display === false) continue;
+      return false;
+    }
+    return false;
+  }
+
+  // On OpenAI Completions routes Pi replays plain reasoning_content even after
+  // a final answer. Replaying stale private reasoning (often 10K-40K tokens on
+  // Kimi / DeepSeek / SenseNova) bloats follow-ups, wastes uncached prefill
+  // tokens and pushes sessions toward upstream context ceilings. Keep all tool
+  // rounds, signed/opaque blocks, redacted blocks and ongoing work intact.
+  // Change only the request copy, so replay, export and the transcript keep
+  // every block.
+  function omitFinishedReasoning(messages, model) {
+    if (!model || model.api !== 'openai-completions') return;
+    for (let i = 0; i + 1 < messages.length; i++) {
+      const answer = messages[i];
+      if (answer.role !== 'assistant' || answer.stopReason !== 'stop' || !isNextUserBoundary(messages, i) ||
+          answer.provider !== model.provider || answer.model !== model.id || answer.api !== model.api ||
+          !Array.isArray(answer.content)) continue;
+      const parts = answer.content;
+      if (!parts.some(p => p.type === 'thinking') ||
+          !parts.every(p => p.type === 'text' || (p.type === 'thinking' && !p.redacted &&
+            p.thinkingSignature === 'reasoning_content' && typeof p.thinking === 'string'))) continue;
+      const text = parts.filter(p => p.type === 'text');
+      if (text.some(p => typeof p.text === 'string' && p.text.trim())) {
+        messages[i] = { ...answer, content: text };
+      }
+    }
+  }
+
+  function applyDesktopContext(inputMessages, model) {
+    if (!Array.isArray(inputMessages)) return inputMessages;
     // Pi also requests context for automatic continuations and tool follow-ups.
     // Build the instruction from the current goal for each of those requests.
     const activeGoal = hasActiveGoal() && !imageRunActive;
-    const lastPlanContext = mode === 'plan' && !imageRunActive
-      ? event.messages.findLastIndex(message => message.customType === planContextType)
+    const planIndex = mode === 'plan' && !imageRunActive
+      ? stableNoticePosition(inputMessages, planContextType)
       : -1;
-    const lastGoalContinue = activeGoal
-      ? event.messages.findLastIndex(message => message.customType === goalContinueCustomType)
+    const swarmIndex = mode === 'swarm' && !imageRunActive
+      ? stableNoticePosition(inputMessages, 'desktop-swarm-context')
       : -1;
-    const lastSwarmContext = mode === 'swarm' && !imageRunActive
-      ? event.messages.findLastIndex(message => message.customType === 'desktop-swarm-context')
+    const pluginIndex = mode === 'plugin' && !imageRunActive
+      ? stableNoticePosition(inputMessages, 'desktop-plugin-context')
       : -1;
-    const lastPluginContext = mode === 'plugin' && !imageRunActive
-      ? event.messages.findLastIndex(message => message.customType === 'desktop-plugin-context')
+    const capabilityIndex = (computerEnabled || browserEnabled) && mode !== 'plan' && mode !== 'swarm' && !imageRunActive
+      ? stableNoticePosition(inputMessages, 'desktop-computer-context')
       : -1;
-    const lastCapabilityContext = (computerEnabled || browserEnabled) && mode !== 'plan' && mode !== 'swarm' && !imageRunActive
-      ? event.messages.findLastIndex(message => message.customType === 'desktop-computer-context')
-      : -1;
-    const messages = event.messages.filter((message, index) => {
-      if (message.customType === planContextType) return index === lastPlanContext;
+    let messages = inputMessages.filter((message, index) => {
+      if (message.role === 'system') return true;
+      if (message.customType === planContextType) return index === planIndex;
       if (message.customType === goalContextType) return false;
-      if (message.customType === goalContinueCustomType) return index === lastGoalContinue;
+      if (message.customType === imageContextType) return false;
+      if (message.customType === goalContinueCustomType) return activeGoal;
       if (message.customType === 'desktop-subagent-context') return false;
-      if (message.customType === 'desktop-swarm-context') return index === lastSwarmContext;
-      if (message.customType === 'desktop-plugin-context') return index === lastPluginContext;
-      if (message.customType === 'desktop-computer-context') return index === lastCapabilityContext;
+      if (message.customType === 'desktop-swarm-context') return index === swarmIndex;
+      if (message.customType === 'desktop-plugin-context') return index === pluginIndex;
+      if (message.customType === 'desktop-computer-context') return index === capabilityIndex;
       return true;
     });
+    let goalIndex = -1;
+    if (activeGoal) {
+      goalIndex = goalPromptIndex(messages, goal.text);
+      // Removing a reminder shifts every tool result after it. Keep the ones
+      // following this exact prompt in place, otherwise keep only the latest.
+      const start = goalIndex >= 0 ? goalIndex :
+        messages.findLastIndex(message => message.customType === goalContinueCustomType);
+      if (start > 0 && messages.some((m, i) => i < start && m.customType === goalContinueCustomType)) {
+        const previousLength = messages.length;
+        messages = messages.filter((m, i) => i >= start || m.customType !== goalContinueCustomType);
+        if (goalIndex >= 0) goalIndex -= previousLength - messages.length;
+      }
+    }
+    omitFinishedReasoning(messages, model);
+    if (imageRunActive && imageRunInstruction) {
+      let lastUserIndex = -1;
+      for (let i = messages.length - 1; i >= 0; i--) {
+        if (messages[i]?.role === 'user') { lastUserIndex = i; break; }
+      }
+      messages.splice(lastUserIndex < 0 ? messages.length : lastUserIndex, 0, {
+        role: 'custom', customType: imageContextType, display: false,
+        timestamp: imageRunStartedAt || Date.now(),
+        content: imageRunInstruction
+      });
+    }
     goalTextForRequest = activeGoal ? goal.text : undefined;
-    if (activeGoal) messages.push({
-      role: 'custom', customType: goalContextType, display: false, timestamp: Date.now(),
-      content: 'Goal Mode is active. Keep working toward the user goal and verify the outcome. Before finishing, call desktop_goal_finish with status complete and a summary only when all requested work is done, or status blocked when user input, approval or an unavailable external dependency prevents progress. Do not mark incomplete work complete. Goal: ' + goalTextForRequest
-    });
-    return { messages };
+    if (activeGoal) {
+      // Keep the instructions next to the exact objective and leave tool
+      // results last. A separate reminder after them breaks prefix reuse.
+      const instruction = goalIndex < 0 ? 'Goal: ' + goalTextForRequest
+        : 'The following user request is the full active goal. Call each required tool in the same response as its progress note.';
+      messages.splice(goalIndex < 0 ? messages.length : goalIndex, 0, {
+        role: 'custom', customType: goalContextType, display: false, timestamp: Date.now(),
+        content: 'Goal Mode is active. Keep working toward the user goal and verify the outcome. Before finishing, call desktop_goal_finish with status complete and a summary only when all requested work is done, or status blocked when user input, approval or an unavailable external dependency prevents progress. Do not mark incomplete work complete. ' + instruction
+      });
+    }
+    return messages;
+  }
+
+  pi.on('context', (event, ctx) => {
+    return { messages: applyDesktopContext(event.messages, ctx?.model) };
+  });
+
+  // Runs after all context handlers (including user packages that rebuild
+  // messages from sessionManager entries), so prefix-preserving deduplication,
+  // finished-reasoning omission, and goal/image placement survive intact.
+  pi.on('context_with_system', (event, ctx) => {
+    return { messages: applyDesktopContext(event.messages, ctx?.model) };
   });
 }`
 }

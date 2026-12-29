@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { Fragment, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import {
   Check,
   ChevronDown,
@@ -23,6 +23,16 @@ import { useAppStore } from '../store/useAppStore'
 import { readMessageOpen, readProcessOpen, writeMessageOpen, writeProcessOpen } from '../lib/view-state'
 import { mayOverflowPromptFold, promptOverflows, USER_PROMPT_FOLD_LINES } from '../lib/user-prompt-fold'
 import { useConversationValue } from '../hooks/useConversationValue'
+import { useThinkingReveal } from '../hooks/useThinkingReveal'
+import { useDelayedUnmount } from '../hooks/useDelayedUnmount'
+import {
+  createThinkingSplitter,
+  joinedThinkingLength,
+  parseThinkingInline,
+  thinkingPreview,
+  type ThinkingInlineToken,
+  type ThinkingSplitter
+} from '../lib/thinking-format'
 import { useThreadEnv } from './conversation/ThreadEnvContext'
 import { SideChatRefChip } from './side-chat/SideChatRefChip'
 
@@ -420,6 +430,38 @@ export const AssistantImage = memo(function AssistantImage({ data, mimeType, blo
   )
 })
 
+function renderThinkingTokens(tokens: readonly ThinkingInlineToken[]): ReactNode[] {
+  return tokens.map((token, index) => {
+    if (token.type === 'text') {
+      return <Fragment key={index}>{token.text}</Fragment>
+    }
+    if (token.type === 'code') {
+      return (
+        <code key={index} className="thinking__code">
+          {token.text}
+        </code>
+      )
+    }
+    if (token.type === 'strong') {
+      return (
+        <strong key={index} className="thinking__strong">
+          {renderThinkingTokens(token.children)}
+        </strong>
+      )
+    }
+    return (
+      <del key={index} className="thinking__del">
+        {renderThinkingTokens(token.children)}
+      </del>
+    )
+  })
+}
+
+const ThinkingParagraph = memo(function ThinkingParagraph({ text }: { text: string }) {
+  const tokens = useMemo(() => parseThinkingInline(text), [text])
+  return <p className="thinking__text">{renderThinkingTokens(tokens)}</p>
+})
+
 export const ThinkingBlock = memo(
   function ThinkingBlock({
     rowId,
@@ -439,43 +481,109 @@ export const ThinkingBlock = memo(
       `${threadKey}\0${disclosureKey}`,
       () => readProcessOpen(threadKey, disclosureKey) === true
     )
+    // The body stays mounted one exit beat after the fold closes, so the
+    // stylesheet can fade it out instead of vanishing it in one frame.
+    const bodyMounted = useDelayedUnmount(open)
+    const bodyRef = useRef<HTMLDivElement>(null)
+    const stickToBottomRef = useRef(true)
+    const wasOpenRef = useRef(false)
 
     const toggle = () => {
       const next = !open
       setOpen(next)
       writeProcessOpen(threadKey, disclosureKey, next ? true : undefined)
     }
+
+    // Pace the whole visible stretch with one cursor rather than each last
+    // paragraph on its own: when one part joins or a provider hands over
+    // several paragraphs at once, all of it flows in smoothly instead of the
+    // finished paragraphs landing whole in a single frame. While collapsed the
+    // cursor stays at the end of the text, so opening the disclosure shows
+    // everything already written at once and only paces what arrives next.
+    // The cursor is a character count the splitter consumes part by part — no
+    // per-frame join, no re-slicing of the whole stretch.
+    const revealLength = useThinkingReveal(joinedThinkingLength(parts), open, Boolean(streaming))
+
     // Each reasoning step is its own paragraph, so the gap between steps is the
     // block's own spacing instead of the full blank line a `pre-wrap` `\n\n`
-    // reserves. Blank lines inside one step are split too: Pi sometimes delivers
-    // a whole stretch of reasoning as one block. Defer splitting while collapsed
-    // so long hidden reasoning does not burn CPU on every streamed frame.
-    const paragraphs = useMemo(
-      () =>
-        open
-          ? parts
-              .flatMap((part) => part.split(/\n[ \t]*\n/))
-              .map((paragraph) => paragraph.trim())
-              .filter(Boolean)
-          : [],
-      [open, parts]
-    )
+    // reserves. Blank lines separate steps, and a genuinely long single
+    // paragraph is broken at sentence boundaries so reasoning never becomes a
+    // wall of grey text. The splitter is incremental: every frame pays only
+    // for the characters the cursor just revealed, never for the whole
+    // stretch again. Collapsed, there is nothing to split at all — the row
+    // reads its preview instead and mounts the body on demand.
+    const splitterRef = useRef<ThinkingSplitter | null>(null)
+    const paragraphs = useMemo(() => {
+      if (!bodyMounted) return []
+      const splitter = (splitterRef.current ??= createThinkingSplitter())
+      return splitter.advance(parts, revealLength)
+    }, [bodyMounted, parts, revealLength])
+    // A collapsed row still says what the agent is thinking right now: one
+    // quiet line holding the newest thought's tail. It lives beside the head
+    // button (not inside it) and stays out of the accessibility tree, because
+    // the disclosure button itself already names the row.
+    const preview = useMemo(() => (open ? '' : thinkingPreview(parts)), [open, parts])
+
+    // Inside the body's scroll cap, keep following the newest words while the
+    // reader is at the bottom — and stop following the moment they scroll up
+    // to read an earlier step. A settled row opens at its top so it reads from
+    // the beginning.
+    useLayoutEffect(() => {
+      const body = bodyRef.current
+      if (!open || !body) {
+        wasOpenRef.current = false
+        return
+      }
+      const justOpened = !wasOpenRef.current
+      wasOpenRef.current = true
+      if (justOpened) {
+        if (streaming) {
+          body.scrollTop = body.scrollHeight
+          stickToBottomRef.current = true
+        } else {
+          stickToBottomRef.current = body.scrollHeight - body.clientHeight < 48
+        }
+        return
+      }
+      if (stickToBottomRef.current) body.scrollTop = body.scrollHeight
+    }, [open, revealLength, streaming])
+
     return (
       <div className="thinking" data-open={open} data-streaming={streaming ? 'true' : undefined}>
-        <button
-          type="button"
-          className="thinking__head"
-          aria-expanded={open}
-          aria-controls={open ? bodyId : undefined}
-          onClick={toggle}
-        >
-          <ChevronRight size={13} className="caret" data-open={open} aria-hidden="true" />
-          <span className="thinking__title">{t('Thinking content')}</span>
-        </button>
-        {open ? (
-          <div className="thinking__body" id={bodyId} role="region" aria-label={t('Thinking content')} tabIndex={0}>
+        <div className="thinking__bar">
+          <button
+            type="button"
+            className="thinking__head"
+            aria-expanded={open}
+            aria-controls={open ? bodyId : undefined}
+            onClick={toggle}
+          >
+            <ChevronRight size={13} className="caret" data-open={open} aria-hidden="true" />
+            <span className="thinking__title">{t('Thinking content')}</span>
+          </button>
+          {preview ? (
+            <span className="thinking__preview" aria-hidden="true">
+              {preview}
+            </span>
+          ) : null}
+        </div>
+        {bodyMounted ? (
+          <div
+            ref={bodyRef}
+            className="thinking__body"
+            data-closing={!open || undefined}
+            aria-hidden={!open || undefined}
+            id={bodyId}
+            role="region"
+            aria-label={t('Thinking content')}
+            tabIndex={0}
+            onScroll={(event) => {
+              const body = event.currentTarget
+              stickToBottomRef.current = body.scrollHeight - body.scrollTop - body.clientHeight < 48
+            }}
+          >
             {paragraphs.map((paragraph, index) => (
-              <p key={index} className="thinking__text">{paragraph}</p>
+              <ThinkingParagraph key={index} text={paragraph} />
             ))}
           </div>
         ) : null}

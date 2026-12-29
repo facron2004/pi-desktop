@@ -57,9 +57,16 @@ export interface GitObjectRead {
   /** The object's bytes, or null when git says there is no such object. */
   buffer: Buffer | null
   /**
+   * True only when `cat-file --batch` answered `<spec> missing`: a spec git
+   * cannot resolve. `ambiguous` and helper failures leave this unset and carry
+   * `unavailable` instead, so a caller that only wants "no such side" never
+   * confuses those with a missing file.
+   */
+  missing?: boolean
+  /**
    * Set when the child could not answer and the caller should keep its process:
    * the spec cannot be expressed on one line, the object is larger than the
-   * buffer a spawned read allows, or the child stopped.
+   * buffer a spawned read allows, the spec is ambiguous, or the child stopped.
    */
   unavailable?: string
 }
@@ -161,14 +168,21 @@ function drain(helper: Helper): void {
       stopHelper(helper, 'the reply header is not the batch protocol')
       return
     }
-    const fields = header.text.split(' ')
-    if (fields.length === 2 && (fields[1] === 'missing' || fields[1] === 'ambiguous')) {
+    // A `missing` or `ambiguous` reply echoes the spec verbatim before the last
+    // space (`HEAD:dir/my file.ts missing`), so matching the suffix rather than
+    // `split(' ').length === 2` keeps a space in a filename from being read as a
+    // broken protocol — which used to kill a healthy helper and restart it on
+    // the next read. `ambiguous` is not `missing`: an ambiguous short id keeps
+    // its process so the error pane shows git's own ambiguity message.
+    if (header.text.endsWith(' missing') || header.text.endsWith(' ambiguous')) {
       if (helper.buffered < header.bytes + 1) return
+      const isMissing = header.text.endsWith(' missing')
       takeBytes(helper, header.bytes + 1)
       helper.pending = null
-      pending({ buffer: null })
+      pending(isMissing ? { buffer: null, missing: true } : { buffer: null, unavailable: 'ambiguous object name' })
       continue
     }
+    const fields = header.text.split(' ')
     const size = Number(fields[2])
     if (fields.length !== 3 || !Number.isFinite(size) || size < 0) {
       // Not the batch protocol: stop rather than read the next reply wrong.

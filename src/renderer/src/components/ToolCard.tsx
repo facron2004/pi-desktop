@@ -22,6 +22,7 @@ import { basename, relativePath } from '../lib/path'
 import { subagentCalls, type SubagentTreeTask } from '../lib/subagents'
 import { readToolFull, readToolOpen, writeToolFull, writeToolOpen } from '../lib/view-state'
 import { useConversationValue } from '../hooks/useConversationValue'
+import { useDelayedUnmount } from '../hooks/useDelayedUnmount'
 import { CopyButton } from './conversation/CopyButton'
 import { ImageButton, inlineOfDataUrl } from './Lightbox'
 import { localizeToolError, ToolResultPanel } from './conversation/ToolResultPanel'
@@ -80,6 +81,9 @@ export const ToolCard = memo(function ToolCard({
   const reveal = jump?.kind === 'tool' && jump.key === item.id
   useRevealDisclosure(reveal, setManualOpen, threadKey, item.id, 'tool')
   const open = reveal || (expanded ?? manualOpen ?? (presentation !== 'link' && item.status === 'error'))
+  // The panel stays mounted one exit beat after the fold closes (see
+  // `useDelayedUnmount`); while it leaves it keeps the content it showed.
+  const bodyMounted = useDelayedUnmount(open)
   const toggleOpen = () => {
     if (onExpandedChange) {
       onExpandedChange(!open)
@@ -299,6 +303,7 @@ export const ToolCard = memo(function ToolCard({
     <ToolResultPanel
       item={item}
       open={open}
+      exiting={bodyMounted && !open}
       full={full}
       onFullChange={setFull}
       diffs={diffs}

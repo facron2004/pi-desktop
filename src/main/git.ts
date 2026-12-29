@@ -208,9 +208,19 @@ interface RevisionReading {
  * cannot express, and a child that stopped, keep the process, so the answer is
  * the same either way.
  */
-async function readRevision(root: string, revision: string): Promise<RevisionReading> {
+async function readRevision(
+  root: string,
+  revision: string,
+  options?: { trustMissing?: boolean }
+): Promise<RevisionReading> {
   const read = await readGitObject(root, revision)
   if (read.buffer) return { buffer: read.buffer, missing: false, stderr: '' }
+  // Callers such as a commit file's side text render `buffer: null` as an empty
+  // side whether the path was absent or unreadable, so for them a child
+  // `missing` answer needs no confirming process. `readFileDiff` omits this and
+  // keeps the check below, because drawing a removed blob from a corrupt odb as
+  // an all-added file is wrong.
+  if (read.missing && options?.trustMissing) return { buffer: null, missing: true, stderr: '' }
   // The child answers `missing` both for a path git cannot resolve and for an
   // object that is there but unreadable — a corrupt or removed blob — and only a
   // process tells them apart: `git show` says "does not exist in 'HEAD'" for the
@@ -2275,36 +2285,44 @@ async function commitSides(
   const posix = filePath.replace(/\\/g, '/')
 
   const showSide = async (revision: string): Promise<string> => {
-    const shown = await readRevision(root, revision)
+    // A missing side is rendered as an empty side either way, so a child
+    // `missing` answer needs no confirming `git show` for an added or deleted
+    // file. `unavailable` (a newline path, a stopped child) still keeps the
+    // process inside `readRevision`.
+    const shown = await readRevision(root, revision, { trustMissing: true })
     return shown.buffer ? shown.buffer.toString('utf8') : ''
   }
 
-  let oldRaw = ''
+  let oldRaw: string
   let newRaw = ''
   if (against === 'parent') {
     // A pathspec would make git call the rename an addition (the old path is not
     // in the pathspec), so the commit's own file list is consulted instead. The
-    // dialog reads the detail before it reads a file, so that list is usually
-    // kept; only a caller that arrived first pays for the name-status read.
-    // The dialog reads the detail before it reads a file — either the full one or
-    // the metadata-only one, and both carry the file list with its old paths.
+    // dialog reads the detail before it reads a file — either the full one or
+    // the metadata-only one, and both carry the file list with its old paths and
+    // the first parent — so only a caller that arrived first pays for the
+    // name-status lookup.
     const keptDetail =
       readCommitCache<GitCommitDetail | null>(commitCacheKey(root, hash)) ??
       readCommitCache<GitCommitDetail | null>(commitCacheKey(root, hash, COMMIT_META_SUFFIX))
     const keptEntry = keptDetail?.files?.find((file) => file.path === filePath)
-    const [nameStatus, committedSide, parent] = await Promise.all([
-      keptDetail
-        ? Promise.resolve<GitOutput | null>(null)
-        : git(root, ['-c', 'core.quotepath=false', 'show', '--name-status', '--format=', '-M', '-z', hash]),
-      // The new side is named by the pathspec alone, so it does not wait for the
-      // rename lookup; and the parent comes from the commit object, not a process.
-      showSide(`${hash}:${posix}`),
-      firstParentOf(root, hash)
-    ])
-    const entry = keptEntry ?? (nameStatus ? parseNameStatus(nameStatus.stdout).get(filePath) : undefined)
-    const oldPath = (entry?.oldPath ?? filePath).replace(/\\/g, '/')
-    if (parent) oldRaw = await showSide(`${parent}:${oldPath}`)
-    newRaw = committedSide
+    const nameStatusPromise = keptDetail
+      ? Promise.resolve<GitOutput | null>(null)
+      : git(root, ['-c', 'core.quotepath=false', 'show', '--name-status', '--format=', '-M', '-z', hash])
+    // `parentHash` is already on the kept detail (undefined on a root commit):
+    // `firstParentOf` on top of it read the commit object again on the child, or
+    // spawned `git rev-parse` on a spawned road, once per file for an answer in
+    // memory.
+    const parentPromise = keptDetail ? Promise.resolve(keptDetail.parentHash) : firstParentOf(root, hash)
+    const committedSidePromise = showSide(`${hash}:${posix}`)
+    const oldSidePromise = Promise.all([nameStatusPromise, parentPromise]).then(([nameStatus, parent]) => {
+      const entry = keptEntry ?? (nameStatus ? parseNameStatus(nameStatus.stdout).get(filePath) : undefined)
+      const oldPath = (entry?.oldPath ?? filePath).replace(/\\/g, '/')
+      return parent ? showSide(`${parent}:${oldPath}`) : Promise.resolve('')
+    })
+    const [oldSide, newSide] = await Promise.all([oldSidePromise, committedSidePromise])
+    oldRaw = oldSide
+    newRaw = newSide
   } else {
     // Commit → working tree: the commit already stores the file at its
     // post-commit path (`posix`), while the disk is the new side.

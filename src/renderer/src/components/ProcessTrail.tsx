@@ -8,6 +8,7 @@ import { toneIconOf } from '../lib/tool-icons'
 import { useSearchQuery } from '../lib/search-context'
 import { readProcessOpen, writeProcessOpen } from '../lib/view-state'
 import { useConversationValue } from '../hooks/useConversationValue'
+import { useDelayedUnmount } from '../hooks/useDelayedUnmount'
 import { activityHeadline } from './ToolGroup'
 import { useT } from '../lib/i18n'
 import { useThreadEnv } from './conversation/ThreadEnvContext'
@@ -38,16 +39,21 @@ export const ProcessTrail = memo(function ProcessTrail({
   const rows = () => tools.map(tool => <ToolCard key={tool.id} item={tool} presentation="link" />)
   // A completed group can fold as soon as its calls finish, even if the
   // agent is still writing the rest of the turn.
-  if (tools.length === 0 || (busy && !gatherCalls)) {
+  const earlyFold = tools.length === 0 || (busy && !gatherCalls)
+  // The fold's own hook runs above its early return, so the search match —
+  // a scan of every call's texts — stays unpaid by that branch.
+  const searchMatch = earlyFold ? false : matchesToolGroup(tools, query, workspacePath, true)
+  const open = reveal || searchMatch || (manualOpen ?? (!busy && !autoFold))
+  // The rows stay mounted one exit beat after the fold closes (see
+  // `useDelayedUnmount`), so the body fades out instead of vanishing.
+  const bodyMounted = useDelayedUnmount(open)
+  if (earlyFold) {
     return (
       <div className={live ? 'process process--live' : 'process'} data-status={activity.status}>
         {rows()}
       </div>
     )
   }
-
-  const searchMatch = matchesToolGroup(tools, query, workspacePath, true)
-  const open = reveal || searchMatch || (manualOpen ?? (!busy && !autoFold))
   const toggleOpen = () => {
     const next = !open
     setManualOpen(next)
@@ -92,7 +98,11 @@ export const ProcessTrail = memo(function ProcessTrail({
         ) : null}
         <ChevronRight size={13} className="caret" data-open={open} aria-hidden="true" />
       </button>
-      {open ? <div className="process__body">{rows()}</div> : null}
+      {bodyMounted ? (
+        <div className="process__body" data-closing={!open || undefined}>
+          {rows()}
+        </div>
+      ) : null}
     </div>
   )
 })

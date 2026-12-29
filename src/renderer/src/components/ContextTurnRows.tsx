@@ -5,6 +5,7 @@ import { categoryLabels, contextShareLabel, contextTokenLabel, contextTurnStats,
 import { useT } from '../lib/i18n'
 import { formatNumber } from '../lib/intl'
 import { ContextRowButton } from './ContextRowButton'
+import { ContextCodeBlock } from './ContextCodeBlock'
 
 type Turn = ReturnType<typeof contextTurnStats>[number]
 type Message = ReturnType<typeof rankedTurnMessages>[number]
@@ -49,11 +50,11 @@ function TurnMessage({ snapshot, message, total, denominator, scaled }: {
         <div className="context-row__body">
           <strong>#{message.number} · {title}</strong>
           <div>{t(scaled ? 'Share of used context' : 'Share of measured context')} {contextShareLabel(message.estimate, denominator)}</div>
-          {target && <pre>{target}</pre>}
+          {target && <ContextCodeBlock text={target} />}
           {entries.map((entry, i) => (
             <div key={i}>
               {entry.category === 'toolCall' && <strong>{t('Tool calls')} · {entry.name}</strong>}
-              {entry.text && <pre>{entry.text}</pre>}
+              {entry.text && <ContextCodeBlock text={entry.text} />}
               {entry.text.length < entry.chars && <p>{t('Only the beginning of this entry is shown.')}</p>}
             </div>
           ))}

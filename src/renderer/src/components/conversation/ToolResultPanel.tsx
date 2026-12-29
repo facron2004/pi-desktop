@@ -13,6 +13,7 @@ import { CodeSnippet } from '../CodeSnippet'
 import { Markdown } from '../Markdown'
 import { ImageButton } from '../Lightbox'
 import { LogOutput } from './LogOutput'
+import { ToolArgumentsBlock } from './ToolArgumentsBlock'
 import { useThreadEnv } from './ThreadEnvContext'
 import { useAppStore } from '../../store/useAppStore'
 
@@ -53,6 +54,11 @@ export interface ToolResultPanelProps {
   item: ToolItem
   /** The card owns the caret; when false the panel renders nothing. */
   open: boolean
+  /**
+   * The fold has closed but the body is still mounted for its exit beat: it
+   * keeps rendering what it showed so the fade has something to fade.
+   */
+  exiting?: boolean
   /** The card owns the "show more" state so it survives body toggles. */
   full?: boolean
   onFullChange?: (full: boolean) => void
@@ -78,6 +84,7 @@ export interface ToolResultPanelProps {
 export const ToolResultPanel = memo(function ToolResultPanel({
   item,
   open,
+  exiting = false,
   full = false,
   onFullChange,
   diffs: providedDiffs,
@@ -92,23 +99,24 @@ export const ToolResultPanel = memo(function ToolResultPanel({
   // The card keeps this panel mounted while it is folded (that is what preserves
   // the expansion state), and the item gets a new identity on every reducer
   // patch. Building the diff and the written content is the expensive part, so
-  // a folded panel must not do it: `open` is a dependency and the hidden branch
-  // returns empty values.
+  // a folded panel must not do it: `shown` is a dependency and the hidden
+  // branch returns empty values. A panel on its exit beat is still shown.
+  const shown = open || exiting
   const diffs = useMemo(
-    () => (open
+    () => (shown
       ? providedDiffs ?? diffableEdits(item).map((pair) => buildDiff(pair.oldText, pair.newText))
       : NO_DIFFS),
-    [open, item, providedDiffs]
+    [shown, item, providedDiffs]
   )
   const content = useMemo(
-    () => (open ? providedContent ?? writtenContent(item) : ''),
-    [open, item, providedContent]
+    () => (shown ? providedContent ?? writtenContent(item) : ''),
+    [shown, item, providedContent]
   )
 
   const result = item.result ?? ''
   const resultLines = useMemo(
-    () => (open && result ? countLines(result) : 0),
-    [open, result]
+    () => (shown && result ? countLines(result) : 0),
+    [shown, result]
   )
   // Multi-line command/error/large-read output is already line-paged by
   // LogOutput (200 lines per page + tail jump), so slicing by characters first
@@ -122,17 +130,16 @@ export const ToolResultPanel = memo(function ToolResultPanel({
   const truncated = !bypassCharTruncate && result.length > RESULT_PREVIEW
   const visibleResult = truncated && !full ? result.slice(0, RESULT_PREVIEW) : result
   const visibleResultLines = useMemo(
-    () => (open && visibleResult ? (visibleResult === result ? resultLines : countLines(visibleResult)) : 0),
-    [open, visibleResult, result, resultLines]
+    () => (shown && visibleResult ? (visibleResult === result ? resultLines : countLines(visibleResult)) : 0),
+    [shown, visibleResult, result, resultLines]
   )
-  const contentLines = useMemo(() => (open ? countLines(content) : 0), [open, content])
+  const contentLines = useMemo(() => (shown ? countLines(content) : 0), [shown, content])
   const shellCommand =
     item.toolName === 'bash' || item.toolName === 'powershell' ? String(item.args?.command ?? '') : ''
   const shellCommandLines = useMemo(
     () => (open && shellCommand ? countLines(shellCommand) : 0),
     [open, shellCommand]
   )
-
   const fileName = basename(String(item.args?.path ?? ''))
   const language = languageOf(fileName)
   // A read that began mid-file keeps the file's own line numbers in the
@@ -183,10 +190,29 @@ export const ToolResultPanel = memo(function ToolResultPanel({
     fetchTruncatedResult()
   }, [open, resultTruncated, item.resultLoading, item.resultLoadFailed, fetchTruncatedResult])
 
-  if (!open) return null
+  // Tools with a dedicated block for their input (shell command, file write,
+  // edit diff, read content, subagent brief, plan, prompt or question) already
+  // show it below. Every other structured call still shows its arguments on a
+  // highlighted sheet above the result rather than hiding them once output
+  // arrives.
+  const hasDedicatedArgs =
+    Boolean(shellCommand) ||
+    diffs.length > 0 ||
+    item.toolName === 'read' ||
+    item.toolName === 'write' ||
+    item.toolName === 'edit' ||
+    item.toolName === 'subagent' ||
+    Boolean(plan) ||
+    Boolean(shot) ||
+    Boolean(question) ||
+    Boolean(imagePrompt)
+  const showArgsBlock =
+    Object.keys(item.args ?? {}).length > 0 && !hasDedicatedArgs && !imagePrompt && !question
+
+  if (!shown) return null
 
   return (
-    <div className="tool__body">
+    <div className="tool__body" data-closing={exiting || undefined}>
       {item.status === 'error' && visibleResult ? (
         <LogOutput text={localizeToolError(visibleResult, t)} className="tool__error" />
       ) : null}
@@ -325,7 +351,8 @@ export const ToolResultPanel = memo(function ToolResultPanel({
         </button>
       ) : null}
 
-      {!diffs.length && !visibleResult && !content && !plan && !shot && !shellCommand && !imagePrompt && !question ? (
+      {showArgsBlock ? <ToolArgumentsBlock args={item.args} /> : null}
+      {!diffs.length && !visibleResult && !content && !plan && !shot && !shellCommand && !imagePrompt && !question && !showArgsBlock ? (
         <pre className="tool__pre">{JSON.stringify(item.args ?? {}, null, 2)}</pre>
       ) : null}
     </div>

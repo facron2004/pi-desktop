@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { countChangedFiles } from '../src/renderer/src/lib/changes'
 import { systemRendersEmoji } from '../src/renderer/src/lib/emoji-probe'
 import { diffableEdits } from '../src/renderer/src/lib/tool-renderers'
-import { filterModels, normalizeModelSearchText } from '../src/renderer/src/lib/model-search'
+import { filterModels, getModelSearchCacheStats, normalizeModelSearchText } from '../src/renderer/src/lib/model-search'
 import {
   formatClock,
   formatExactTokens,
@@ -310,6 +310,60 @@ test('model search normalizes separators and requires every token', () => {
   assert.deepEqual(filterModels(models, 'sonnet 4'), [models[0]])
   assert.deepEqual(filterModels(models, 'gpt terra'), [models[1]])
   assert.deepEqual(filterModels(models, 'missing'), [])
+})
+
+test('model search reuses normalized haystacks per keystroke and still tracks in-place field edits', () => {
+  const models: ModelInfo[] = Array.from({ length: 120 }, (_, index) => ({
+    id: `claude-sonnet-${index % 7}-model-${index}`,
+    name: `Claude Sonnet ${index % 7} Variant ${index}`,
+    provider: ['anthropic', 'openrouter', 'copilot'][index % 3] ?? 'anthropic',
+    api: 'messages',
+    reasoning: true,
+    input: ['text'],
+    contextWindow: 200_000,
+    maxTokens: 8_192
+  }))
+  const reference = (query: string) => {
+    const tokens = normalizeModelSearchText(query).split(' ').filter(Boolean)
+    if (tokens.length === 0) return [...models]
+    return models.filter((model) => {
+      const haystack = normalizeModelSearchText(`${model.name ?? ''} ${model.id} ${model.provider}`)
+      return tokens.every((token) => haystack.includes(token))
+    })
+  }
+
+  const beforeFirst = getModelSearchCacheStats()
+  assert.deepEqual(filterModels(models, 'claude son'), reference('claude son'))
+  const afterFirst = getModelSearchCacheStats()
+  assert.equal(afterFirst.misses - beforeFirst.misses, models.length, 'the first query should normalize each model once')
+  assert.equal(afterFirst.hits, beforeFirst.hits)
+
+  const queries = ['claude', 'sonnet 4', 'openrouter sonnet', 'variant 11', 'copilot model', 'anthropic claude']
+  const beforeRepeat = getModelSearchCacheStats()
+  for (const query of queries) {
+    assert.deepEqual(filterModels(models, query), reference(query))
+  }
+  const afterRepeat = getModelSearchCacheStats()
+  assert.equal(afterRepeat.misses - beforeRepeat.misses, 0, 'repeat keystrokes re-normalized model text')
+  assert.equal(afterRepeat.hits - beforeRepeat.hits, models.length * queries.length)
+
+  // In-place mutation must invalidate just the touched model's entry.
+  models[5]!.name = 'ZZZ Renamed In Place'
+  models[9]!.provider = 'mutated-provider'
+  const beforeEdit = getModelSearchCacheStats()
+  assert.deepEqual(filterModels(models, 'claude'), reference('claude'))
+  assert.deepEqual(filterModels(models, 'zzz renamed'), [models[5]])
+  assert.deepEqual(filterModels(models, 'mutated-provider'), [models[9]])
+  const afterEdit = getModelSearchCacheStats()
+  assert.equal(afterEdit.misses - beforeEdit.misses, 2, 'only the two edited models should re-normalize')
+  const beforeRehit = getModelSearchCacheStats()
+  assert.deepEqual(filterModels(models, 'mutated-provider zzz'), reference('mutated-provider zzz'))
+  assert.equal(getModelSearchCacheStats().misses, beforeRehit.misses, 'refreshed entries were not reused')
+
+  // An empty query still returns a fresh copy of the array.
+  const empty = filterModels(models, '   ')
+  assert.deepEqual(empty, models)
+  assert.notEqual(empty, models)
 })
 
 test('model recency ordering keeps first-seen order for unused models', () => {

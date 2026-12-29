@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, utimesSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, realpathSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -11,8 +11,10 @@ import {
   readChangeGraph,
   readCommitDetail,
   readCommitFileDiff,
+  readFileDiff,
   readLog,
   stageFile, stopGitHelpers } from '../src/main/git'
+import { getGitObjectStats, readGitObject } from '../src/main/git-objects'
 
 /**
  * The commit dialog and the history dialog read history, and a git process start
@@ -225,6 +227,122 @@ test('a commit is read once: the hash names one tree forever', async () => {
     assert.equal(missing.value, null)
     assert.ok(missing.spawns > 0, 'a commit that does not exist is asked for')
   } finally {
+    await cleanup()
+  }
+})
+
+test('a warm commit file view answers added, deleted and space-named sides without processes or helper restarts', async () => {
+  const { root, git, cleanup } = fixture()
+  const previousChildren = process.env.PI_DESKTOP_GIT_CHILDREN
+  try {
+    delete process.env.PI_DESKTOP_GIT_CHILDREN
+    writeFileSync(path.join(root, 'mod.txt'), 'one\ntwo\n')
+    writeFileSync(path.join(root, 'del.txt'), 'remove me\n')
+    writeFileSync(path.join(root, 'deleted space.txt'), 'remove me with space\n')
+    const renameLines = Array.from({ length: 20 }, (_, i) => `keep line ${i + 1}`).join('\n') + '\n'
+    writeFileSync(path.join(root, 'old space name.txt'), renameLines)
+    writeFileSync(path.join(root, 'corrupt.txt'), 'corrupt me\n')
+    git('add', '.')
+    git('commit', '-qm', 'first files')
+
+    writeFileSync(path.join(root, 'mod.txt'), 'one\nchanged\n')
+    writeFileSync(path.join(root, 'add.txt'), 'added\n')
+    writeFileSync(path.join(root, 'added space.txt'), 'added with space\n')
+    git('rm', '-q', 'del.txt', 'deleted space.txt')
+    git('mv', 'old space name.txt', 'new name space.txt')
+    writeFileSync(path.join(root, 'new name space.txt'), renameLines.replace('keep line 1', 'kept line 1'))
+    git('add', '-A')
+    git('commit', '-qm', 'mixed additions deletions and rename')
+    const hash = git('rev-parse', 'HEAD').trim()
+    const parent = git('rev-parse', 'HEAD^').trim()
+
+    // The exact read `git:commitDetail` makes (metadata only, no patch on IPC).
+    const detail = await readCommitDetail(root, hash, { includePatch: false })
+    assert.ok(detail)
+    assert.equal(detail.parentHash, parent)
+    // Drain the warm-up queued by the detail read so the object child is idle.
+    await readGitObject(root, hash)
+
+    const sides = (rev: string) => {
+      try {
+        return git('show', rev)
+      } catch {
+        return ''
+      }
+    }
+    const cases = [
+      { file: 'mod.txt', oldPath: 'mod.txt' },
+      { file: 'add.txt', oldPath: 'add.txt' },
+      { file: 'added space.txt', oldPath: 'added space.txt' },
+      { file: 'del.txt', oldPath: 'del.txt' },
+      { file: 'deleted space.txt', oldPath: 'deleted space.txt' },
+      { file: 'new name space.txt', oldPath: 'old space name.txt' }
+    ]
+    for (const { file, oldPath } of cases) {
+      const beforeSpawns = getGitStats().spawns
+      const beforeHelpers = getGitObjectStats().helpersStarted
+      const diff = await readCommitFileDiff(root, hash, file)
+      assert.ok(diff, `no diff for ${file}`)
+      assert.equal(diff.oldText, sides(`${parent}:${oldPath}`), `old side differs for ${file}`)
+      assert.equal(diff.newText, sides(`${hash}:${file}`), `new side differs for ${file}`)
+      assert.equal(diff.binary, false)
+      assert.equal(getGitStats().spawns - beforeSpawns, 0, `opening ${file} started a git process`)
+      assert.equal(getGitObjectStats().helpersStarted - beforeHelpers, 0, `opening ${file} restarted the object child`)
+    }
+
+    // The rename's old text genuinely came from its pre-rename path.
+    const renamed = await readCommitFileDiff(root, hash, 'new name space.txt')
+    assert.ok(renamed?.oldText.includes('keep line 1'))
+    assert.ok(!renamed?.oldText.includes('kept line 1'))
+
+    // `readFileDiff` keeps its missing-vs-corrupt check: a blob removed from
+    // `.git/objects` must surface as an error, never as an all-added empty side.
+    const blobSha = git('rev-parse', 'HEAD:corrupt.txt').trim()
+    unlinkSync(path.join(root, '.git', 'objects', blobSha.slice(0, 2), blobSha.slice(2)))
+    writeFileSync(path.join(root, 'corrupt.txt'), 'edited while blob is missing\n')
+    const corrupt = await readFileDiff(root, 'corrupt.txt')
+    assert.ok(corrupt.error, 'a missing blob in odb was drawn as an ordinary file diff')
+  } finally {
+    if (previousChildren === undefined) delete process.env.PI_DESKTOP_GIT_CHILDREN
+    else process.env.PI_DESKTOP_GIT_CHILDREN = previousChildren
+    await cleanup()
+  }
+})
+
+test('a spawned commit file view takes the parent from the kept detail instead of rev-parse', async () => {
+  const { root, git, cleanup } = fixture()
+  const previousChildren = process.env.PI_DESKTOP_GIT_CHILDREN
+  try {
+    process.env.PI_DESKTOP_GIT_CHILDREN = 'off'
+    writeFileSync(path.join(root, 'tracked.txt'), 'one\ntwo\nthree\n')
+    writeFileSync(path.join(root, 'spawned added.txt'), 'first\n')
+    git('add', '.')
+    git('commit', '-qm', 'second with space paths')
+    const rootHash = git('rev-parse', 'HEAD~1').trim()
+    const hash = git('rev-parse', 'HEAD').trim()
+
+    const detail = await readCommitDetail(root, hash, { includePatch: false })
+    assert.ok(detail)
+    const modified = await readCost(() => readCommitFileDiff(root, hash, 'tracked.txt'))
+    assert.equal(modified.spawns, 2, `expected two side processes on the spawned road, got ${modified.spawns}`)
+    assert.equal(modified.value?.oldText, 'one\ntwo\n')
+    assert.equal(modified.value?.newText, 'one\ntwo\nthree\n')
+
+    const added = await readCost(() => readCommitFileDiff(root, hash, 'spawned added.txt'))
+    assert.equal(added.spawns, 2, `expected two side processes for an added file, got ${added.spawns}`)
+    assert.equal(added.value?.oldText, '')
+    assert.equal(added.value?.newText, 'first\n')
+
+    // A root commit has no parentHash on its kept detail and reads no old side.
+    const rootDetail = await readCommitDetail(root, rootHash, { includePatch: false })
+    assert.ok(rootDetail)
+    const rootFile = await readCost(() => readCommitFileDiff(root, rootHash, 'tracked.txt'))
+    assert.equal(rootFile.spawns, 1, `expected one new-side process on a root commit, got ${rootFile.spawns}`)
+    assert.equal(rootFile.value?.oldText, '')
+    assert.equal(rootFile.value?.newText, git('show', `${rootHash}:tracked.txt`))
+  } finally {
+    if (previousChildren === undefined) delete process.env.PI_DESKTOP_GIT_CHILDREN
+    else process.env.PI_DESKTOP_GIT_CHILDREN = previousChildren
     await cleanup()
   }
 })

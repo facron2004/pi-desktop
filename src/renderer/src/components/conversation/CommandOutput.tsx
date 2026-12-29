@@ -5,6 +5,7 @@ import type { BashItem } from '../../lib/thread'
 import { commandSummary } from '../../lib/tools'
 import { readToolOpen, writeToolOpen } from '../../lib/view-state'
 import { useConversationValue } from '../../hooks/useConversationValue'
+import { useDelayedUnmount } from '../../hooks/useDelayedUnmount'
 import { useT } from '../../lib/i18n'
 import { CopyButton } from './CopyButton'
 import { LogOutput } from './LogOutput'
@@ -32,6 +33,9 @@ export const CommandOutput = memo(function CommandOutput({ item }: { item: BashI
   const reveal = jump?.kind === 'bash' && jump.key === item.id
   useRevealDisclosure(reveal, setManualOpen, threadKey, item.id, 'bash')
   const open = reveal || (manualOpen ?? failed)
+  // The output stays mounted one exit beat after the fold closes (see
+  // `useDelayedUnmount`), so it fades out instead of vanishing.
+  const bodyMounted = useDelayedUnmount(open)
   const toggleOpen = () => {
     const next = !open
     setManualOpen(next)
@@ -73,8 +77,8 @@ export const CommandOutput = memo(function CommandOutput({ item }: { item: BashI
         ) : null}
       </div>
 
-      {open ? (
-        <div className="tool__body">
+      {bodyMounted ? (
+        <div className="tool__body" data-closing={!open || undefined}>
           {item.command ? <pre className="tool__pre">{item.command}</pre> : null}
           {item.command || item.output ? (
             <div className="tool__command-actions">
