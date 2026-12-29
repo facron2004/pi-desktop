@@ -26,6 +26,29 @@ export const APP_COMMAND_ZH_NAMES: Record<string, string> = {
   new: '新建对话'
 }
 
+/**
+ * What the argument line says for a staged command.
+ *
+ * A command that takes no argument has nothing to put there, and a box that
+ * asks for arguments anyway invites a reader to type one the command would
+ * drop on send — `/compact` ran with its text ignored. An app command leaves
+ * `takesArgument` unset when it takes none; another source that says nothing
+ * is unknown, so it keeps the neutral invitation.
+ */
+export function stagedCommandPrompt(
+  command: Pick<PiCommand, 'source' | 'takesArgument'> | undefined
+): string {
+  const takesArgument =
+    command === undefined
+      ? true
+      : command.source === 'app'
+        ? command.takesArgument === true
+        : command.takesArgument !== false
+  return takesArgument
+    ? 'Add command arguments…'
+    : 'Press Enter to run it — this command takes no arguments'
+}
+
 export function appCommandName(name: string, language: AppLanguage): string {
   return language === 'zh-CN' ? APP_COMMAND_ZH_NAMES[name] ?? name : name
 }

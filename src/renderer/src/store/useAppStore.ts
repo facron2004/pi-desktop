@@ -6165,6 +6165,16 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       )
       return true
     }
+    // `/compact [instructions]` summarises the main conversation. Pi's own
+    // terminal accepts instructions after the command; the exact-match app
+    // command below does not, so `/compact focus on X` used to fall through
+    // and reach the model as an ordinary prompt instead of compacting.
+    const compactCommand = /^\/compact(?:\s+([\s\S]*))?$/i.exec(trimmed)
+    if (compactCommand && !images.length) {
+      // A refused compaction (nothing to compact, an extension owns it) keeps
+      // the staged command in the box, as the Side Chat path does.
+      return get().compact((compactCommand[1] ?? '').trim() || undefined)
+    }
     // App commands are client features, not Pi slash commands. Typing one is
     // the same request as picking it from the palette.
     if (!images.length) {

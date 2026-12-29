@@ -44,7 +44,7 @@ import {
 import type { AgentMode, AppLanguage, FileEntry, PiCommand } from '@shared/types'
 import { readGoalStatus } from '@shared/task-mode-state'
 import { goalBarVisible } from '@shared/goal-display'
-import { appCommandName } from '../lib/app-commands'
+import { appCommandName, stagedCommandPrompt } from '../lib/app-commands'
 import { commandDisplayName } from '../lib/command-label'
 import { parseSwarmSnapshots, summarizeSwarm, SWARM_STATUS_KEY } from '../lib/swarm'
 import { commandIcon } from '../lib/command-source'
@@ -689,6 +689,9 @@ export const Composer = memo(function Composer() {
       : commandDisplayName(command)
     : ''
   const commandName = commandLabel ? `/${commandLabel}` : ''
+  // The staged command's own definition decides what the argument line says:
+  // one that takes no argument gets no invitation to type one.
+  const stagedCommand = command ? findCommand(commands, command.name, language) : undefined
   const commandHasNonAscii = /[^\x20-\x7e]/.test(commandLabel)
   const CommandIcon = command ? commandIcon(command) : undefined
   // A use chip is the marketplace's reference: the same capsule the slash
@@ -758,7 +761,7 @@ export const Composer = memo(function Composer() {
   const showModeChip = modeChip && !(agentMode === 'goal' && goalOnScreen)
   const modePrompt = MODE_COMPOSER_PROMPTS[agentMode]
   const inputPrompt = command
-    ? t('Add command arguments…')
+    ? t(stagedCommandPrompt(stagedCommand))
     : image
       ? t('Describe the image you want…')
       : canCompose

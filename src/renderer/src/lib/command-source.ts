@@ -1,5 +1,6 @@
 import {
   AppWindow,
+  ChevronsDownUp,
   ClipboardList,
   Copy,
   CopyPlus,
@@ -12,7 +13,6 @@ import {
   Image as ImageIcon,
   ListTree,
   MessageSquarePlus,
-  Minimize2,
   Network,
   Pencil,
   Puzzle,
@@ -57,7 +57,7 @@ const APP_COMMAND_ICONS: Record<string, LucideIcon> = {
   branch: GitBranch,
   tree: ListTree,
   mcp: Server,
-  compact: Minimize2,
+  compact: ChevronsDownUp,
   copy: Copy,
   changes: FileDiff,
   commit: GitCommitHorizontal,
