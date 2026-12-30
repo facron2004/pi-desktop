@@ -25,7 +25,9 @@ import {
   resolveSkillInstallTarget,
   refreshMarketplace,
   setPackageEnabled,
-  createResource
+  createResource,
+  getManagedPackageStats,
+  invalidateManagedPackages
 } from '../src/main/marketplace'
 import { MARKETPLACE_SNAPSHOT } from '../src/shared/marketplace-data'
 
@@ -314,6 +316,53 @@ describe('managed package metadata', () => {
     } finally {
       if (previousAgentDirectory === undefined) delete process.env.PI_CODING_AGENT_DIR
       else process.env.PI_CODING_AGENT_DIR = previousAgentDirectory
+      rmSync(temporaryDirectory, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps the listing for its window and drops it when the page acts on it', async () => {
+    const temporaryDirectory = mkdtempSync(path.join(os.tmpdir(), 'managed-snapshot-'))
+    const previousAgentDirectory = process.env.PI_CODING_AGENT_DIR
+    try {
+      const agentDirectory = path.join(temporaryDirectory, 'agent')
+      const firstSkill = path.join(agentDirectory, 'skills', 'first', 'SKILL.md')
+      mkdirSync(path.dirname(firstSkill), { recursive: true })
+      writeFileSync(firstSkill, ['---', 'name: first', 'description: The first skill.', '---'].join('\n'))
+      writeFileSync(path.join(agentDirectory, 'settings.json'), JSON.stringify({ packages: [] }))
+      process.env.PI_CODING_AGENT_DIR = agentDirectory
+      invalidateManagedPackages()
+
+      const before = await listManagedPackages({})
+      // The machine's own `~/.agents/skills` is part of every listing, so the
+      // assertions name the fixture's skills instead of the whole set.
+      const names = (rows: { name: string }[]): string[] => rows.map((row) => row.name)
+      assert.ok(names(before).includes('first'))
+      assert.ok(!names(before).includes('second'))
+      const builds = getManagedPackageStats().builds
+
+      // A skill added behind the app's back is not read again inside the
+      // window: that is the whole point of keeping the answer (605 file calls
+      // per open, on a real profile).
+      const secondSkill = path.join(agentDirectory, 'skills', 'second', 'SKILL.md')
+      mkdirSync(path.dirname(secondSkill), { recursive: true })
+      writeFileSync(secondSkill, ['---', 'name: second', 'description: The second skill.', '---'].join('\n'))
+      const kept = await listManagedPackages({})
+      assert.ok(!names(kept).includes('second'), 'the listing re-read the profile inside its window')
+      assert.equal(getManagedPackageStats().builds, builds, 'the second open built the listing again')
+
+      // A caller cannot change the kept answer by editing what it was given.
+      kept[0].name = 'edited by a caller'
+
+      // The page's own actions drop the listing, so what the reader just did
+      // is never stale.
+      invalidateManagedPackages()
+      const refreshed = await listManagedPackages({})
+      assert.ok(names(refreshed).includes('second'), 'the invalidated listing did not re-read the profile')
+      assert.equal(getManagedPackageStats().builds, builds + 1, 'the invalidated listing was not rebuilt')
+    } finally {
+      if (previousAgentDirectory === undefined) delete process.env.PI_CODING_AGENT_DIR
+      else process.env.PI_CODING_AGENT_DIR = previousAgentDirectory
+      invalidateManagedPackages()
       rmSync(temporaryDirectory, { recursive: true, force: true })
     }
   })

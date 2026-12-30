@@ -780,7 +780,11 @@ assert.ok(
  * sides of the comparison the same way.
  */
 assert.equal(snapshot.scans, 0, 'a launch must not parse a conversation the index already holds')
-assert.ok(snapshot.listingMs <= Math.max(1, cold) * 0.75, `the indexed listing (${snapshot.listingMs} ms) must beat the cold one (${Math.round(cold)} ms)`)
+// No time comparison at this size. For three hundred conversations the index's
+// 380 KB of JSON can lose to three hundred tiny files the page cache already
+// holds: 21 ms against 75 ms on a quiet machine, 203 against 72 on a busy one.
+// The count above is what says the index was used, and the library below is
+// where the ratio has the headroom to mean something.
 
 /**
  * The index is what makes a *large* library's first listing affordable.

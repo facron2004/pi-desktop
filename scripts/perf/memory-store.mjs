@@ -265,12 +265,26 @@ const reset = () => {
   counts.renames = 0
   counts.mkdirs = 0
 }
-async function measure(label, task) {
-  reset()
-  const started = process.hrtime.bigint()
-  await task()
-  const ms = Number(process.hrtime.bigint() - started) / 1e6
-  return { label, ...counts, ms: Number(ms.toFixed(1)) }
+/**
+ * One measured call, or the cheapest of several.
+ *
+ * The counts are the contract, and they do not move with the machine. A single
+ * timed read does: this check went red twice on a machine where the same call is
+ * 8–13 ms, at 431 ms and 661 ms, because a note rewrite is a file write and a
+ * scanner can stall one. `readings > 1` runs the call again and keeps the
+ * cheapest observation — a real regression inflates every reading, so the
+ * budget still catches it, while one stalled write no longer does. The counts
+ * reported are the last reading's.
+ */
+async function measure(label, task, readings = 1) {
+  let cheapest = Infinity
+  for (let reading = 0; reading < readings; reading += 1) {
+    reset()
+    const started = process.hrtime.bigint()
+    await task()
+    cheapest = Math.min(cheapest, Number(process.hrtime.bigint() - started) / 1e6)
+  }
+  return { label, ...counts, ms: Number(cheapest.toFixed(1)), readings }
 }
 
 /* Cold calls seed the cache and the rollout counters; the readings follow. */
@@ -282,7 +296,11 @@ await store.commitExtraction(session, emptyPayload, store.generation())
 const rows = []
 rows.push(await measure('markProcessed', () => store.markProcessed(session, undefined, undefined, revision)))
 rows.push(await measure('note rewrite', () => store.commitExtraction(session, payload, store.generation())))
-rows.push(await measure('note rewrite, again', () => store.commitExtraction(session, payload, store.generation())))
+// The one row with a time net on it, so it is read three times: a settled turn
+// rewrites its own note, and a single stalled write is not a regression.
+rows.push(
+  await measure('note rewrite, again', () => store.commitExtraction(session, payload, store.generation()), 3)
+)
 // The common turn: the model found nothing durable. It must not rewrite the
 // memory list (the entries file and its summary) for no change.
 rows.push(await measure('empty commit', () => store.commitExtraction(session, emptyPayload, store.generation())))

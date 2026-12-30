@@ -3,8 +3,9 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { isIP } from 'node:net'
 import { hostname as osHostname, networkInterfaces } from 'node:os'
 import { performance } from 'node:perf_hooks'
+import { gzipSync } from 'node:zlib'
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type {
   AgentMessage,
@@ -255,6 +256,17 @@ const MAX_REMOTE_HOME_SESSIONS = 120
  * project change, index revision or dialog.
  */
 const ACTIVITY_ANSWER_TTL_MS = 20_000
+/**
+ * The body size from which an answer is compressed.
+ *
+ * A JSON answer is the one thing this server sends that is both large and
+ * highly repetitive — the home screen's answer at its caps is half a megabyte
+ * of conversation rows that share their every key — and nothing compressed it:
+ * a phone on the same Wi-Fi paid for those bytes on the wire, and a phone over
+ * the tunnel paid seconds. Below this size the framing costs more than it
+ * saves, so small answers (a pairing code, `{ ok: true }`) stay as they are.
+ */
+const REMOTE_COMPRESS_MIN_BYTES = 1024
 /** Cache-Control per file group of the built phone shell (doc §5.1). */
 const REMOTE_UI_NO_STORE = 'no-store'
 const REMOTE_UI_IMMUTABLE_CACHE = 'public, max-age=31536000, immutable'
@@ -412,6 +424,30 @@ function sha256(value: string): string {
 function pathKey(file: string): string {
   const resolved = path.resolve(file)
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
+/**
+ * Whether a request will take a gzip'd answer.
+ *
+ * A header that is absent says identity — compressing for a client that did not
+ * ask is how a response becomes unreadable — and `gzip;q=0` refuses it even
+ * though the token is there. `*` stands for the encodings nobody named.
+ */
+function acceptsGzip(request: IncomingMessage | undefined): boolean {
+  const header = request?.headers['accept-encoding']
+  const value = Array.isArray(header) ? header.join(',') : (header ?? '')
+  const qualities = new Map<string, number>()
+  for (const part of value.split(',')) {
+    const [name, ...parameters] = part.trim().toLowerCase().split(';')
+    if (!name) continue
+    let quality = 1
+    for (const parameter of parameters) {
+      const weight = /^\s*q\s*=\s*([0-9.]+)\s*$/.exec(parameter)
+      if (weight) quality = Number(weight[1])
+    }
+    if (Number.isFinite(quality)) qualities.set(name, quality)
+  }
+  return (qualities.get('gzip') ?? qualities.get('*') ?? 0) > 0
 }
 
 function isPrivateIpv4(address: string): boolean {
@@ -973,6 +1009,29 @@ export class RemoteAccessService {
    * `pathKey(file)`. Applied when the next message starts or reaches Pi.
    */
   private readonly sessionModelOverrides = new Map<string, SessionModelOverride>()
+  /**
+   * The last gzipped answer, for a route that repeats the same body.
+   *
+   * One entry: the bodies that repeat are per conversation, and the phone asks
+   * for one conversation at a time.
+   */
+  private lastCompressed: { body: string; compressed: Buffer } | null = null
+  /**
+   * The projection of one conversation: the messages it was read from and the
+   * window of them the phone is sent.
+   *
+   * `safeRemoteValue` deep-clones a hundred messages — on a real conversation
+   * that is 258 KB of work — and a reconnecting phone asks for the same
+   * conversation again and again. The file's identity is what the projection
+   * depends on, so it is kept under that; the raw list is a reference to the one
+   * `readSessionConversation` already holds, not a copy.
+   */
+  private readonly sessionSnapshots = new Map<
+    string,
+    { identity: string; messages: AgentMessage[]; safe: AgentMessage[]; truncated: boolean }
+  >()
+  /** The last snapshot body, and what it was built from. */
+  private sessionSnapshotBody: { signature: string; body: string } | null = null
   /**
    * The last activity answer, for the polls inside `ACTIVITY_ANSWER_TTL_MS`.
    *
@@ -2149,13 +2208,15 @@ export class RemoteAccessService {
       // One listing answers every project; the per-project listing it replaces
       // was one call each, which is what the home screen's wait used to be.
       const listedByWorkspace = await this.listWorkspaceSessions(device.id, limited)
+      // One answer covers every row on this screen.
+      const anyRunning = this.anySessionRunning()
       for (const workspace of limited) {
         this.requireActiveWorkspace(workspace.id, workspace.path)
         const listed = listedByWorkspace.get(workspace.id) ?? []
         const page = listed.slice(0, MAX_REMOTE_HOME_SESSIONS)
-        sessions[workspace.id] = page.map((session) => this.projectSession(session))
+        sessions[workspace.id] = page.map((session) => this.projectSession(session, anyRunning))
         if (page.length < listed.length) sessionsTruncated[workspace.id] = true
-        const projection = this.projectActivity(workspace, listed)
+        const projection = this.projectActivity(workspace, listed, anyRunning)
         runs.push(...projection.runs)
         counts.push(projection.counts)
       }
@@ -2191,7 +2252,8 @@ export class RemoteAccessService {
       const listed = await this.awaitWorkspaceAction(device.id, workspace, () =>
         listSessions(workspace.path, undefined, { reuse: true })
       )
-      const sessions = listed.map((session) => this.projectSession(session))
+      const anyRunning = this.anySessionRunning()
+      const sessions = listed.map((session) => this.projectSession(session, anyRunning))
       this.requireActiveDevice(device.id)
       this.requireActiveWorkspace(workspace.id, workspace.path)
       this.sendJson(response, 200, { sessions })
@@ -2203,38 +2265,78 @@ export class RemoteAccessService {
       const sessionId = url.searchParams.get('sessionId') ?? ''
       const workspace = this.getWorkspace(workspaceId)
       const ref = await this.awaitWorkspaceAction(device.id, workspace, () => this.resolveSession(workspaceId, sessionId))
-      const opened = await openSessionFile(ref.file)
-      if (!opened) throw new HttpError(404, 'Conversation not found in this project.')
+      // The phone asks for this conversation again on every reconnect, and the
+      // projection it wants — the last hundred messages, deep-cloned and
+      // filtered — is a few hundred kilobytes of work. The file's identity is
+      // what the projection depends on, so an unchanged file answers from what
+      // the last request built; the live fields around it (a run, a dialog, the
+      // model) are read fresh every time.
+      const snapshotKey = `${device.id}|${pathKey(ref.file)}`
+      const identity = await stat(ref.file, { bigint: true })
+        .then((stats) => `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeNs}`, () => '')
+      const kept = identity ? this.sessionSnapshots.get(snapshotKey) : undefined
       let messages: AgentMessage[]
-      let historyTruncated: boolean
-      try {
+      let truncated: boolean
+      let safeMessages: AgentMessage[]
+      if (kept && kept.identity === identity) {
+        // The same file the last request read (the `stat` above is the proof),
+        // so the projection it produced is still the projection — and the gate
+        // that let it through is the one it was read under.
         this.requireActiveSession(device.id, ref)
-        const conversation = await this.awaitSessionAction(device.id, ref, () =>
-          readSessionConversation(opened.target, opened.handle)
-        )
-        messages = conversation.messages
-        historyTruncated = conversation.historyTruncated
-      } finally {
-        await opened.handle.close().catch(() => {})
+        messages = kept.messages
+        safeMessages = kept.safe
+        truncated = kept.truncated
+      } else {
+        const opened = await openSessionFile(ref.file)
+        if (!opened) throw new HttpError(404, 'Conversation not found in this project.')
+        let historyTruncated: boolean
+        try {
+          this.requireActiveSession(device.id, ref)
+          const conversation = await this.awaitSessionAction(device.id, ref, () =>
+            readSessionConversation(opened.target, opened.handle)
+          )
+          messages = conversation.messages
+          historyTruncated = conversation.historyTruncated
+        } finally {
+          await opened.handle.close().catch(() => {})
+        }
+        this.requireActiveSession(device.id, ref)
+        const recentMessages = messages.slice(-MAX_REMOTE_MESSAGES)
+        const sanitizedNewestFirst = safeRemoteValue([...recentMessages].reverse()) as unknown[]
+        safeMessages = sanitizedNewestFirst
+          .filter((message): message is AgentMessage =>
+            Boolean(message && typeof message === 'object' && !Array.isArray(message))
+          )
+          .reverse()
+        truncated =
+          historyTruncated ||
+          messages.length > MAX_REMOTE_MESSAGES ||
+          safeMessages.length < recentMessages.length
+        if (identity) {
+          this.sessionSnapshots.clear()
+          this.sessionSnapshots.set(snapshotKey, { identity, messages, safe: safeMessages, truncated })
+        }
       }
-      this.requireActiveSession(device.id, ref)
-      const recentMessages = messages.slice(-MAX_REMOTE_MESSAGES)
-      const sanitizedNewestFirst = safeRemoteValue([...recentMessages].reverse()) as unknown[]
-      const safeMessages = sanitizedNewestFirst
-        .filter((message): message is AgentMessage =>
-          Boolean(message && typeof message === 'object' && !Array.isArray(message))
-        )
-        .reverse()
-      const truncated =
-        historyTruncated ||
-        messages.length > MAX_REMOTE_MESSAGES ||
-        safeMessages.length < recentMessages.length
       this.requireActiveSession(device.id, ref)
       const sessionModel = await this.resolveSessionModelInfo(device.id, ref, messages)
       this.requireActiveSession(device.id, ref)
       const sessionInfo = this.options.supervisor.sessionInfo(ref.file)
       const pendingDialogs = this.pendingDialogs.get(pathKey(ref.file)) ?? []
-      this.sendJson(response, 200, {
+      // Everything the body is made of, in one string: an unchanged reconnect
+      // gets the bytes that were serialised last time instead of serialising a
+      // few hundred kilobytes again (and `compress` keeps the gzip of them).
+      const signature = [
+        identity,
+        sessionInfo?.running === true ? 'run' : 'idle',
+        pendingDialogs.map((dialog) => dialog.id).join(','),
+        sessionModel.model ?? '',
+        sessionModel.thinkingLevel ?? ''
+      ].join('|')
+      if (this.sessionSnapshotBody?.signature === signature) {
+        this.sendJsonBody(response, 200, this.sessionSnapshotBody.body)
+        return
+      }
+      const body = JSON.stringify({
         messages: safeMessages,
         truncated,
         isRunning: sessionInfo?.running ?? false,
@@ -2246,6 +2348,8 @@ export class RemoteAccessService {
         model: sessionModel.model,
         thinkingLevel: sessionModel.thinkingLevel
       })
+      this.sessionSnapshotBody = { signature, body }
+      this.sendJsonBody(response, 200, body)
       return
     }
 
@@ -2326,17 +2430,52 @@ export class RemoteAccessService {
   }
 
   private sendJson(response: ServerResponse, status: number, value: unknown): void {
-    response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
-    response.end(JSON.stringify(value))
+    this.sendJsonBody(response, status, JSON.stringify(value))
   }
 
-  /** An answer body written as it was cached, with the tag that names it. */
+  /**
+   * An answer body through the wire, compressed when the request will take it.
+   *
+   * The tag names the answer's *content*, so one tag covers both encodings: a
+   * phone that revalidates with it gets the `304` it holds either way, and
+   * every answer here is `no-store`, so no shared cache can hand a gzip'd body
+   * to a client that asked for identity. `Vary` is still sent above the
+   * threshold, because the bytes of that answer do depend on the header.
+   */
   private sendJsonBody(response: ServerResponse, status: number, body: string, etag?: string): void {
-    response.writeHead(status, {
-      'Content-Type': 'application/json; charset=utf-8',
-      ...(etag ? { ETag: etag } : {})
-    })
+    const bytes = Buffer.byteLength(body)
+    const headers: Record<string, string | number> = {
+      'Content-Type': 'application/json; charset=utf-8'
+    }
+    if (etag) headers.ETag = etag
+    if (bytes >= REMOTE_COMPRESS_MIN_BYTES) headers.Vary = 'Accept-Encoding'
+    if (bytes >= REMOTE_COMPRESS_MIN_BYTES && acceptsGzip(response.req)) {
+      const compressed = this.compress(body)
+      headers['Content-Encoding'] = 'gzip'
+      headers['Content-Length'] = compressed.byteLength
+      response.writeHead(status, headers)
+      response.end(compressed)
+      return
+    }
+    headers['Content-Length'] = bytes
+    response.writeHead(status, headers)
     response.end(body)
+  }
+
+  /**
+   * The gzip of one body, remembered for the answer that repeats it.
+   *
+   * The phone's conversation snapshot is the same body on every reconnect that
+   * found nothing new, and a snapshot of a real conversation is a few hundred
+   * kilobytes — about a millisecond of codec. Keeping the last one turns that
+   * into a string comparison. One entry is enough: the routes that repeat are
+   * per conversation, and a second conversation replaces it.
+   */
+  private compress(body: string): Buffer {
+    if (this.lastCompressed?.body === body) return this.lastCompressed.compressed
+    const compressed = gzipSync(body)
+    this.lastCompressed = { body, compressed }
+    return compressed
   }
 
   private requireSameOrigin(request: IncomingMessage): void {
@@ -2509,8 +2648,24 @@ export class RemoteAccessService {
     }
   }
 
+  /**
+   * Whether any conversation in the app has a runtime doing something.
+   *
+   * Every row the phone lists used to ask this question about itself — a path
+   * canonicalisation and two map lookups per conversation, three thousand of
+   * them for a home answer at its caps — when one answer covers the whole
+   * screen: with no runtime running, no row is running. A running conversation
+   * necessarily has a runtime, so `runningKeys()` is the exact precondition.
+   */
+  private anySessionRunning(): boolean {
+    const keys = this.options.supervisor.runningKeys?.()
+    // A supervisor that cannot say is not a supervisor with nothing running:
+    // the per-row check is the fallback, and it is the safe one.
+    return keys === undefined ? true : keys.length > 0
+  }
+
   /** One conversation as the phone's list shows it. */
-  private projectSession(session: SessionMeta): RemoteSession {
+  private projectSession(session: SessionMeta, anyRunning: boolean): RemoteSession {
     return {
       id: session.id,
       name: session.name,
@@ -2518,21 +2673,26 @@ export class RemoteAccessService {
       updatedAt: session.updatedAt,
       messageCount: session.messageCount,
       model: session.model,
-      isRunning: this.isSessionRunning(session.file)
+      isRunning: anyRunning ? this.isSessionRunning(session.file) : false
     }
   }
 
   /** What one project contributes to the activity answer. */
   private projectActivity(
     workspace: { id: string; path: string },
-    listed: readonly SessionMeta[]
+    listed: readonly SessionMeta[],
+    anyRunning: boolean
   ): { runs: RemoteActivityRun[]; counts: RemoteWorkspaceActivity } {
     const runs: RemoteActivityRun[] = []
+    // The dialog check is a path canonicalisation per row; with nothing waiting
+    // for the reader there is nothing to find, and the common state is nothing.
+    const dialogsPending = this.pendingDialogs.size > 0
     let running = 0
     let updatedAt: number | null = null
     for (const session of listed) {
-      const isRunning = this.isSessionRunning(session.file)
-      const waitingForDesktop = (this.pendingDialogs.get(pathKey(session.file))?.length ?? 0) > 0
+      const isRunning = anyRunning ? this.isSessionRunning(session.file) : false
+      const waitingForDesktop = dialogsPending &&
+        (this.pendingDialogs.get(pathKey(session.file))?.length ?? 0) > 0
       if (isRunning) running += 1
       if (updatedAt === null || session.updatedAt > updatedAt) updatedAt = session.updatedAt
       if (!isRunning && !waitingForDesktop) continue
@@ -2859,9 +3019,10 @@ export class RemoteAccessService {
     const workspaces: RemoteWorkspaceActivity[] = []
     const registered = this.registeredWorkspaces().slice(0, MAX_REMOTE_ACTIVITY_WORKSPACES)
     const listedByWorkspace = await this.listWorkspaceSessions(deviceId, registered)
+    const anyRunning = this.anySessionRunning()
     for (const workspace of registered) {
       const sessions = listedByWorkspace.get(workspace.id) ?? []
-      const projection = this.projectActivity(workspace, sessions)
+      const projection = this.projectActivity(workspace, sessions, anyRunning)
       runs.push(...projection.runs)
       workspaces.push(projection.counts)
     }

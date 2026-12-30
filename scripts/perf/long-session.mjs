@@ -345,7 +345,15 @@ const evalScript = `(async () => {
     for (const open of [true, false, true]) {
       if (head.getAttribute('aria-expanded') !== String(open)) head.click()
       await until(() => head.getAttribute('aria-expanded') === String(open), 2000)
-      toolRows.push(Array.from(firstTurn.querySelectorAll('.process__body .tool'), row => row.textContent))
+      // ProcessTrail keeps its body mounted while it folds — the closing beat
+      // is a transition, not an unmount — so the disclosure is read as the
+      // folded painted state (data-closing, which is what collapses it) and
+      // the rows are read to prove the fold neither loses nor duplicates one.
+      const body = firstTurn.querySelector('.process__body')
+      toolRows.push({
+        rows: Array.from(firstTurn.querySelectorAll('.process__body .tool'), row => row.textContent),
+        folded: body?.getAttribute('data-closing') === 'true'
+      })
     }
   }
   let search
@@ -457,8 +465,16 @@ try {
   if (process.env.PI_DESKTOP_AUDIT_SEARCH === '1') {
     assert.ok(readings.search.every(sample => sample.ready), 'search did not update the result count and tool disclosure')
   }
-  assert.deepEqual(readings.toolRows.map(rows => rows.length), [1, 0, 1], 'tool disclosure lost or duplicated a row')
-  assert.deepEqual(readings.toolRows[0], readings.toolRows[2], 'reopening changed the tool row')
+  // The body stays mounted while it folds (that is the closing transition), so
+  // the disclosure is the collapsed state, not an empty child list; the row
+  // itself must be the same one before, during and after the fold.
+  assert.deepEqual(
+    readings.toolRows.map((sample) => sample.folded),
+    [false, true, false],
+    'tool disclosure did not fold and unfold'
+  )
+  assert.deepEqual(readings.toolRows.map((sample) => sample.rows.length), [1, 1, 1], 'tool disclosure lost or duplicated a row')
+  assert.deepEqual(readings.toolRows[0].rows, readings.toolRows[2].rows, 'reopening changed the tool row')
   if (process.env.PI_DESKTOP_AUDIT_STREAM === '1') {
     assert.equal(readings.stream?.visible, true, 'the complete streamed text must reach the DOM')
   }

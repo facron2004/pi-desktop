@@ -51,6 +51,12 @@ under load, which is why the gate holds counts where a count exists.
 | the phone's first render, a 100-message conversation | 149 ms | **80 ms** (one page of turns) | 1.9x |
 | the phone's transcript cache, one streamed answer | 60 writes (8.3 MB copied) | **1 write, 78x cheaper** | `remote-cache.mjs` |
 | the phone's activity poll when nothing changed | a few KB and 24 project listings | **a `304`, no body, no listing** | `remote-access.test.ts` |
+| the phone's largest answers on the wire (`/api/home`, one project listing) | 327 KB / 27 KB of plain JSON | **12.5 KB / 1.2 KB gzip**, 1.09 ms of codec | 26x (`remote-wire.mjs`) |
+| the phone's home answer, its own rows | 2 880 supervisor lookups per answer (every row, twice) to learn that nothing runs | **0** when nothing runs | `remote-wire.mjs` |
+| the phone's reconnect snapshot (`/api/session`, 40 turns) | every reconnect re-read, re-cloned and re-serialised the conversation: **35.4 ms** | **1.54 ms**, the kept body (258 KB / 1 753 B gzipped) | 23x (`session-snapshot.mjs`) |
+| searching inside the project's files, again | every query re-read and re-folded every file (190 ms / 602 opens on a 3.7 MB fixture; 262 ms / 608 opens on the app's own `src`) | **24 ms / 12 opens** and **9 ms / 0 opens** — only the files that matched are read, and a picture, a font or an oversized file is opened once and never again | 8x / 29x (`text-search.mjs`) |
+| opening the Extensions page again, 40 packages | every open re-read the whole profile: **605 file calls** on a real 43-package profile, 50–57 ms of blocked main thread | **0 file calls, 0.02 ms** inside the 15 s window; dropped by every enable/disable/remove/create/install | `managed-packages.mjs` |
+| an open tool row on the phone, while a command streams | every frame walked the whole log (16.0 ms over 120 frames of a 425 KB log) | **0.97 ms**, counting only the appended lines (**16.5x**) | `remote-tool-log.mjs` |
 | the phone's home refresh, 24 projects | 26 requests, every project listed twice | **1 request, each project listed once** | `tests/remote-access.test.ts` |
 | the phone's first connection, 24 projects | the same 26 requests, in the background | **2 requests** (`/api/status` + `/api/home`) | `tests/remote-app.test.ts` |
 | resolving 6 000 paths on the renderer's thread | 8.2 s | **21 ms** | 390x |
@@ -314,6 +320,14 @@ spends is all of it — `session-timing:read` (the union, capped now),
 start, which is why it can read 228 ms on a cold profile), `runtime:ensure` (the
 standby), one `git:status` and one `git:pullRequest`.
 
+**Re-measured on this build**: the launch's **nine** handlers and then **nothing
+for 94 s** (`idleCalls: 0`, `idlePeriodic: 0`). The instrument used to *require*
+`settings:get` among the launch's channels, which stopped being printable when
+that read became a memory read under the trace's 1 ms floor — so it failed for a
+reason that had nothing to do with idling. It now accepts any three of the known
+launch channels, which is enough to know the launch happened, and the answer it
+was built for is unchanged.
+
 **The composer, measured again after all of that** (`boot-window.mjs`, three
 launches, warm median of two): **1 454 ms** from launch to the box, of which the
 renderer's own script is **209 ms** — so about 325 ms is the entry bundle's load
@@ -359,6 +373,29 @@ launch asks GitHub **once** (see *A settled turn asks about a pull request…*).
 Instrument: `scripts/perf/launch-ipc.mjs` (boots the built app on a synthetic
 library and reads the trace). It holds two invariants: no update check runs inside
 the launch window, and the launch's own handlers stay under a loose ceiling.
+
+**Re-measured on this machine today** (built `v0.18.0` worktree, isolated profile,
+60-conversation fixture, `node scripts/perf/launch-ipc.mjs`): **10 handler calls,
+526 ms of the launch's own work**, and the shape is now one process and a few
+reads:
+
+| launch handler | this reading |
+| --- | ---: |
+| `git:status` | **297.8 ms** |
+| `sessions:list` | 79 ms |
+| `providers:list` | 75 ms |
+| `settings:patch` / `git:pullRequest` / `runtime:request` / `model-catalog:thinking-levels` | 10.1 / 9.3 / 7 / 1.6 ms |
+| `runtime:ensure` (Pi's own start, separate) | 261.5 ms |
+
+**The git read is the process, not the read.** Measured directly against the same
+repository, `git rev-parse --verify HEAD` — which does no work at all — costs
+**154 ms**, and `git status --porcelain=v2 --branch --untracked-files=all -z`
+costs **172 ms**. So 90 % of the status is Windows starting a process, and the
+thing that looks like the expensive part is not: `-uall`, `-unormal` and `-uno`
+measure 172 / 160 / 171 ms on this checkout, which is inside the noise. There is
+nothing to shave here short of not asking git at all, and the sidebar's changed
+file count is exactly what that call is for — so this stays as it is, and a round
+that "optimises `git status`" is optimising the loader.
 
 ### What a turn costs the main process
 
@@ -1463,6 +1500,16 @@ folds the history, so it renders 121), and a turn may not cost more than 60
 nodes (it costs 38). The first catches a broken fold, the second a turn that
 got heavier. The gate runs in the `ui` CI job, which already builds the app.
 
+**And it could not pass, for a while.** One of its assertions counted the tool
+rows under `.process__body` and expected `[1, 0, 1]` across a fold and an unfold
+— but `ProcessTrail` keeps that body *mounted* while it folds (the closing beat
+is a transition, `data-closing` is what collapses it), so the count never reached
+zero and the CI step went red on a build whose disclosure was working correctly.
+It now reads the fold as the painted state (`data-closing`) and still holds the
+row count and the row identity across the three samples. On this build it reads
+**190 nodes for the first view, 61 per turn, a 45 ms remount, 532 ms to mount all
+400 turns, 24 401 nodes, 58 MB of heap** — and passes.
+
 Instrument: `scripts/perf/long-session.mjs`.
 
 ### Returning to an expanded conversation
@@ -1660,6 +1707,31 @@ only new key. `tests/remote-session-state.test.ts` pins it: a re-parse of the sa
 record returns the same objects, a grown record reuses the prefix, and an edited
 answer or a tool result with new details is the row that changes.
 
+**An open tool row on the phone counts its lines by append.** A row the reader
+expands draws one page of its output and a label saying how many lines are still
+hidden, so it needs the whole text's line count — and a command streaming into an
+open row re-renders on every update, which walked every line of the log again
+each time. The desktop's command log solved this already (`lineCountAfterAppend`
+and `splitLog`'s known total, held by the `command-log` gate); the phone had its
+own copy that did not. `src/remote/src/lib/tool-log.ts` gives it the same
+machinery: a counter per row that counts only what was appended (compared over a
+32-character sample at the boundary, because comparing the whole prefix is itself
+more work than the walk), and a page cut at its own boundary instead of after
+counting the rest.
+
+| 120 frames of an appending log, final 425 KB (`scripts/perf/remote-tool-log.mjs`) | |
+| --- | --- |
+| the shape this replaced (walk every line, every frame) | 16.0 ms |
+| **counted by append, page cut at its boundary** | **0.97 ms** (**16.5x**) |
+| the page it draws | identical on all 120 frames |
+
+It also fixes the label: the old count treated a trailing newline as opening an
+empty line, so a log ending on one read a line too many — which is **every one of
+this fixture's 121 frames**. `countLines` is the authority, and
+`tests/remote-tool-log.test.ts` holds the counter to it at every step, plus the
+cases that must start over: a replaced text, a shorter one, and one that shares a
+long prefix but diverges before the boundary.
+
 **The phone mounts one page of turns.** The desktop folds its history at twenty
 turns; the phone now does the same at twelve (`src/remote/src/lib/transcript-window.ts`),
 with a `显示更早的 N 条` control that adds a page and keeps the reader's scroll
@@ -1712,6 +1784,37 @@ per-project route answers, and that a folder that cannot be read is reported emp
 rather than failing the home screen; `tests/remote-app.test.ts` pins both phone
 paths and the fallback.
 
+**One answer covers the whole screen.** Building that body, every row asked the
+supervisor whether *it* was running — a path canonicalisation and two map lookups
+per conversation — and the activity summary asked again over the full list: on a
+home answer at its caps that is **2 880 lookups** (24 projects × 120 rows, twice)
+to learn that nothing was running. A conversation that runs necessarily has a
+runtime, so `runningKeys()` is the exact precondition for the whole screen, and
+the dialog check has the same shape (nothing waiting means nothing to find). With
+nothing running, a home answer now makes **0** supervisor lookups — held by the
+`remote-wire` gate as a count, because the wall time of that answer moves by
+±20 ms on this machine and would hide it.
+
+**A reconnect that finds nothing new is answered from the kept snapshot.** The
+other big route, `GET /api/session`, runs on every connect and every reconnect: it
+opens the conversation, projects the last hundred messages through
+`safeRemoteValue` (a deep clone), serialises them and gzips the result. On a
+40-turn conversation that is **532 KB of JSONL in and a 258 KB body out**, and the
+first answer costs **35.4 ms** — mostly the read and parse. A reconnect measured
+with the same instrument (`scripts/perf/session-snapshot.mjs`) is **1.54 ms**,
+**23x** less, because the projected messages are kept under the file's identity
+and the body under everything it is made of (identity, whether a run is going, the
+dialogs waiting, the model and its thinking level). A changed file, a dialog, a
+run or a model change is a different signature and the whole answer is built
+again — and the file's identity comes from one `stat`, which is the same proof the
+text search uses.
+
+The body itself is **bounded**, which is what makes this worth doing rather than
+an `ETag`: a hundred messages, each capped, so 258 KB is the ceiling and it
+travels as **1 753 B** compressed. An `ETag` would have saved the transfer and
+none of the work; keeping the body saves the work and needs nothing from the
+phone.
+
 **An unchanged activity poll costs a `304` and lists no project.** The home screen
 polls `/api/activity` every four seconds while a run exists and every twelve when
 idle, and one answer lists every project (twenty-four at the cap) to count its
@@ -1726,6 +1829,36 @@ signature at once, so the phone's real question — *is anything moving?* — is
 delayed; a conversation that merely appeared on disk is reported by the poll after
 the twenty seconds expire. `tests/remote-access.test.ts` holds it: the second poll is a
 `304` with an empty body and **no conversation metadata checks at all**.
+
+**The big answers travel gzip'd.** Everything this server answers is JSON, and its
+two largest answers are built from rows that share all of their keys: the home
+screen's body at its caps (24 projects × 120 conversations plus the activity
+summary) is a third of a megabyte, and one 120-conversation project listing is
+27 KB. Both went out as plain text — to a phone on the same Wi-Fi that is a slow
+first screen, and to a phone over the tunnel it is seconds for a screen the reader
+has already seen. `sendJsonBody` now gzips an answer above **1 024 bytes** when the
+request's `Accept-Encoding` says it can decode one, and the request that cannot is
+answered exactly as before:
+
+| one answer, 12 projects × 120 conversations (`scripts/perf/remote-wire.mjs`) | plain | gzip | |
+| --- | --- | --- | --- |
+| `/api/home` (1 440 rows) | 327 131 B | **12 502 B** | **26.2x** |
+| `/api/workspaces/:id/sessions` (120 rows) | 27 117 B | **1 211 B** | **22.4x** |
+| a 500 B answer (`/api/workspaces`) | 500 B | 500 B | never wrapped |
+
+The codec costs the main thread **1.09 ms** for the home answer — an eighth of the
+30.9 ms that answer already spends building its rows — and the phone decodes it
+for free inside its own HTTP stack, so the client did not change at all. The
+threshold exists because the framing of a small answer costs more than it saves:
+a pairing code or `{ ok: true }` stays as it is.
+
+What the gate holds is the count, not the machine: both answers decode to the
+plain one **byte for byte** (the home answer's `activity.checkedAt` aside, which
+is the moment it was read), a request that sends no `Accept-Encoding` or refuses
+gzip with `q=0` still gets identity, an answer under the threshold is never
+wrapped, `Vary: Accept-Encoding` is sent above it, and the compression is at least
+**8x** on both shapes. `tests/remote-access.test.ts` holds the same five
+properties on a real request/response pair.
 
 ## Smaller things, measured once
 
@@ -1796,6 +1929,40 @@ cleanup or direct write into a version folder moves the signature and pays the
 walk once more. The import scan beside it stays as it is: on the same profile it
 answers in 135–425 ms, because Claude Code's 1 369 files are mostly `agent-*`
 subagent transcripts the scan skips.
+
+### The Extensions page reads the profile once per window
+
+Opening the Extensions page asks for every managed package: Pi's user and
+project settings, then each package's own folder (its `package.json` and every
+`SKILL.md` it ships), then the local extensions and skills folders Pi
+auto-discovers under `~/.pi/agent`, `~/.agents/skills` and the project's `.pi`.
+All of it is **synchronous**, and none of it was kept. On a real profile of 43
+packages one open was **605 file calls** — 254 `existsSync`, 201 `statSync`, 90
+`readdirSync`, 60 `readFileSync` — measured through `node:fs` itself, and on
+this machine that is **50–57 ms of blocked main thread** for the window that is
+drawing the page, every single time it opens.
+
+`listManagedPackages` now keeps its answer for **fifteen seconds**, keyed by the
+project and the profile it was read from, and drops it the moment this module
+changes what it describes — enable, disable, remove, create, install all
+invalidate first, so a failed action cannot leave the page describing a package
+that is no longer there either. A hand edit outside the app can be up to
+fifteen seconds behind: that is the same window the `@` menu's walk lives with,
+and for the same reason (re-walking to find out that nothing changed costs more
+than the staleness does).
+
+| an Extensions page open, 40 packages in the fixture (`scripts/perf/managed-packages.mjs`) | file calls | |
+| --- | --- | --- |
+| the first open | 816 | 96 ms |
+| **the second open, inside the window** | **0** | **0.02 ms** |
+| an open after an enable/disable | 816 | rebuilt |
+| an open on another project | 802 | rebuilt (another listing) |
+
+The gate holds the counts: the first open makes file calls, the second makes
+**none** and answers the same rows, and a management action or another project
+makes it read again. `tests/marketplace.test.ts` holds the same contract, plus
+the copy — a caller that edits the rows it was given cannot change what the next
+open answers.
 
 ### A finished answer with text still queued for reveal
 
@@ -3257,6 +3424,105 @@ Instrument: `scripts/perf/file-search.mjs` (2 400 files: the walk, five keystrok
 and a forgotten walk). `tests/file-search.test.ts` pins the same counts, the path
 matching, the skipped directories and the cancellation record.
 
+### The text search keeps what a file said
+
+The `@` walk above was only half of it. A content query still **opened every
+candidate through the workspace gate, read up to 512 KB of it and folded the
+whole thing to lower case**, then threw all of that away — so typing one more
+character paid for the whole project again. On this checkout (1 479 files) a cold
+query measured **561–985 ms**, every file opened and folded; the scan stops at a
+64 MB budget, so it was the project's own bytes every time.
+
+`src/main/text-search.ts` keeps the text a file gave, under the file's own
+identity — `dev`, `ino`, `size`, `mtimeNs`, the tuple every other cache in the
+app keys on — so a query that finds the same file unchanged answers from it:
+
+| 600 files / 3.7 MB (`scripts/perf/text-search.mjs`, one run on a busy machine) | time | files opened |
+| --- | --- | --- |
+| the first query | 328 ms | **600** (every file) |
+| the same query again | **30 ms** | **12** — the files that matched — 588 answered from the kept text |
+| the query one character longer | **7 ms** | **0**, and no hits, as it should be |
+
+**What is kept is the fold, not the file.** A search asks every file one
+question — *does this say that?* — and the answer is the whole result for every
+file that says no, which is almost all of them. So the cache keeps the folded
+text alone: a needle missing from it is missing from the file, answered with no
+read, no content and no allocation. A file whose kept text *does* contain the
+needle is read again through the gate, because the previews the reader sees are
+made from the file's own bytes — at most the handful that matched.
+
+That halved what a kept file costs (two bytes a character instead of four), so
+the same 64 MB budget holds about twice the files, and the floor below moved
+with it. On the app's own `src` tree (608 files, 16.6 MB of folded text):
+
+| `src/` on disk | time | files opened | answered from the kept text |
+| --- | --- | --- | --- |
+| the first query | 262 ms | 608 | 0 |
+| the same query again | **9 ms** | **0** | **608** |
+| the query one character longer | **10 ms** | **0** | **608** |
+
+**29x**, and nothing is opened at all.
+
+**A file with nothing in it to search is an answer too.** The first shape of
+this cache only kept files whose text it had read, so the 17 pictures and fonts
+under `src/` — which decode to no text in search mode — were opened through the
+gate, read, decoded, found empty and thrown away on **every** query, and they
+were almost the whole of a repeat query's 41 ms. They are kept now as the
+negative answer they are (the folded text is empty, so no needle is in it), and
+so is a file over the 512 KB read cap, which is skipped without being read and
+still reported as an unread file (`truncated`), exactly as before. Those entries
+hold no text and so cost the byte budget nothing — the count is bounded at
+10 000 entries instead, which is the most one walk reports.
+
+**The project that does not fit is the interesting one, and a plain LRU is wrong
+for it.** The same instrument on this checkout (1 479 files, more text than the
+cache holds) first read **5 hits of 1 479 files** on the second query — *worse
+than nothing* would have been, because every query read everything anyway. The
+cause is the shape a cache has to survive here: a query walks the project in a
+fixed order, so the entry a plain LRU evicts is the file the walk is about to
+reach, and every file misses in turn. The victim is therefore chosen the way
+`sessions.ts` chooses it for the conversation search — an entry this walk will
+**not** need (its path is not in the walk's order) makes room first, and only
+then the one the walk reaches last:
+
+| this checkout on disk (1 479 files) | time | files opened | answered from the kept text |
+| --- | --- | --- | --- |
+| the first query | 561 ms | 1 479 | 0 |
+| the same query again | **205 ms** | **238** | **1 241** |
+| the query one character longer | **200 ms** | **238** | **1 241** |
+
+So on a library larger than the cache the win was **2.7x**, and the 238 files
+that did not fit were the floor. Keeping the fold halves each entry, and this
+checkout's 1 479 files now charge about 38 MB — inside the budget, where the
+first shape (content *and* fold) charged 77 MB and had to evict four fifths of
+the way through the walk.
+
+**The `stat` is what makes a hit safe.** The saved text is only served when one
+`stat` proves the file is the one that was read — same device, same inode, same
+size, same mtime — so an edited file re-reads (the gate again, not the cache) and
+a file deleted and recreated under the same name is a different identity. The
+cache is filled **after** the workspace gate has read the file and its secret-store
+check has passed, so a path the gate refuses is never kept and the fast path can
+never become a way around it; both properties are pinned in
+`tests/text-search.test.ts`.
+
+**It is bounded by what it costs.** A kept fold is charged two bytes a character
+and the cache is capped at 64 MB — about 32 MB of source, and the entry this
+walk will not need makes room. A project larger than that does not get worse: the
+files it cannot keep are read again, which is what every query did before this
+existed.
+
+The module is also where the scan *lives* now: `ipc.ts` keeps the query's token,
+the workspace root and the ceiling, and calls `searchWorkspaceText` — the same
+move that gave the `@` menu `file-search.ts`, and for the same reason (a path the
+instruments can drive, without an IPC window standing in front of it). The
+bounded reader they share moved to `src/main/file-text.ts`, re-exported by
+`ipc.ts` where it used to live.
+
+The gate holds the counts: the first query opens every file, the repeat and the
+typed-ahead query open **none**, every file is answered from the kept text, and
+the hits are byte-for-byte the first query's.
+
 ### A clock is formatted once, not 400 times
 
 `formatClock` prints the clock beside every prompt, and it went through
@@ -3429,6 +3695,12 @@ Measured, written down, and not taken yet — so the next round starts from a
 number instead of walking the code again. Nothing here is a promise; each one
 was measured once, on an otherwise busy machine where noted.
 
+> Three leads that used to live on this list are closed in *Closed leads* —
+> the tool-output scan's per-line matcher, `readLineRangeOf` on the render path,
+> and the phone's `/api/session` (which turned out to cost 35 ms, not the 1 ms
+> the first fixture suggested, and is now kept). Read that section before
+> reopening anything here.
+
 - **A commit's reading has two processes left on the spawned road**: the metadata
   with its name-status, and the counts with the patch. The warm child answers both
   as one reply (above), so what is left there is a *second* child per repository
@@ -3446,6 +3718,11 @@ was measured once, on an otherwise busy machine where noted.
   and 1 ms after, 19× per read against a `git show`). So the lead is the *cold*
   path and the two idle children, not the warm one.
 - **A 400-turn remount's parse is gone; what is left is React and the DOM.**
+  Re-measured on this worktree (`long-session.mjs`, 2026-12-30): the remount is
+  **45 ms** to first paint, the first view mounts **190 nodes**, a turn costs
+  **61 nodes**, and mounting all 400 turns takes **532 ms / 24 401 nodes** with
+  **58 MB** of heap. That is the shape this lead describes — the mount, not the
+  parse — and nothing in it has a bounded fix short of not mounting.
   The remount used to be one long task with the markdown pipeline inside it:
   `probe-remount-profile.mjs` (unminified build, so its times are inflated about
   2x) charged **~15 %** to the markdown pipeline (largest single name:
@@ -3802,6 +4079,25 @@ closed with a reason, so they do not have to be re-opened.
   1029 ms at 200 000 commits), and the default order does not promise the
   invariant at all — a parent another ref points at can be printed above its
   child. `orderParentsAfterChildren` is what guarantees it.
+- **The tool-output scan's per-line matcher and its `details` stringify are not
+  a cost.** Both looked like one: `readToolOutputs` builds an alternation of the
+  wanted ids, runs it against every line of the session file, and stringifies a
+  record's whole `details` to compare its size with the cap. Measured on an
+  **18.9 MB conversation with 2 000 tool results of 8 KB**
+  (`scripts/perf/tool-output-scan.mjs`): one row from the 4 MB tail window
+  **11.3 ms**, twelve rows **9.2 ms**, and a row old enough to force the head
+  pass **9.9 ms with its second physical pass** — against an 8 MB conversation
+  read that the gate already allows 400 ms for. The scan reads about 3 000
+  lines, not the 20 000 the shape suggested, because a tool result is one
+  *long* line rather than many short ones; there is nothing here to take.
+- **`readLineRangeOf` is not run on every render.** It was reported as re-scanning
+  a tool result in the render body of both clients (49 µs per 64 KB). The render
+  path says otherwise: `ToolCard` wraps `summarizeTool` in `useMemo([item])`,
+  `ToolCard`/`ToolResultPanel`/the phone's `ToolRow` are all `memo`, and the one
+  other caller — `activityOf`, for the "what is Pi doing" line — is itself behind
+  `useMemo([activeTools])`. With immutable items (the reducer replaces an item
+  when it changes, `reuse-items.ts` keeps the rest), that work happens once per
+  item, which is what the first paint of the row has to pay anyway.
 
 ## The gate
 
@@ -3822,7 +4118,7 @@ times the measured headroom where only a number can be measured:
 | `computer-use` | one helper handles repeated actions and screenshots stay bounded | one process for the run, median window list under 10 ms and at least 200x faster than a fresh process, JPEG screenshot under 1.2 s — the capture's cost is the desktop's (46–54 ms quiet, 411–567 ms on a bigger or busier screen), so the ceiling guards a per-call process start (1.3–1.8 s one-shot) rather than the load |
 | `draft-parse` | the composer snapshot stays cheap to parse | 25 ms for 2.9 MB (3 ms) |
 | `format-clock` | a format is one cached `Intl` formatter per locale and shape, not a construction per call | 12 us per clock with 9 formatters built on a cold run (4.05 us), 10x on a settings page (36–90x), and every reading still the `toLocale*` one |
-| `memory-store` | a settled turn's rollout prune lists the folder only when a write can add a note or the folder is genuinely near its byte cap (a mature 4.5 MB folder is counted, not walked, on every turn), and no commit or skip reads or writes the 205 KB learning record | 0 listings, 20 sync stats or fewer and at most 2 async stats per rewrite (7 and 1), 120 ms or less for one note rewrite, 0 record reads on a committing turn, an empty commit and a skip (1 before on each), and 0 record reads, 0 record writes and 1 journal line for the settled turn (1 read + 1 write before), with the journal under 2 KB |
+| `memory-store` | a settled turn's rollout prune lists the folder only when a write can add a note or the folder is genuinely near its byte cap (a mature 4.5 MB folder is counted, not walked, on every turn), and no commit or skip reads or writes the 205 KB learning record | 0 listings, 20 sync stats or fewer and at most 2 async stats per rewrite (7 and 1), 120 ms or less for one note rewrite **read as the cheapest of three** (a note rewrite is a file write, and a scanner stalled one for 431 ms and 661 ms on a quiet machine), 0 record reads on a committing turn, an empty commit and a skip (1 before on each), and 0 record reads, 0 record writes and 1 journal line for the settled turn (1 read + 1 write before), with the journal under 2 KB |
 | `settings-write` | a conversation switch keeps its hint in memory and writes the settings file once per quiet period, not once per switch | 0 writes and 0 renames for a 24-switch burst (24 before), one write for the flush after it, every switch in the file, and at least 50x cheaper than a write a switch (1 485x) |
 | `timing-store` | an answer appends a journal line rather than rewriting the union, the union keeps only the entries the renderer can read, and quit folds the journal in | 0 payload bytes and one 207-byte journal line per batch (2.8 MB before), the union capped at 128 entries a field a session on load, a restart applying the journal, and quit writing 1.28 MB and dropping the journal |
 | `subagent-projection` | a child update keeps the rows and turns it did not change | 239 of 240 rows and 59 of 60 turns kept, 1 turn rebuilt by one row, and 99 turns rebuilt over 40 updates against 2 400 |
@@ -3843,7 +4139,7 @@ times the measured headroom where only a number can be measured:
 | `branch-menu` | the first branch menu is one process, a re-open and an edit after it start none, the list is git's own and kept until a ref moves, and no row carries a changed-file count nothing draws | 1 process (786 ms first, 225 now) then 0 (415 ms before) against 3 every open; a created branch reads it again (1 then 0); a linked worktree puts the porcelain list back (2 for two worktrees) |
 | `git-objects` | one warm `cat-file` child answers a review's object reads, a commit's file diff is one process, and a stopped child is replaced | 1 child for 3 reads (169–202 ms first, 4–12 ms after) against 147–177 ms a `git show`, every byte equal to `git show`'s, a commit file diff 1 process (4 before), 1 child again after a stop |
 | `change-graph` | the change graph's read asks git for no whole-history order, in one batch of git commands, and a re-opened graph starts no process | no order flag, every git command overlapping, at least 1.5x cheaper than a topological read (2.2–3.1x), and 0 processes for the re-opened read |
-| `session-list` | a listing after a turn extends the metadata, a refresh that names the changed file reads only that one, a cold listing opens each conversation once and resolves no path, a launch answers its first listing from the saved index, the phone's home screen answers every project from one listing, and a library larger than the caches' old bounds stays warm | 0 files read again after the append, 1 conversation read and 0 parsed by the refresh, 1 open and 0 realpaths per conversation on a cold listing, 0 conversations parsed by the launch after the index, 1 listing for 24 projects against 24 (the same 1 440 rows), and 0 files and 0 paths read again by a second listing of 6 000 conversations |
+| `session-list` | a listing after a turn extends the metadata, a refresh that names the changed file reads only that one, a cold listing opens each conversation once and resolves no path, a launch answers its first listing from the saved index, the phone's home screen answers every project from one listing, and a library larger than the caches' old bounds stays warm | 0 files read again after the append, 1 conversation read and 0 parsed by the refresh, 1 open and 0 realpaths per conversation on a cold listing, 0 conversations parsed by the launch after the index, 1 listing for 24 projects against 24 (the same 1 440 rows), and 0 files and 0 paths read again by a second listing of 6 000 conversations. The *small* library's time ratio is deliberately not held: 380 KB of index can lose to three hundred tiny files the page cache already holds (21 ms against 75 ms quiet, 203 against 72 busy), so the count holds it and the 6 000-conversation ratio — 272 ms against 1 440 — is where the margin is |
 | `usage-index` | a launch's Usage page reads no conversation the saved index holds and reports exactly the cold totals | 0 opens, 0 path resolutions, and identical totals (61 ms against 181 ms cold for 200 conversations) |
 | `hydrate-payload` | a reopened conversation carries a preview of every long tool output, and the full text is read back exactly | every long result previewed (20 of 20), at least 8x smaller (31x), and the fetched text is the recorded one |
 | `tool-output-batch` | the rows that open together read their conversation once, and every row is the recorded text | 1 request for 12 rows against 12 (6.4x, 2 physical passes against 15), every text exact, an unknown id absent |
@@ -3924,6 +4220,35 @@ node scripts/perf/acl-cost.mjs         # the private-folder check
 node output/audit/check-cold-start.mjs       # send → model, budget 500 ms
 node output/audit/check-long-session.mjs     # a 400-turn conversation
 ```
+
+### This worktree, measured on 2026-12-30
+
+The rows on this page were taken across many months and several machines. This
+is one pass over every instrument, on one Windows laptop (process start ~150 ms),
+against the built `v0.18.0` worktree — the answer to "where does the app stand
+*now*":
+
+| what | reading | instrument |
+| --- | --- | --- |
+| a launch's own main-process work | **526 ms** (10 handlers): `git:status` 298, `sessions:list` 79, `providers:list` 75, the rest 10 and under | `launch-ipc.mjs` |
+| — and what `git:status` is made of | `git rev-parse HEAD` alone **154 ms**; `git status` 172 with `-uall`, 160 with `-unormal`, 171 with `-uno`. It is the process, not the read | measured directly |
+| the first turn / a repeat turn | **260 ms / 1 ms** — one `sessions:list`, no git on the repeat | `turn-ipc.mjs` |
+| the app while idle | 9 launch handlers, then **0 calls in 94 s** | `idle.mjs` |
+| the heap across conversations | 6.5 → 8.8 → 10.1 → 15.5 → 11.7 MB (50, 200, 400 turns, then back to the first) | `memory-curve.mjs` |
+| a 400-turn conversation | 190 nodes in the first view, 61 per turn, a **45 ms** remount, 532 ms to mount all of it, 24 401 nodes, 58 MB of heap | `long-session.mjs` |
+| searching inside the project's files | **262 ms** the first time, **9 ms** after, **0 files opened** | `text-search.mjs` |
+| opening the Extensions page | 605 file calls / 50–57 ms, then **0 calls** inside the 15 s window | `managed-packages.mjs` |
+| the phone's home answer | 327 KB → **12.5 KB** gzipped, **0** supervisor lookups | `remote-wire.mjs` |
+| the phone's reconnect snapshot | **35.4 ms → 1.54 ms**, 258 KB → 1 753 B | `session-snapshot.mjs` |
+| an open tool row on the phone | **16.9 ms → 0.97 ms** over 120 frames of a growing log | `remote-tool-log.mjs` |
+| Pi's start-up with the app's extensions | ~591 ms, a share of **1.09x**, 4 ms per extension file | `extension-cost.mjs` |
+
+**Two readings could not be taken here, and the machine is why.** `acl-cost.mjs`
+and the two `settings.test.ts` cases that repair a folder's ACL both drive
+`icacls.exe`, which cannot run in this agent's sandbox — `icacls` on a scratch
+folder exits -1 with no output. They pass on a normal desktop and in CI; nothing
+in the app changed, and a future run should not read their absence as a
+regression.
 
 **Why the extension cost is not a gate.** The app's ten extensions (eleven
 after the hooks file was added) cost Pi about 190 ms on top of a 614 ms bare

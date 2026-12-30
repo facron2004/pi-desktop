@@ -1268,6 +1268,57 @@ function collectLocalManagedResources(
 }
 
 /**
+ * How long one listing answers the opens after it.
+ *
+ * The Extensions page asks for every managed package whenever it opens: Pi's
+ * settings, then each package's own folder (its `package.json` and every
+ * `SKILL.md` it ships), then the local extensions and skills folders Pi
+ * auto-discovers. On a real profile of 43 packages one listing is **605
+ * synchronous file calls** — 254 `existsSync`, 201 `statSync`, 90
+ * `readdirSync`, 60 `readFileSync` — which is **50–57 ms of blocked main
+ * thread** for the window that is drawing the page, every single time it is
+ * opened.
+ *
+ * The answer is kept for fifteen seconds and dropped the moment this module
+ * changes what it describes (enable, disable, remove, create, install), so the
+ * reader's own actions are never stale. Only a file edited by hand outside the
+ * app can be up to fifteen seconds behind — the same window the `@` menu's file
+ * walk lives with, and for the same reason (`file-search.ts`).
+ */
+const MANAGED_PACKAGES_TTL_MS = 15_000
+
+interface ManagedSnapshot {
+  cwd: string | undefined
+  /** The profile the listing was read from; another one is another answer. */
+  agentDir: string
+  at: number
+  rows: ManagedPackage[]
+}
+
+let managedSnapshot: ManagedSnapshot | null = null
+let managedBuilds = 0
+let managedReuses = 0
+
+/** Forget the kept listing, so the next open re-reads every folder. */
+export function invalidateManagedPackages(): void {
+  managedSnapshot = null
+}
+
+/** How the listing has spent its time, for the instrument and the gate. */
+export function getManagedPackageStats(): { builds: number; reuses: number; kept: boolean } {
+  return { builds: managedBuilds, reuses: managedReuses, kept: managedSnapshot !== null }
+}
+
+/** A row the caller cannot mutate through the kept copy. */
+function copiedManagedPackage(row: ManagedPackage): ManagedPackage {
+  return {
+    ...row,
+    ...(row.skills ? { skills: row.skills.map((skill) => ({ ...skill })) } : {}),
+    ...(row.extensions ? { extensions: row.extensions.slice() } : {})
+  }
+}
+
+/**
  * Packages configured in Pi's user settings and the open project's settings,
  * shaped for the management view. One row per (scope, source).
  */
@@ -1276,6 +1327,16 @@ export async function listManagedPackages(
 ): Promise<ManagedPackage[]> {
   const cwd = options.cwd && options.cwd.trim() ? path.resolve(options.cwd.trim()) : undefined
   managedWorkspacePath = cwd
+  const agentDir = agentDirectory()
+  if (
+    managedSnapshot &&
+    managedSnapshot.cwd === cwd &&
+    managedSnapshot.agentDir === agentDir &&
+    Date.now() - managedSnapshot.at < MANAGED_PACKAGES_TTL_MS
+  ) {
+    managedReuses += 1
+    return managedSnapshot.rows.map(copiedManagedPackage)
+  }
 
   const rows: ManagedPackage[] = []
   const seen = new Set<string>()
@@ -1318,6 +1379,8 @@ export async function listManagedPackages(
   rows.push(
     ...collectLocalManagedResources(cwd, covered, userSettings, projectSettings?.document ?? null)
   )
+  managedBuilds += 1
+  managedSnapshot = { cwd, agentDir, at: Date.now(), rows: rows.map(copiedManagedPackage) }
   return rows
 }
 
@@ -1332,6 +1395,8 @@ export async function setPackageEnabled(
   cwd?: string
 ): Promise<MarketplaceActionResult> {
   if (typeof enabled !== 'boolean') return { ok: false, output: 'Invalid package action.' }
+  // Whatever this answers, the listing that described it is no longer the truth.
+  invalidateManagedPackages()
   const parsed = parseManagedPackageId(id)
   if (!parsed) return { ok: false, output: 'Invalid package id.' }
   const workspaceRoot = parsed.scope === 'project' ? workspaceForPackageAction(cwd) : undefined
@@ -1396,6 +1461,7 @@ export async function removePackage(
   id: string,
   cwd?: string
 ): Promise<MarketplaceActionResult> {
+  invalidateManagedPackages()
   const parsed = parseManagedPackageId(id)
   if (!parsed) return { ok: false, output: 'Invalid package id.' }
   const workspaceRoot = parsed.scope === 'project' ? workspaceForPackageAction(cwd) : undefined
@@ -1451,6 +1517,7 @@ export default function (pi: ExtensionAPI) {
  * and slash-command names.
  */
 export async function createResource(input: CreateResourceInput): Promise<MarketplaceActionResult> {
+  invalidateManagedPackages()
   if (!isRecord(input)) return { ok: false, output: 'Invalid resource input.' }
   const kind = input.kind
   const name = typeof input.name === 'string' ? input.name.trim() : ''
@@ -1535,6 +1602,7 @@ export async function installGitRepository(
   input: string,
   options: MarketplaceInstallOptions = {}
 ): Promise<MarketplaceInstallResult> {
+  invalidateManagedPackages()
   const source = normaliseGitRepository(input)
   if (!source) throw new Error('Invalid GitHub repository.')
   const result = await runPiCli(['install', source], {
@@ -1900,6 +1968,7 @@ export async function installNpmPackage(
   packageName: string,
   options: MarketplaceInstallOptions = {}
 ): Promise<MarketplaceInstallResult> {
+  invalidateManagedPackages()
   const name = typeof packageName === 'string' ? packageName.trim() : ''
   if (!isValidNpmPackageName(name)) {
     throw new Error('Invalid npm package name.')
@@ -1925,6 +1994,7 @@ export async function installMarketplaceEntry(
   options: MarketplaceInstallOptions = {},
   userDataDir: string = app.getPath('userData')
 ): Promise<MarketplaceInstallResult> {
+  invalidateManagedPackages()
   if (typeof id !== 'string' || !id.trim()) {
     throw new Error('Invalid marketplace entry id.')
   }

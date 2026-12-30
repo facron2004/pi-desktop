@@ -7,6 +7,7 @@ import { createServer } from 'node:http'
 import { hostname as osHostname, tmpdir } from 'node:os'
 import { Readable } from 'node:stream'
 import path from 'node:path'
+import { gunzipSync } from 'node:zlib'
 import {
   awaitRemoteDeviceAuthorization,
   configureRemoteHttpServer,
@@ -1398,6 +1399,10 @@ interface RemoteTestResponse {
   status: number
   headers: Record<string, string>
   body: string
+  /** The bytes `end` was given, before they were read as text. */
+  bytes: Buffer
+  /** What Node's own `ServerResponse` carries: the request this answer belongs to. */
+  req?: unknown
   headersSent: boolean
 }
 
@@ -1411,7 +1416,13 @@ interface RemoteTestRequest {
 }
 
 function remoteTestResponse(): RemoteTestResponse {
-  const response: RemoteTestResponse = { status: 0, headers: {}, body: '', headersSent: false }
+  const response: RemoteTestResponse = {
+    status: 0,
+    headers: {},
+    body: '',
+    bytes: Buffer.alloc(0),
+    headersSent: false
+  }
   return Object.assign(response, {
     setHeader: (name: string, value: string) => {
       response.headers[name.toLowerCase()] = value
@@ -1425,6 +1436,13 @@ function remoteTestResponse(): RemoteTestResponse {
       return response
     },
     end: (value?: string | Buffer) => {
+      // Kept as bytes: a compressed answer is not text, and a test that reads
+      // it as one cannot tell what was sent from what the codec made of it.
+      response.bytes = value === undefined
+        ? Buffer.alloc(0)
+        : Buffer.isBuffer(value)
+          ? value
+          : Buffer.from(String(value), 'utf8')
       response.body = value === undefined ? '' : String(value)
     }
   })
@@ -1548,9 +1566,11 @@ function remoteHarness(
   internals.devices = stored
 
   const request = async (init: RemoteTestRequest): Promise<RemoteTestResponse> => {
+    const incoming = remoteTestRequest(init)
     const response = remoteTestResponse()
+    response.req = incoming
     try {
-      await internals.handleRequest(remoteTestRequest(init), response)
+      await internals.handleRequest(incoming, response)
     } catch (error) {
       const status = (error as { status?: number }).status
       const extra = (error as { extra?: Record<string, unknown> }).extra
@@ -2035,6 +2055,83 @@ test('phone project routes answer from the kept listing instead of walking it', 
     .map((row) => row.id)
     .sort()
   assert.deepEqual(ids, ['four', 'one', 'three', 'two'])
+})
+
+/**
+ * The phone's big answers travel compressed.
+ *
+ * A project listing and the home answer are JSON built from rows that share
+ * every key — a 120-conversation project is 27 KB and the home screen at its
+ * caps is a third of a megabyte — and they went out as plain text to a phone
+ * whose link may be cellular. The answer is gzip'd when the request says it can
+ * decode one, and nothing else about it moves: a request that asked for
+ * identity still gets the same JSON, a refusal (`gzip;q=0`) is honoured, an
+ * answer under the threshold is never wrapped in a codec that costs more than
+ * it saves, and a compressed answer decodes to the bytes the plain one carried.
+ */
+test("the phone's large answers travel compressed, decode to the plain answer, and never touch a small one", async (t) => {
+  const h = remoteHarness(t)
+  const workspacePath = path.join(h.userData, 'wire-workspace')
+  mkdirSync(workspacePath, { recursive: true })
+  h.settings.workspaces = [{ id: 'wire-one', path: workspacePath }]
+  for (let index = 0; index < 40; index += 1) {
+    writeRemoteSessionFile(h.sessionRoot, workspacePath, `wire-${index}`)
+  }
+  const decode = (response: RemoteTestResponse): string =>
+    response.headers['content-encoding'] === 'gzip'
+      ? gunzipSync(response.bytes).toString('utf8')
+      : response.body
+
+  // The project listing is the answer a phone asks for after every settle.
+  const plain = await h.request({ url: '/api/workspaces/wire-one/sessions', token: h.token })
+  const compressed = await h.request({
+    url: '/api/workspaces/wire-one/sessions',
+    token: h.token,
+    headers: { 'accept-encoding': 'gzip, deflate, br' }
+  })
+  assert.equal(plain.status, 200)
+  assert.equal(plain.headers['content-encoding'], undefined)
+  assert.equal(compressed.status, 200)
+  assert.equal(compressed.headers['content-encoding'], 'gzip')
+  assert.equal(compressed.headers.vary, 'Accept-Encoding')
+  assert.equal(Number(compressed.headers['content-length']), compressed.bytes.byteLength)
+  assert.equal(decode(compressed), plain.body)
+  assert.ok(
+    compressed.bytes.byteLength * 4 < plain.bytes.byteLength,
+    `the listing went from ${plain.bytes.byteLength} to ${compressed.bytes.byteLength} bytes`
+  )
+
+  // The home answer carries the moment it was read (`activity.checkedAt`), so
+  // every other field is what has to match.
+  const withoutReadMoment = (body: string): string => {
+    const parsed = JSON.parse(body) as { activity?: { checkedAt?: number } }
+    if (parsed.activity) delete parsed.activity.checkedAt
+    return JSON.stringify(parsed)
+  }
+  const homePlain = await h.request({ url: '/api/home', token: h.token })
+  const homeGzipped = await h.request({
+    url: '/api/home',
+    token: h.token,
+    headers: { 'accept-encoding': 'gzip' }
+  })
+  assert.equal(homeGzipped.headers['content-encoding'], 'gzip')
+  assert.equal(withoutReadMoment(decode(homeGzipped)), withoutReadMoment(homePlain.body))
+
+  // A client that refuses the codec is answered in identity, and one that asks
+  // for a body too small to be worth the framing is not wrapped at all.
+  const refused = await h.request({
+    url: '/api/home',
+    token: h.token,
+    headers: { 'accept-encoding': 'gzip;q=0, identity' }
+  })
+  assert.equal(refused.headers['content-encoding'], undefined)
+  const small = await h.request({
+    url: '/api/workspaces',
+    token: h.token,
+    headers: { 'accept-encoding': 'gzip' }
+  })
+  assert.equal(small.status, 200)
+  assert.equal(small.headers['content-encoding'], undefined)
 })
 
 /**
