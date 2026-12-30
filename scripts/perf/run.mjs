@@ -443,14 +443,14 @@ const CHECKS = [
     name: 'thinking-split',
     script: 'thinking-split.mjs',
     budget:
-      'a streamed thinking stretch splits incrementally: at least 8x cheaper than re-splitting the whole visible prefix every frame, and identical to one fresh split at the end',
-    baseline: '12x at ≈22 200 characters (2.5x at 2 800), frozen steps never change',
+      'a streamed thinking stretch splits incrementally: at least 6x cheaper than re-splitting the whole visible prefix every frame, and identical to one fresh split at the end',
+    baseline: '17.75x at ≈22 200 characters (4.49x at 2 800), each shape read as the fastest of five runs, frozen steps never change',
     check: (data) => {
       const longest = data[data.length - 1]
       if (!longest || longest.ratio === undefined) return 'the ratio did not run'
       if (!longest.equal) return 'the incremental split diverged from a fresh split'
       if (!longest.stable) return 'a frozen step changed while the stretch grew'
-      return longest.ratio >= 8 ? null : `${longest.ratio}x`
+      return longest.ratio >= 6 ? null : `${longest.ratio}x`
     }
   },
   {

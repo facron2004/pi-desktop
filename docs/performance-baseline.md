@@ -1052,6 +1052,13 @@ at a time:
 | 7 406 chars | 232 | 8.3 ms | 1.8 ms | 4.8x |
 | 22 222 chars | 695 | 39.4 ms | 3.3 ms | **12x** |
 
+Re-measured later with the instrument's own stability walk moved out of the
+per-frame timer and each shape read as the fastest of five runs (one pair of
+timings is a few milliseconds each, and the same tree read 12.8x here and
+7.12x on the CI runner): **4.49x / 7.39x / 17.75x** at the same three lengths,
+with the gate's floor moved to 6x — about three times the headroom this file's
+gates keep — and still six times above the ~1x a lost cursor reads.
+
 The ratio grows with the stretch's length because only the plain shape is
 quadratic, and the incremental shape ends identical to one fresh split of the
 finished text — `scripts/perf/thinking-split.mjs` asserts both that and that a
@@ -4149,7 +4156,7 @@ times the measured headroom where only a number can be measured:
 | `subagent-projection` | a child update keeps the rows and turns it did not change | 239 of 240 rows and 59 of 60 turns kept, 1 turn rebuilt by one row, and 99 turns rebuilt over 40 updates against 2 400 |
 | `remote-render` | the phone client's markdown cost stays bounded | 3000 ms for 400 messages (563 ms) |
 | `streaming-markdown` | the split shape of a streamed answer stays incremental | at least 2.5x cheaper than a whole-answer re-parse (4.75x) |
-| `thinking-split` | a streamed thinking stretch splits incrementally, stays identical to one fresh split, and never re-cuts a frozen step | at least 8x cheaper than re-splitting the whole visible prefix every frame (12x at ≈22 200 characters) |
+| `thinking-split` | a streamed thinking stretch splits incrementally, stays identical to one fresh split, and never re-cuts a frozen step | at least 6x cheaper than re-splitting the whole visible prefix every frame (17.75x at ≈22 200 characters, 4.49x at 2 800; each shape is the fastest of five runs) |
 | `session-read` | reading a conversation off disk stays bounded, and a read after a turn extends the projection | 400 ms for 8 MB (141 ms), and 0 files read again by a later read (19 ms) |
 | `remote-stream` | the phone's own markdown component over a growing answer stays bounded | 400 ms for a 5.6 KB answer (102 ms) |
 | `phone-cache` | the phone's transcript cache is written once per burst, not once per frame | 1 write for a 60-frame burst, and at least 20x cheaper than writing every frame (78x at 138 KB) |
