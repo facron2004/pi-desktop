@@ -307,6 +307,11 @@ export interface ManagedPackage {
   name: string
   source: string
   kind: 'plugin' | 'skill' | 'package'
+  /**
+   * Whether Pi loads it: a package's own resource filters, or — for a local
+   * resource — the `-path`/`+path` marker the switch writes into the settings
+   * of its scope.
+   */
   enabled: boolean
   scope: 'user' | 'project'
   /** The package's own package.json, when it could be found on disk. */
@@ -320,8 +325,9 @@ export interface ManagedPackage {
   /**
    * True for a resource Pi loads from a local folder (`~/.pi/agent/extensions`,
    * a `skills/` directory, a project `.pi/…`, or a `settings` array) rather
-   * than from a `packages` declaration. There is no settings entry to toggle
-   * or remove, so the row only offers the folder itself.
+   * than from a `packages` declaration. It can be switched — Pi reads an exact
+   * `-path`/`+path` entry as an override of its auto-discovery — but there is no
+   * declaration to remove, so the row offers its folder instead of a delete.
    */
   local?: boolean
   /** The skills the package declares. */

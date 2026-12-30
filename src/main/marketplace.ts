@@ -1389,12 +1389,14 @@ function localSettingsPath(
 }
 
 /**
- * The local resources a settings document adds through its `extensions` or
- * `skills` arrays.
+ * The local resources a settings document names through its `extensions` or
+ * `skills` array.
  *
- * `+path` includes an exact path and `-path`/`!pattern` exclude one; an
- * exclusion names something the reader chose not to load, so it produces no
- * row here.
+ * `+path` names one exact path, `-path` switches one off and `!pattern`
+ * selects a set of them. An exact entry stays on this list whether it loads or
+ * not: a resource the reader switched off keeps its row, or the switch that
+ * would put it back would have nowhere to live. A glob is a selection rule
+ * rather than one resource, so it produces no row.
  */
 function localSettingsResources(
   document: Record<string, unknown> | null,
@@ -1404,13 +1406,8 @@ function localSettingsResources(
 ): LocalResourceEntry[] {
   const entries: LocalResourceEntry[] = []
   for (const raw of stringList(document?.[resource])) {
-    const value = raw.trim()
-    if (!value || value.startsWith('!') || value.startsWith('-')) continue
-    const resolved = localSettingsPath(
-      value.startsWith('+') ? value.slice(1) : value,
-      baseDir,
-      !boundary
-    )
+    const value = raw.trim().replace(/^[+!-]/, '')
+    const resolved = localSettingsPath(value, baseDir, !boundary)
     if (!resolved) continue
     const safeTarget = resolveContainedMarketplacePathSync(resolved, 'any', boundary)
     if (!safeTarget) continue
@@ -1447,6 +1444,184 @@ function localSettingsResources(
   return entries
 }
 
+/** The `extensions`/`skills` settings array a local row is named in. */
+type LocalResourceKey = 'extensions' | 'skills'
+
+function localResourceKeyOf(kind: ManagedPackage['kind']): LocalResourceKey {
+  return kind === 'skill' ? 'skills' : 'extensions'
+}
+
+/**
+ * Every absolute path Pi accepts as a name for one local resource.
+ *
+ * A skill is a folder holding `SKILL.md`, and Pi's exact matcher
+ * (`matchesAnyExactPattern` in `package-manager.js`) answers for the file and
+ * for the folder around it — so `-skills/pdf` and `-skills/pdf/SKILL.md` are
+ * the same resource. An extension is only ever its own file.
+ */
+function localResourcePaths(target: string, resource: LocalResourceKey): string[] {
+  const absolute = path.resolve(target)
+  if (resource !== 'skills') return [absolute]
+  return path.basename(absolute).toLowerCase() === 'skill.md'
+    ? [absolute, path.dirname(absolute)]
+    : [absolute, path.join(absolute, 'SKILL.md')]
+}
+
+/**
+ * The absolute path one resource-filter entry names, or null when it names a
+ * selection rather than one resource.
+ *
+ * `*`, `?` and `[…]` are glob magic: `!skills/legacy-*` excludes whatever it
+ * matches, which is Pi's business to evaluate and not a name for one row.
+ * Everything else is a path, read from the scope's base folder the way Pi reads
+ * it, with a leading `+`, `-` or `!` marker stripped first.
+ */
+function resourceFilterPath(entry: string, baseDir: string): string | null {
+  const raw = entry.trim().replace(/^[+!-]/, '').trim()
+  if (!raw || /[*?[\]]/.test(raw) || isUnsafeMarketplacePathInput(raw)) return null
+  const resolved = raw.startsWith('~')
+    ? path.resolve(os.homedir(), raw.slice(1).replace(/^[/\\]+/, ''))
+    : path.isAbsolute(raw)
+      ? path.resolve(raw)
+      : path.resolve(baseDir, raw)
+  return isUnsafeResolvedMarketplacePath(resolved) ? null : resolved
+}
+
+/**
+ * Whether one `extensions`/`skills` entry names this exact resource, read
+ * against every folder Pi reads that array from in the entry's scope.
+ *
+ * The comparison is the one Pi makes: the same string, after `~` expansion and
+ * separator normalization (`normalizeExactPattern`). A case-variant spelling
+ * does not match for Pi, so it must not match here either.
+ */
+function resourceFilterNames(
+  entry: string,
+  target: string,
+  resource: LocalResourceKey,
+  baseDirs: string[]
+): boolean {
+  const keys = localResourcePaths(target, resource)
+  return baseDirs.some((baseDir) => {
+    const named = resourceFilterPath(entry, baseDir)
+    return named !== null && keys.includes(named)
+  })
+}
+
+/**
+ * Every folder Pi reads one scope's `extensions`/`skills` array from.
+ *
+ * Pi evaluates the same array once per discovery root — `<agentDir>` and
+ * `~/.agents` for user settings, the project `.pi` and `.agents` for a
+ * project's — so `-skills/pdf` names a different folder in each. Removing an
+ * entry has to consider all of them. The reader, which knows the source a row
+ * came from, asks about that one alone.
+ */
+function localResourceBaseDirs(scope: PackageScope, workspaceRoot?: string): string[] {
+  if (scope === 'user') return [agentDirectory(), path.join(os.homedir(), '.agents')]
+  if (!workspaceRoot) return []
+  return [path.join(workspaceRoot, '.pi'), path.join(workspaceRoot, '.agents')]
+}
+
+/**
+ * Whether Pi loads one locally discovered resource.
+ *
+ * This is `isEnabledByOverrides` in Pi's `package-manager.js`: a resource the
+ * auto-discovery found is loaded unless an exact `-path` or `!path` entry names
+ * it, and `+path` puts it back. Only exact entries are read here — a glob
+ * `!pattern` excludes a set of paths, and this reader cannot claim to evaluate
+ * one — so a row excluded only by a glob reads as enabled until the switch
+ * writes its own exact entry. A row is off only when Pi would load none of its
+ * files, which for a folder-shaped extension can be more than one.
+ */
+function localResourceEnabled(
+  files: string[],
+  resource: LocalResourceKey,
+  document: Record<string, unknown> | null,
+  baseDir: string
+): boolean {
+  if (files.length === 0) return true
+  const exclusions = stringList(document?.[resource]).filter((entry) =>
+    /^[-!]/.test(entry.trim())
+  )
+  return files.some(
+    (file) => !exclusions.some((entry) => resourceFilterNames(entry, file, resource, [baseDir]))
+  )
+}
+
+/**
+ * The settings entry one file of a local resource is named by: `-path` unloads
+ * it and `+path` loads it. `pi config` writes this same pair for a discovered
+ * resource, and Pi applies the `-` last, so one marker per file says it all —
+ * and a folder-shaped extension, which Pi discovers as several files, gets one
+ * marker each.
+ *
+ * The path is absolute on purpose. A relative entry is read from whichever
+ * folder Pi discovered the resource in (`<agentDir>`, `~/.agents`, the project
+ * `.pi`), so `skills/pdf` would name a different resource in each; Pi compares
+ * an exact entry to the absolute path as well, which names this one alone.
+ */
+function localResourceFilter(file: string, enabled: boolean): string {
+  return `${enabled ? '+' : '-'}${path.resolve(file)}`
+}
+
+/**
+ * The files Pi loads for one extension row.
+ *
+ * Pi's auto-discovery collects extension *files*, never folders
+ * (`resolveExtensionEntries` upstream): a folder whose `package.json` names
+ * `pi.extensions` loads those files, a folder with an `index.ts`/`index.js`
+ * loads that one, and a flat `.ts`/`.js` file is itself. A marker naming the
+ * folder would therefore match nothing, and the switch would say OFF while Pi
+ * kept running the extension.
+ */
+function localExtensionFiles(absolute: string): string[] {
+  let info: Stats
+  try {
+    info = lstatSync(absolute)
+  } catch {
+    return []
+  }
+  if (info.isFile()) return [absolute]
+  if (!info.isDirectory()) return []
+  const declared = readPackageManifest(absolute)?.extensions ?? []
+  const files: string[] = []
+  for (const entry of declared) {
+    // Pi resolves a declared entry from the folder and keeps it only when it
+    // exists, so a stale manifest name is not a resource that loads.
+    const file = path.resolve(absolute, entry)
+    try {
+      if (statSync(file).isFile()) files.push(file)
+    } catch {
+      // A name the folder no longer holds.
+    }
+  }
+  if (files.length > 0) return files
+  for (const index of ['index.ts', 'index.js']) {
+    const file = path.join(absolute, index)
+    try {
+      if (lstatSync(file).isFile()) return [file]
+    } catch {
+      // Try the next shape.
+    }
+  }
+  return []
+}
+
+/** The files Pi loads for one row: a skill's `SKILL.md`, an extension's own files. */
+function localResourceFiles(row: ManagedPackage): string[] {
+  const target = row.path?.trim()
+  if (!target) return []
+  const absolute = path.resolve(target)
+  if (localResourceKeyOf(row.kind) !== 'skills') return localExtensionFiles(absolute)
+  const file = path.join(absolute, 'SKILL.md')
+  try {
+    return lstatSync(file).isFile() ? [file] : [absolute]
+  } catch {
+    return [absolute]
+  }
+}
+
 /**
  * Resources Pi loads from local folders rather than from a `packages`
  * declaration: the agent directory's `extensions/` and `skills/`, the shared
@@ -1463,38 +1638,63 @@ function collectLocalManagedResources(
   projectSettings: Record<string, unknown> | null
 ): ManagedPackage[] {
   const agentDir = agentDirectory()
+  // Each source carries the folder its relative settings entries are read from,
+  // because Pi reads them per discovery root: `<agentDir>/skills` from the agent
+  // directory and `~/.agents/skills` from `~/.agents`, in the same array.
   const discovered: Array<{
     scope: ManagedPackage['scope']
-    resource: 'extensions' | 'skills'
+    resource: LocalResourceKey
+    /** The settings document that rules this scope, for the row's switch. */
+    document: Record<string, unknown> | null
+    baseDir: string
     entry: LocalResourceEntry
   }> = []
   const push = (
     scope: ManagedPackage['scope'],
-    resource: 'extensions' | 'skills',
-    entries: LocalResourceEntry[]
+    resource: LocalResourceKey,
+    entries: LocalResourceEntry[],
+    baseDir: string
   ): void => {
-    for (const entry of entries) discovered.push({ scope, resource, entry })
+    const document = scope === 'project' ? projectSettings : userSettings
+    for (const entry of entries) discovered.push({ scope, resource, document, baseDir, entry })
   }
 
-  push('user', 'extensions', localExtensionEntries(path.join(agentDir, 'extensions')))
-  push('user', 'skills', localSkillEntries(path.join(agentDir, 'skills')))
-  push('user', 'skills', localSkillEntries(path.join(os.homedir(), '.agents', 'skills')))
-  push('user', 'extensions', localSettingsResources(userSettings, 'extensions', agentDir))
-  push('user', 'skills', localSettingsResources(userSettings, 'skills', agentDir))
+  const agentsSkills = path.join(os.homedir(), '.agents', 'skills')
+  push('user', 'extensions', localExtensionEntries(path.join(agentDir, 'extensions')), agentDir)
+  push('user', 'skills', localSkillEntries(path.join(agentDir, 'skills')), agentDir)
+  push('user', 'skills', localSkillEntries(agentsSkills), path.dirname(agentsSkills))
+  push('user', 'extensions', localSettingsResources(userSettings, 'extensions', agentDir), agentDir)
+  push('user', 'skills', localSettingsResources(userSettings, 'skills', agentDir), agentDir)
   if (projectBoundary) {
     const projectPi = path.join(projectBoundary.lexicalRoot, '.pi')
-    push('project', 'extensions', localExtensionEntries(path.join(projectPi, 'extensions'), projectBoundary))
-    push('project', 'skills', localSkillEntries(path.join(projectPi, 'skills'), 0, projectBoundary))
-    push('project', 'skills', localSkillEntries(path.join(projectBoundary.lexicalRoot, '.agents', 'skills'), 0, projectBoundary))
-    push('project', 'extensions', localSettingsResources(projectSettings, 'extensions', projectPi, projectBoundary))
-    push('project', 'skills', localSettingsResources(projectSettings, 'skills', projectPi, projectBoundary))
+    const projectAgents = path.join(projectBoundary.lexicalRoot, '.agents', 'skills')
+    push(
+      'project',
+      'extensions',
+      localExtensionEntries(path.join(projectPi, 'extensions'), projectBoundary),
+      projectPi
+    )
+    push('project', 'skills', localSkillEntries(path.join(projectPi, 'skills'), 0, projectBoundary), projectPi)
+    push('project', 'skills', localSkillEntries(projectAgents, 0, projectBoundary), path.dirname(projectAgents))
+    push(
+      'project',
+      'extensions',
+      localSettingsResources(projectSettings, 'extensions', projectPi, projectBoundary),
+      projectPi
+    )
+    push(
+      'project',
+      'skills',
+      localSettingsResources(projectSettings, 'skills', projectPi, projectBoundary),
+      projectPi
+    )
   }
 
   // The same skill can sit in both `~/.pi/agent/skills` and `~/.agents/skills`;
   // Pi keeps the first one it discovers, and one name is one row here too.
   const seen = new Set<string>()
   const rows: ManagedPackage[] = []
-  for (const { scope, resource, entry } of discovered) {
+  for (const { scope, resource, document, baseDir, entry } of discovered) {
     if (rows.length >= MAX_LOCAL_RESOURCES) break
     const file = path.resolve(entry.path)
     const boundary = scope === 'project' ? projectBoundary ?? undefined : undefined
@@ -1505,14 +1705,18 @@ function collectLocalManagedResources(
     seen.add(key)
     const directory = isDirectory(file, boundary) ? file : path.dirname(file)
     if (boundary && !isPathWithin(boundary.realRoot, directory)) continue
+    // An extension folder is not what Pi loads: its own files are. The row is
+    // off only when every one of them is excluded.
+    const files = resource === 'skills' ? [file] : localExtensionFiles(file)
     rows.push({
-      // There is no settings entry behind this row, so the id says so; the
-      // management actions that rewrite settings refuse it by design.
+      // The id says this row is not a `packages` entry, so the package actions
+      // (rewrite a declaration, remove it) do not apply to it: its switch
+      // writes Pi's resource filter instead.
       id: `${scope}:local:${file}`,
       name: entry.name,
       source: directory,
       kind: resource === 'skills' ? 'skill' : 'plugin',
-      enabled: true,
+      enabled: localResourceEnabled(files, resource, document, baseDir),
       scope,
       ...(entry.description ? { description: entry.description } : {}),
       path: resource === 'skills' ? directory : file,
@@ -1655,9 +1859,149 @@ export async function listManagedPackages(
 }
 
 /**
- * Enable or disable one managed package by rewriting its settings entry.
- * Disabling uses Pi's four-empty-filter representation; enabling removes those
- * filters and collapses a bare object back to a string.
+ * The project settings file a switch needs, with its folder proved first.
+ *
+ * Pi loads `.pi/skills` whether or not anyone wrote `.pi/settings.json`, so the
+ * first switch in such a project has to write one. The folder is proved to be
+ * inside the project before anything is written into it; the file itself is
+ * created by the caller, under the same lock Pi's own writer takes.
+ */
+function projectSettingsTarget(workspaceRoot: string, relative: string): string {
+  const boundary = resolveProjectBoundarySync(workspaceRoot)
+  if (!boundary) throw new Error('The project workspace is not available.')
+  const folder = path.dirname(path.join(boundary.lexicalRoot, relative))
+  try {
+    mkdirSync(folder, { recursive: true })
+  } catch {
+    // An existing folder is the normal case; the proof below decides.
+  }
+  const safeFolder = resolveContainedMarketplacePathSync(folder, 'dir', boundary)
+  if (!safeFolder) throw new Error('The project workspace is not available.')
+  return path.join(safeFolder, path.basename(relative))
+}
+
+/**
+ * Read, change and write the settings document that rules one local resource.
+ *
+ * `withPackageSettingsDocument` refuses a settings file that is not there, and
+ * that is right for a package: a declaration can only live inside one. A local
+ * resource is loaded whether or not anyone wrote a settings file — the folders
+ * Pi scans are enough — so a missing file is created here, holding nothing but
+ * the switch's own entry. A file that exists and cannot be read is refused
+ * rather than replaced: a switch is no reason to lose the rest of the settings.
+ */
+async function withLocalResourceSettings<T>(
+  file: string,
+  scope: PackageScope,
+  workspaceRoot: string | undefined,
+  operation: (
+    document: Record<string, unknown>,
+    write: (document: Record<string, unknown>) => Promise<void>
+  ) => Promise<T> | T
+): Promise<T> {
+  if (scope === 'user') {
+    return withPackageSettingsLock(file, async () => {
+      const document = existsSync(file) ? readSettingsDocument(file) : {}
+      if (!document) throw new Error(`Could not read the settings file at ${file}.`)
+      return operation(document, async (next) => writeSettingsDocument(file, next))
+    })
+  }
+  if (!workspaceRoot) throw new Error('The project workspace is not available.')
+  const relative = '.pi/settings.json'
+  const target = projectSettingsTarget(workspaceRoot, relative)
+  return withPackageSettingsLock(target, async () => {
+    let current = await readWorkspaceSettingsDocument(workspaceRoot, relative)
+    if (!current) {
+      // The gate refused the path, not merely found it missing: a file (or a
+      // link wearing the name) that exists but cannot be read is never replaced
+      // by a switch.
+      if (existsSync(target)) throw new Error(`Could not read the settings file at ${target}.`)
+      writeSettingsDocument(target, {})
+      current = await readWorkspaceSettingsDocument(workspaceRoot, relative)
+    }
+    if (!current?.document) {
+      throw new Error(`Could not read the settings file at ${target}.`)
+    }
+    const currentTarget = current.target
+    return operation(current.document, (next) =>
+      writeWorkspaceSettingsDocument(workspaceRoot, relative, currentTarget, next)
+    )
+  })
+}
+
+/**
+ * Switch one resource Pi discovers from a local folder on or off.
+ *
+ * There is no `packages` declaration to rewrite, so the switch writes Pi's own
+ * resource filter into the settings file of the row's scope: `-<path>` unloads
+ * one of the row's files and `+<path>` loads it again. That is exactly what
+ * `pi config` writes for a discovered resource and exactly what Pi's
+ * auto-discovery reads as an override, so the app and the CLI cannot disagree
+ * about the state. A folder-shaped extension is several files and gets a marker
+ * for each; a plain entry that declared the resource is left where it is,
+ * because Pi only force-includes what such an entry already resolved.
+ *
+ * The row comes from the scan and never from a path spelled in the id: the
+ * renderer names a row, and this side decides what that row is and where the
+ * bytes go.
+ */
+async function setLocalResourceEnabled(
+  row: ManagedPackage,
+  enabled: boolean,
+  cwd: string | undefined,
+  trustProject: boolean
+): Promise<MarketplaceActionResult> {
+  const resource = localResourceKeyOf(row.kind)
+  const files = localResourceFiles(row)
+  if (files.length === 0) {
+    return { ok: false, output: 'That resource does not live in a folder on this machine.' }
+  }
+  if (row.scope === 'project' && !trustProject) {
+    return { ok: false, output: 'The project workspace is not available.' }
+  }
+  const workspaceRoot = row.scope === 'project' ? workspaceForPackageAction(cwd) : undefined
+  const file = packageSettingsFile(row.scope, workspaceRoot)
+  if (!file) return { ok: false, output: 'The project workspace is not available.' }
+  const baseDirs = localResourceBaseDirs(row.scope, workspaceRoot)
+  try {
+    return await withLocalResourceSettings(file, row.scope, workspaceRoot, async (document, write) => {
+      const next = stringList(document[resource]).filter((entry) => {
+        // A plain entry is the reader's own declaration of a resource outside
+        // the folders Pi scans, and Pi only force-includes paths a plain entry
+        // already resolved. Dropping it would unload the resource for good, so
+        // only the markers this switch owns are replaced here.
+        if (!/^[+!-]/.test(entry.trim())) return true
+        return !files.some((target) => resourceFilterNames(entry, target, resource, baseDirs))
+      })
+      // One marker per file Pi loads, as `pi config` leaves it: the previous
+      // state of the path is dropped and the new one appended. A glob exclusion
+      // is a selection over many paths and stays where the reader put it.
+      for (const target of files) next.push(localResourceFilter(target, enabled))
+      document[resource] = next
+      await write(document)
+      return {
+        ok: true,
+        output: `${enabled ? 'Enabled' : 'Disabled'} ${
+          row.kind === 'skill' ? 'skill' : 'plugin'
+        } "${row.name}" (${row.scope}).`
+      }
+    })
+  } catch (error) {
+    return { ok: false, output: error instanceof Error ? error.message : String(error) }
+  } finally {
+    // The row's own `enabled` changed, so the listing that described it is stale.
+    invalidateManagedPackages()
+  }
+}
+
+/**
+ * Enable or disable one row of the management list.
+ *
+ * A managed package is switched by rewriting its settings entry: disabling uses
+ * Pi's four-empty-filter representation, enabling removes those filters and
+ * collapses a bare object back to a string. A local resource — a skill or
+ * extension Pi discovers in a folder — has no such entry and is switched by
+ * `setLocalResourceEnabled` instead.
  */
 export async function setPackageEnabled(
   id: string,
@@ -1666,10 +2010,19 @@ export async function setPackageEnabled(
   trustProject = true
 ): Promise<MarketplaceActionResult> {
   if (typeof enabled !== 'boolean') return { ok: false, output: 'Invalid package action.' }
-  // Whatever this answers, the listing that described it is no longer the truth.
-  invalidateManagedPackages()
   const parsed = parseManagedPackageId(id)
   if (!parsed) return { ok: false, output: 'Invalid package id.' }
+  const rows = await listManagedPackages({ cwd: workspaceForPackageAction(cwd), trustProject })
+  const local = rows.find((row) => row.id === id && row.local === true)
+  if (local) return await setLocalResourceEnabled(local, enabled, cwd, trustProject)
+  // Whatever this answers, the listing that described it is no longer the truth.
+  invalidateManagedPackages()
+  // A `local:` id is a row the scan produced a moment ago. It is not a
+  // `packages` source, so the declaration path below must never try to find one:
+  // the folder was moved or deleted, and the row has to be read again.
+  if (parsed.source.startsWith('local:')) {
+    return { ok: false, output: 'That resource is no longer on this machine. Refresh the list.' }
+  }
   if (parsed.scope === 'project' && !trustProject) {
     return { ok: false, output: 'The project workspace is not available.' }
   }

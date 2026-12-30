@@ -75,15 +75,21 @@ test('each page embeds the marketplace manager with one pinned filter', () => {
   assert.match(manager, /<\/>,\s*document\.body\s*\)/, 'the create portal does not target the body')
 })
 
-test('a locally discovered resource offers its folder, not settings actions', () => {
+test('a locally discovered resource is switched, and offers its folder instead of a delete', () => {
   const manager = read('src/renderer/src/components/ResourceManager.tsx')
-  // Pi loads whatever sits in its extensions/skills folders, and none of those
-  // have a `packages` entry for the switch or the delete to rewrite.
-  assert.match(manager, /\{item\.local \? \(/, 'a local row has no branch of its own')
-  const branches = manager.split('{item.local ? (')
-  assert.equal(branches.length, 2, 'the local branch is drawn once')
-  assert.match(branches[1], /className="icon-btn marketplace-manage__open"/)
-  assert.match(branches[1], /\) : \(\s*<>\s*<Switch/, 'a local row still draws the settings switch')
+  // A local skill or extension has no `packages` declaration, but Pi reads an
+  // exact `-path`/`+path` entry in the settings of its scope as an override of
+  // its auto-discovery — the same marker `pi config` writes — so the row is
+  // switched by the same control a package uses. There is no declaration to
+  // remove, so its second action is the folder rather than Delete.
+  const actions = manager.slice(manager.indexOf('className="settings-card__actions"'))
+  const localBranch = actions.indexOf('{item.local ? (')
+  const switchAt = actions.indexOf('<Switch')
+  assert.ok(localBranch > 0, 'a local row has no branch of its own')
+  assert.ok(switchAt > 0 && switchAt < localBranch, 'the switch is inside the local branch')
+  assert.match(actions, /onChange=\{\(value\) => void changeResource\(item, value\)\}/)
+  assert.match(actions, /className="icon-btn marketplace-manage__open"/)
+  assert.match(actions, /\) : \(\s*<button\s+type="button"\s+className="icon-btn marketplace-manage__delete"/)
   assert.ok(
     translate('Open the folder', 'zh-CN') !== 'Open the folder',
     'the folder action has no Chinese reading'

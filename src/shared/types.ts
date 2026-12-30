@@ -2594,6 +2594,14 @@ export interface PiDesktopBridge {
     onInstallProgress(handler: (progress: MarketplaceInstallProgress) => void): () => void
     /** Installed packages that can be switched or removed. */
     managed(): Promise<ManagedPackage[]>
+    /**
+     * Switch one row of the management list.
+     *
+     * A package is switched through its `packages` declaration; a locally
+     * discovered skill or extension through Pi's exact `-path`/`+path` resource
+     * filter in the settings of its scope. The row's id decides which, so the
+     * renderer does not have to know.
+     */
     setPackageEnabled(id: string, enabled: boolean): Promise<MarketplaceActionResult>
     removePackage(id: string): Promise<MarketplaceActionResult>
     /** Create a local plugin or skill scaffold under the Pi agent directory. */

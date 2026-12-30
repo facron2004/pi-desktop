@@ -712,7 +712,10 @@ export function ResourceManager({
     setRowErrors((prev) => ({ ...prev, [key]: message }))
   }
 
-  const changePackage = async (item: ManagedPackage, enabled: boolean) => {
+  // One control for both kinds of row: a package is switched through its
+  // `packages` declaration and a locally discovered resource through Pi's exact
+  // `-path`/`+path` filter. The main process owns which one this row is.
+  const changeResource = async (item: ManagedPackage, enabled: boolean) => {
     const key = `package:${item.id}`
     const setEnabledFn = window.pi?.marketplace?.setPackageEnabled
     if (typeof setEnabledFn !== 'function') {
@@ -824,9 +827,11 @@ export function ResourceManager({
     }
   }
 
-  // A locally discovered extension or skill is a file on disk, not a settings
-  // entry: there is nothing here to toggle or remove, so its row offers the
-  // folder it lives in instead.
+  // A locally discovered extension or skill is a file on disk rather than a
+  // `packages` declaration. Its switch is still real — Pi reads an exact
+  // `-path`/`+path` entry in the scope's `extensions`/`skills` array as an
+  // override of its auto-discovery — but there is no declaration to remove, so
+  // the row offers the folder it lives in where a package offers Delete.
   //
   // The row names itself by id, never by its path. A skill's `path` is a
   // directory and an extension's is a `.ts` file, and `shell:openPath` may
@@ -979,7 +984,11 @@ export function ResourceManager({
       {embedded ? null : (
         <header className="marketplace-manage__head">
           <h2>{t('Manage plugins & skills')}</h2>
-          <p>{t('Enable, disable, or remove installed packages and MCP servers.')}</p>
+          <p>
+            {t(
+              'Enable, disable, or remove installed packages, local skills and extensions, and MCP servers.'
+            )}
+          </p>
         </header>
       )}
 
@@ -1113,6 +1122,15 @@ export function ResourceManager({
                         <ChevronRight size={14} className="resource-row__chevron" aria-hidden="true" />
                       </button>
                       <div className="settings-card__actions">
+                        {/* A local resource is switched exactly like a package;
+                            only what the switch writes differs. */}
+                        <Switch
+                          checked={item.enabled}
+                          onChange={(value) => void changeResource(item, value)}
+                          label={`${item.name}: ${updating ? t('Updating…') : item.enabled ? t('enabled') : t('disabled')}`}
+                          disabled={busyKey !== null}
+                          busy={updating}
+                        />
                         {item.local ? (
                           <button
                             type="button"
@@ -1124,26 +1142,17 @@ export function ResourceManager({
                             <FolderOpen size={13} aria-hidden="true" />
                           </button>
                         ) : (
-                          <>
-                            <Switch
-                              checked={item.enabled}
-                              onChange={(value) => void changePackage(item, value)}
-                              label={`${item.name}: ${updating ? t('Updating…') : item.enabled ? t('enabled') : t('disabled')}`}
-                              disabled={busyKey !== null}
-                              busy={updating}
-                            />
-                            <button
-                              type="button"
-                              className="icon-btn marketplace-manage__delete"
-                              title={`${t(removing ? 'Removing…' : 'Remove')}: ${item.name}`}
-                              aria-label={`${t(removing ? 'Removing…' : 'Remove')}: ${item.name}`}
-                              aria-busy={removing || undefined}
-                              disabled={busyKey !== null}
-                              onClick={() => setRemoveTarget({ kind: 'package', item })}
-                            >
-                              {removing ? <Loader2 size={13} className="spin" aria-hidden="true" /> : <Trash2 size={13} aria-hidden="true" />}
-                            </button>
-                          </>
+                          <button
+                            type="button"
+                            className="icon-btn marketplace-manage__delete"
+                            title={`${t(removing ? 'Removing…' : 'Remove')}: ${item.name}`}
+                            aria-label={`${t(removing ? 'Removing…' : 'Remove')}: ${item.name}`}
+                            aria-busy={removing || undefined}
+                            disabled={busyKey !== null}
+                            onClick={() => setRemoveTarget({ kind: 'package', item })}
+                          >
+                            {removing ? <Loader2 size={13} className="spin" aria-hidden="true" /> : <Trash2 size={13} aria-hidden="true" />}
+                          </button>
                         )}
                       </div>
                     </div>

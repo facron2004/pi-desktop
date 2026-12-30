@@ -2716,8 +2716,8 @@ Unarchive: '取消归档',
   Created: '已创建',
   'Back to marketplace': '返回市场',
   'Manage plugins & skills': '管理插件与技能',
-  'Enable, disable, or remove installed packages and MCP servers.':
-    '启用、停用或移除已安装的包与 MCP 服务器。',
+  'Enable, disable, or remove installed packages, local skills and extensions, and MCP servers.':
+    '启用、停用或移除已安装的包、本地技能与扩展，以及 MCP 服务器。',
   'Enable, disable or remove installed plugins. New plugins are installed from the marketplace.':
     '启用、停用或移除已安装的插件。新的插件可从市场安装。',
   'Enable, disable or remove installed skills. New skills are installed from the marketplace.':
@@ -2993,6 +2993,8 @@ Unarchive: '取消归档',
   // map is what turns a guard's message into the reader's language; a message
   // that is not here (or comes from git/Pi itself) stays as written.
   'No project is open.': '当前没有打开的项目。',
+  'The project workspace is not available.': '项目工作目录不可用。',
+  'That resource is no longer on this machine. Refresh the list.': '该资源已不在本机，请刷新列表。',
   'Working folder is not an available workspace.': '工作目录不是可用的项目。',
   'Working folder is no longer an available workspace.': '工作目录已不是可用的项目。',
   'That project is no longer registered.': '该项目已不在项目列表中。',

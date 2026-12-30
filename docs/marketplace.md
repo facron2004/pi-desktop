@@ -37,8 +37,11 @@ The top row also carries **创建** and **管理**. 创建 opens a dialog with t
 starting points: a GitHub repository, an npm package, or a locally scaffolded
 plugin/skill under the Pi agent directory. 管理 swaps the page body for a
 resource manager: installed packages can be enabled, disabled, or removed by
-rewriting the matching Pi settings entry, and MCP servers can be toggled or
-removed in their user/project `mcp.json` files.
+rewriting the matching Pi settings entry, a locally discovered skill or
+extension is switched by Pi's own exact `-path`/`+path` resource filter — the
+marker `pi config` writes, so the two cannot disagree — and MCP servers can be
+toggled or removed in their user/project `mcp.json` files. A local row has no
+declaration to remove, so its second action is the folder it lives in.
 
 ## Skills and context
 

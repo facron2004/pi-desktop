@@ -949,3 +949,327 @@ describe('project marketplace trust gating and boundary containment', () => {
     }
   })
 })
+
+/**
+ * A resource Pi discovers in a folder has no `packages` declaration. Its switch
+ * writes Pi's own resource filter into the settings of the row's scope — an
+ * exact `-path` to unload it and `+path` to load it again, which is what
+ * `pi config` writes for the same resource — so the app, the CLI and Pi's
+ * auto-discovery all read one state.
+ */
+describe('switching a locally discovered resource', () => {
+  const settingsOf = (file: string): Record<string, unknown> =>
+    JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>
+
+  function writeSkill(directory: string, name: string): string {
+    mkdirSync(directory, { recursive: true })
+    const file = path.join(directory, 'SKILL.md')
+    writeFileSync(file, `---\nname: ${name}\ndescription: ${name} does one thing\n---\n`)
+    return file
+  }
+
+  it('unloads and reloads a user skill through -path/+path, keeping its row', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'marketplace-local-skill-'))
+    const previousAgentDirectory = process.env.PI_CODING_AGENT_DIR
+    try {
+      const agentDir = path.join(dir, 'agent')
+      const skillFile = writeSkill(path.join(agentDir, 'skills', 'local-pdf'), 'local-pdf')
+      // The rest of the reader's settings must survive the switch.
+      writeFileSync(
+        path.join(agentDir, 'settings.json'),
+        JSON.stringify({ packages: ['npm:kept'], theme: 'dark' })
+      )
+      process.env.PI_CODING_AGENT_DIR = agentDir
+      invalidateManagedPackages()
+
+      const before = await listManagedPackages({})
+      const row = before.find((entry) => entry.local === true && entry.name === 'local-pdf')
+      assert.ok(row, 'the discovered skill has no row')
+      assert.equal(row.enabled, true, 'a discovered skill starts enabled')
+
+      const disabled = await setPackageEnabled(row.id, false)
+      assert.equal(disabled.ok, true, disabled.output)
+      const offSettings = settingsOf(path.join(agentDir, 'settings.json'))
+      assert.deepEqual(offSettings.skills, [`-${path.resolve(skillFile)}`])
+      assert.equal(offSettings.theme, 'dark', 'the switch rewrote more than its own array')
+      assert.deepEqual(offSettings.packages, ['npm:kept'])
+
+      // A disabled resource keeps its row, or the switch that would put it back
+      // would have nowhere to live.
+      const offRow = (await listManagedPackages({})).find((entry) => entry.id === row.id)
+      assert.ok(offRow, 'a disabled skill fell out of the listing')
+      assert.equal(offRow.enabled, false)
+
+      const enabled = await setPackageEnabled(row.id, true)
+      assert.equal(enabled.ok, true, enabled.output)
+      assert.deepEqual(settingsOf(path.join(agentDir, 'settings.json')).skills, [
+        `+${path.resolve(skillFile)}`
+      ])
+      assert.equal((await listManagedPackages({})).find((entry) => entry.id === row.id)?.enabled, true)
+    } finally {
+      if (previousAgentDirectory === undefined) delete process.env.PI_CODING_AGENT_DIR
+      else process.env.PI_CODING_AGENT_DIR = previousAgentDirectory
+      invalidateManagedPackages()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('switches a user extension, and reads the relative marker `pi config` writes', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'marketplace-local-ext-'))
+    const previousAgentDirectory = process.env.PI_CODING_AGENT_DIR
+    try {
+      const agentDir = path.join(dir, 'agent')
+      const extensions = path.join(agentDir, 'extensions')
+      mkdirSync(extensions, { recursive: true })
+      const file = path.join(extensions, 'local-ext.ts')
+      writeFileSync(file, 'export default () => {}\n')
+      writeFileSync(path.join(agentDir, 'settings.json'), '{}')
+      process.env.PI_CODING_AGENT_DIR = agentDir
+      invalidateManagedPackages()
+
+      // The listing also carries the machine's own `~/.agents/skills`, so the
+      // fixture names the row it wrote rather than taking the first local one.
+      const row = (await listManagedPackages({})).find(
+        (entry) => entry.local === true && entry.name === 'local-ext'
+      )
+      assert.ok(row, 'the discovered extension has no row')
+      assert.equal(row.kind, 'plugin')
+      assert.equal((await setPackageEnabled(row.id, false)).ok, true)
+      assert.deepEqual(settingsOf(path.join(agentDir, 'settings.json')).extensions, [
+        `-${path.resolve(file)}`
+      ])
+      assert.equal((await listManagedPackages({})).find((entry) => entry.id === row.id)?.enabled, false)
+
+      // The CLI writes a path relative to the folder it discovered; the reader
+      // answers for that spelling too, so the switch and `pi config` cannot
+      // disagree about the same resource.
+      writeFileSync(
+        path.join(agentDir, 'settings.json'),
+        JSON.stringify({ extensions: ['-extensions/local-ext.ts'] })
+      )
+      invalidateManagedPackages()
+      assert.equal((await listManagedPackages({})).find((entry) => entry.id === row.id)?.enabled, false)
+
+      // The row still recognises that marker, so enabling replaces it instead of
+      // leaving two entries that disagree.
+      assert.equal((await setPackageEnabled(row.id, true)).ok, true)
+      assert.deepEqual(settingsOf(path.join(agentDir, 'settings.json')).extensions, [
+        `+${path.resolve(file)}`
+      ])
+    } finally {
+      if (previousAgentDirectory === undefined) delete process.env.PI_CODING_AGENT_DIR
+      else process.env.PI_CODING_AGENT_DIR = previousAgentDirectory
+      invalidateManagedPackages()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('switches a project skill, creating .pi/settings.json when the project has none', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'marketplace-local-project-'))
+    const previousAgentDirectory = process.env.PI_CODING_AGENT_DIR
+    try {
+      const agentDir = path.join(dir, 'agent')
+      const workspace = path.join(dir, 'workspace')
+      mkdirSync(agentDir, { recursive: true })
+      const skillFile = writeSkill(
+        path.join(workspace, '.pi', 'skills', 'project-skill'),
+        'project-skill'
+      )
+      process.env.PI_CODING_AGENT_DIR = agentDir
+      invalidateManagedPackages()
+
+      const row = (await listManagedPackages({ cwd: workspace, trustProject: true })).find(
+        (entry) => entry.scope === 'project' && entry.name === 'project-skill'
+      )
+      assert.ok(row, 'the project skill has no row')
+
+      const disabled = await setPackageEnabled(row.id, false, workspace, true)
+      assert.equal(disabled.ok, true, disabled.output)
+      assert.deepEqual(settingsOf(path.join(workspace, '.pi', 'settings.json')).skills, [
+        `-${path.resolve(skillFile)}`
+      ])
+      assert.equal(
+        (await listManagedPackages({ cwd: workspace, trustProject: true })).find(
+          (entry) => entry.id === row.id
+        )?.enabled,
+        false
+      )
+
+      // An untrusted project is not written to, and the switch says so.
+      const refused = await setPackageEnabled(row.id, true, workspace, false)
+      assert.equal(refused.ok, false)
+      assert.equal(
+        (await listManagedPackages({ cwd: workspace, trustProject: true })).find(
+          (entry) => entry.id === row.id
+        )?.enabled,
+        false,
+        'a refused switch still loaded the skill'
+      )
+
+      assert.equal((await setPackageEnabled(row.id, true, workspace, true)).ok, true)
+      assert.deepEqual(settingsOf(path.join(workspace, '.pi', 'settings.json')).skills, [
+        `+${path.resolve(skillFile)}`
+      ])
+    } finally {
+      if (previousAgentDirectory === undefined) delete process.env.PI_CODING_AGENT_DIR
+      else process.env.PI_CODING_AGENT_DIR = previousAgentDirectory
+      invalidateManagedPackages()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps a settings-declared skill on the list once it is switched off', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'marketplace-local-declared-'))
+    const previousAgentDirectory = process.env.PI_CODING_AGENT_DIR
+    try {
+      const agentDir = path.join(dir, 'agent')
+      const outside = path.join(dir, 'elsewhere', 'declared-skill')
+      mkdirSync(agentDir, { recursive: true })
+      const skillFile = writeSkill(outside, 'declared-skill')
+      // A path the auto-discovery never scans: the settings array is the only
+      // thing that names it, so the exclusion has to keep naming it too.
+      writeFileSync(path.join(agentDir, 'settings.json'), JSON.stringify({ skills: [outside] }))
+      process.env.PI_CODING_AGENT_DIR = agentDir
+      invalidateManagedPackages()
+
+      const row = (await listManagedPackages({})).find((entry) => entry.name === 'declared-skill')
+      assert.ok(row, 'a settings-declared skill has no row')
+      assert.equal(row.enabled, true)
+      assert.equal((await setPackageEnabled(row.id, false)).ok, true)
+
+      const off = (await listManagedPackages({})).find((entry) => entry.name === 'declared-skill')
+      assert.ok(off, 'the switched-off skill fell out of the listing')
+      assert.equal(off.enabled, false)
+      assert.equal(off.id, row.id)
+      // The declaration stays. Pi force-includes only paths a plain entry
+      // already resolved, so a `-path` marker alone would unload the skill for
+      // good and a later `+path` could never bring it back.
+      assert.deepEqual(settingsOf(path.join(agentDir, 'settings.json')).skills, [
+        outside,
+        `-${path.resolve(skillFile)}`
+      ])
+      assert.equal((await setPackageEnabled(off.id, true)).ok, true)
+      assert.equal(
+        (await listManagedPackages({})).find((entry) => entry.name === 'declared-skill')?.enabled,
+        true
+      )
+      assert.deepEqual(settingsOf(path.join(agentDir, 'settings.json')).skills, [
+        outside,
+        `+${path.resolve(skillFile)}`
+      ])
+    } finally {
+      if (previousAgentDirectory === undefined) delete process.env.PI_CODING_AGENT_DIR
+      else process.env.PI_CODING_AGENT_DIR = previousAgentDirectory
+      invalidateManagedPackages()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses an id that names no discovered resource instead of writing a path from it', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'marketplace-local-refused-'))
+    const previousAgentDirectory = process.env.PI_CODING_AGENT_DIR
+    try {
+      const agentDir = path.join(dir, 'agent')
+      mkdirSync(agentDir, { recursive: true })
+      writeFileSync(path.join(agentDir, 'settings.json'), '{}')
+      process.env.PI_CODING_AGENT_DIR = agentDir
+      invalidateManagedPackages()
+
+      const outside = path.join(dir, 'outside', 'SKILL.md')
+      const refused = await setPackageEnabled(`user:local:${outside}`, false)
+      assert.equal(refused.ok, false)
+      assert.deepEqual(settingsOf(path.join(agentDir, 'settings.json')), {})
+    } finally {
+      if (previousAgentDirectory === undefined) delete process.env.PI_CODING_AGENT_DIR
+      else process.env.PI_CODING_AGENT_DIR = previousAgentDirectory
+      invalidateManagedPackages()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('switches a folder-shaped extension by the files Pi discovers, not by the folder', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'marketplace-local-folder-ext-'))
+    const previousAgentDirectory = process.env.PI_CODING_AGENT_DIR
+    try {
+      const agentDir = path.join(dir, 'agent')
+      const folder = path.join(agentDir, 'extensions', 'folder-ext')
+      mkdirSync(path.join(folder, 'dist'), { recursive: true })
+      writeFileSync(
+        path.join(folder, 'package.json'),
+        JSON.stringify({ name: 'folder-ext', version: '1.0.0', pi: { extensions: ['dist/index.js'] } })
+      )
+      const entryFile = path.join(folder, 'dist', 'index.js')
+      writeFileSync(entryFile, 'export default () => {}\n')
+      writeFileSync(path.join(agentDir, 'settings.json'), '{}')
+      process.env.PI_CODING_AGENT_DIR = agentDir
+      invalidateManagedPackages()
+
+      const row = (await listManagedPackages({})).find((entry) => entry.name === 'folder-ext')
+      assert.ok(row, 'the folder-shaped extension has no row')
+      // The row still names the folder, which is what its folder action opens.
+      assert.equal(row.path, folder)
+
+      assert.equal((await setPackageEnabled(row.id, false)).ok, true)
+      // Pi discovers `<folder>/dist/index.js`, never `<folder>`: a marker naming
+      // the folder would match nothing and Pi would keep loading it.
+      assert.deepEqual(settingsOf(path.join(agentDir, 'settings.json')).extensions, [
+        `-${path.resolve(entryFile)}`
+      ])
+      assert.equal((await listManagedPackages({})).find((entry) => entry.id === row.id)?.enabled, false)
+
+      assert.equal((await setPackageEnabled(row.id, true)).ok, true)
+      assert.deepEqual(settingsOf(path.join(agentDir, 'settings.json')).extensions, [
+        `+${path.resolve(entryFile)}`
+      ])
+      assert.equal((await listManagedPackages({})).find((entry) => entry.id === row.id)?.enabled, true)
+    } finally {
+      if (previousAgentDirectory === undefined) delete process.env.PI_CODING_AGENT_DIR
+      else process.env.PI_CODING_AGENT_DIR = previousAgentDirectory
+      invalidateManagedPackages()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('replaces a relative marker `pi config` wrote for a ~/.agents skill', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'marketplace-local-agents-'))
+    const previousAgentDirectory = process.env.PI_CODING_AGENT_DIR
+    const previousProfile = process.env.USERPROFILE
+    const previousHome = process.env.HOME
+    try {
+      const agentDir = path.join(dir, 'agent')
+      const home = path.join(dir, 'home')
+      mkdirSync(agentDir, { recursive: true })
+      const skillFile = writeSkill(path.join(home, '.agents', 'skills', 'agents-skill'), 'agents-skill')
+      process.env.PI_CODING_AGENT_DIR = agentDir
+      process.env.USERPROFILE = home
+      process.env.HOME = home
+      // The CLI writes a pattern relative to the folder it discovered, and this
+      // source's folder is `~/.agents` — not the agent directory. Enabling has
+      // to find that spelling, or its `+` loses to a `-` Pi applies last.
+      writeFileSync(
+        path.join(agentDir, 'settings.json'),
+        JSON.stringify({ skills: ['-skills/agents-skill'] })
+      )
+      invalidateManagedPackages()
+
+      const row = (await listManagedPackages({})).find((entry) => entry.name === 'agents-skill')
+      assert.ok(row, 'the ~/.agents skill has no row')
+      assert.equal(row.enabled, false)
+
+      assert.equal((await setPackageEnabled(row.id, true)).ok, true)
+      assert.deepEqual(settingsOf(path.join(agentDir, 'settings.json')).skills, [
+        `+${path.resolve(skillFile)}`
+      ])
+      assert.equal((await listManagedPackages({})).find((entry) => entry.id === row.id)?.enabled, true)
+    } finally {
+      if (previousAgentDirectory === undefined) delete process.env.PI_CODING_AGENT_DIR
+      else process.env.PI_CODING_AGENT_DIR = previousAgentDirectory
+      if (previousProfile === undefined) delete process.env.USERPROFILE
+      else process.env.USERPROFILE = previousProfile
+      if (previousHome === undefined) delete process.env.HOME
+      else process.env.HOME = previousHome
+      invalidateManagedPackages()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
