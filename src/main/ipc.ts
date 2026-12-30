@@ -8,10 +8,11 @@ import {
   isSideSessionKey,
   mintSideDraftKey
 } from '@shared/types'
-import { decodeBoundedTextBuffer } from './text-decode'
+import { MAX_FILE_BYTES, READ_FILE_FLAGS, readBoundedFile, readBoundedHandle } from './file-text'
+import { searchWorkspaceText } from './text-search'
 import { contextMessageRecords, contextSnapshot } from './session-context'
 import { randomUUID } from 'node:crypto'
-import { constants, existsSync, mkdirSync, type Dirent, type Stats } from 'node:fs'
+import { existsSync, mkdirSync, type Dirent, type Stats } from 'node:fs'
 import { lstat, mkdtemp, open, opendir, readlink, realpath, rename, rmdir, stat, unlink, writeFile, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import type {
@@ -65,7 +66,6 @@ import type {
   StorageCleanupId,
   StorageRevealTarget,
   TerminalCreateOptions,
-  TextSearchHit,
   TextSearchResult,
   TrayConversation,
   UpdateState,
@@ -205,7 +205,6 @@ import {
   resolveWorkspaceLocation,
   resolveWorkspacePath,
   withoutWindowsNamespacePrefix,
-  type DeniedExternalChecker,
   type OpenedFile
 } from './workspace-files'
 
@@ -379,65 +378,9 @@ export async function removeSessionFile(
   }
 }
 
-export const MAX_FILE_BYTES = 512 * 1024
-const READ_FILE_FLAGS = constants.O_NONBLOCK === undefined
-  ? 'r'
-  : constants.O_RDONLY | constants.O_NONBLOCK
-
-export async function readBoundedFile(
-  target: string,
-  maxBytes = MAX_FILE_BYTES
-): Promise<{ content: string; truncated: boolean; size: number } | null> {
-  let handle: FileHandle | undefined
-  try {
-    const beforeOpen = await stat(target)
-    if (!beforeOpen.isFile()) return null
-    handle = await open(target, READ_FILE_FLAGS)
-    return await readBoundedHandle(handle, maxBytes)
-  } catch {
-    return null
-  } finally {
-    if (handle) await handle.close().catch(() => {})
-  }
-}
-
-export async function readBoundedHandle(
-  handle: FileHandle,
-  maxBytes: number,
-  onBytesRead?: (totalRead: number) => void,
-  initialStats?: Awaited<ReturnType<FileHandle['stat']>> & { size: bigint; mtimeNs: bigint; ctimeNs: bigint },
-  mode: 'display' | 'search' = 'display'
-): Promise<{ content: string; truncated: boolean; size: number } | null> {
-  try {
-    const stats = initialStats ?? await handle.stat({ bigint: true })
-    if (!stats.isFile()) return null
-    const byteLimit = BigInt(maxBytes)
-    const truncated = stats.size > byteLimit
-    const bytesToRead = Number(truncated ? byteLimit : stats.size)
-    let content = ''
-    if (bytesToRead > 0) {
-      const buffer = Buffer.allocUnsafe(bytesToRead)
-      let totalRead = 0
-      while (totalRead < bytesToRead) {
-        const { bytesRead } = await handle.read(buffer, totalRead, bytesToRead - totalRead, totalRead)
-        if (bytesRead === 0) break
-        totalRead += bytesRead
-        onBytesRead?.(totalRead)
-      }
-      content = decodeBoundedTextBuffer(buffer.subarray(0, totalRead), mode)
-    }
-    const after = await handle.stat({ bigint: true })
-    const changedDuringRead =
-      stats.size !== after.size || stats.mtimeNs !== after.mtimeNs || stats.ctimeNs !== after.ctimeNs
-    return {
-      content,
-      truncated: truncated || changedDuringRead,
-      size: Number(after.size)
-    }
-  } catch {
-    return null
-  }
-}
+// The bounded reader lives in `file-text.ts` (the text search and the viewers
+// share it); it is re-exported here because this module was its first home.
+export { MAX_FILE_BYTES, readBoundedFile, readBoundedHandle }
 const MAX_SEARCH_RESULTS = 200
 /** The Markdown transcript comes from the renderer; cap what it can write. */
 const MAX_SESSION_MARKDOWN_BYTES = 16 * 1024 * 1024
@@ -445,16 +388,8 @@ const MAX_SESSION_MARKDOWN_BYTES = 16 * 1024 * 1024
 const MAX_DIRECTORY_LIST_ENTRIES = 1_000
 /** Bound directory iteration even when most names are intentionally hidden. */
 const MAX_DIRECTORY_SCAN_ENTRIES = 10_000
-/** Bound the file count and bytes read by a whole-project text search. */
-const MAX_TEXT_SEARCH_SCAN_ENTRIES = 10_000
-const MAX_TEXT_SEARCH_SCAN_BYTES = 64 * 1024 * 1024
-/** How many matches of one file a text search reports. */
-const MAX_TEXT_HITS_PER_FILE = 3
 /** How many tool rows one batched output read may ask for. */
 const MAX_TOOL_OUTPUT_BATCH = 200
-/** Characters of a line shown around a text match. */
-const TEXT_PREVIEW_MAX = 64
-const TEXT_PREVIEW_LEAD = 12
 /** The newest full-text search per window; a later query supersedes it. */
 let sessionSearchSequence = 0
 const latestSessionSearches = new WeakMap<object, number>()
@@ -1229,7 +1164,6 @@ const MAX_IMAGE_SCAN_ENTRIES = 100_000
 const IMAGE_EXTENSIONS = new Set(Object.keys(IMAGE_MIME).map((extension) => extension.slice(1)))
 
 const SEARCH_STAT_CONCURRENCY = 16
-const TEXT_SEARCH_CONCURRENCY = 12
 
 async function mapWithConcurrency<T, R>(
   items: readonly T[],
@@ -1303,200 +1237,9 @@ export async function listProjectImages(
   return { entries: results, truncated }
 }
 
-/**
- * Map a lower-cased query match back to its UTF-16 start and length in `raw`.
- *
- * Common lines keep the cheap `indexOf` with zero extra allocations. When a
- * Unicode case fold changes string length (e.g. `İ` -> `i\u0307`), walk code
- * points once so highlights and offsets never shift or drop the hit.
- */
-export function findTextMatchInLine(
-  raw: string,
-  needle: string
-): { start: number; length: number } | null {
-  if (!needle) return null
-  const folded = raw.toLowerCase()
-  const at = folded.indexOf(needle)
-  if (at === -1) return null
-  return originalMatch(raw, folded.length, at, needle.length)
-}
-
-function originalMatch(raw: string, foldedLength: number, at: number, length: number) {
-  if (foldedLength === raw.length) return { start: at, length }
-  const foldedEnd = at + length
-  let foldedPos = 0
-  let start = -1
-  let end = -1
-  for (let i = 0; i < raw.length; ) {
-    const codePoint = raw.codePointAt(i)!
-    const step = codePoint > 0xffff ? 2 : 1
-    const width = codePoint < 128 ? 1 : raw.slice(i, i + step).toLowerCase().length
-    const pieceStart = foldedPos
-    const pieceEnd = foldedPos + width
-    if (start === -1 && pieceEnd > at) start = i
-    if (pieceStart < foldedEnd && pieceEnd >= foldedEnd) {
-      end = i + step
-      break
-    }
-    foldedPos = pieceEnd
-    i += step
-  }
-  if (start === -1 || end === -1 || end <= start) return null
-  return { start, length: end - start }
-}
-
-/**
- * Find up to three matches of `needle` in one text file.
- *
- * A session or a lock file can match almost every line, and past a handful of
- * rows per file the list stops being readable — the search moves on instead.
- * A NUL byte means the file is binary, and a preview of its bytes is not
- * something the reader could use, so it is not a result.
- */
-async function searchFileText(
-  root: string,
-  file: string,
-  needle: string,
-  remainingHits: number,
-  remainingBytes: number,
-  preResolvedRoot: string | undefined,
-  superseded: () => boolean,
-  deniedChecker?: DeniedExternalChecker
-): Promise<{ hits: TextSearchHit[]; bytesRead: number; budgetExceeded: boolean; incomplete: boolean }> {
-  const perFile = Math.min(remainingHits, MAX_TEXT_HITS_PER_FILE)
-  if (perFile <= 0 || remainingBytes <= 0) {
-    return { hits: [], bytesRead: 0, budgetExceeded: remainingBytes <= 0, incomplete: false }
-  }
-
-  const opened = await openWorkspaceFile(root, file, preResolvedRoot)
-  if (!opened) return { hits: [], bytesRead: 0, budgetExceeded: false, incomplete: true }
-  let content: string
-  let bytesRead = 0
-  try {
-    // The search is a second reader of the same workspace files, so it obeys
-    // the viewer's rule: a project that is itself an agent or app-data folder
-    // must not expose the credential stores (or the app's own copies of them)
-    // in its result previews. The caller reports the skip as incomplete.
-    const denied = deniedChecker
-      ? deniedChecker.isDenied(opened.target, opened.stats)
-      : await isDeniedExternalFile(opened.target, opened.stats, appSecretFiles())
-    if (denied) {
-      return { hits: [], bytesRead: 0, budgetExceeded: false, incomplete: true }
-    }
-    const stats = opened.stats
-    if (!stats.isFile() || stats.size === 0n) {
-      return { hits: [], bytesRead: 0, budgetExceeded: false, incomplete: false }
-    }
-    if (stats.size > BigInt(MAX_FILE_BYTES)) {
-      return { hits: [], bytesRead: 0, budgetExceeded: false, incomplete: true }
-    }
-    if (stats.size > BigInt(remainingBytes)) {
-      return { hits: [], bytesRead: 0, budgetExceeded: true, incomplete: false }
-    }
-    if (superseded()) return { hits: [], bytesRead, budgetExceeded: false, incomplete: false }
-    const result = await readBoundedHandle(
-      opened.handle,
-      Math.min(MAX_FILE_BYTES, remainingBytes),
-      (totalRead) => {
-        bytesRead = totalRead
-      },
-      stats,
-      'search'
-    )
-    // A file past the read cap is skipped rather than half-read: a hit in the
-    // part that was never read would be a result the user cannot find.
-    if (result?.size && result.size > remainingBytes) {
-      return { hits: [], bytesRead, budgetExceeded: true, incomplete: false }
-    }
-    if (!result) {
-      return { hits: [], bytesRead, budgetExceeded: false, incomplete: true }
-    }
-    if (result.size === 0) {
-      return { hits: [], bytesRead, budgetExceeded: false, incomplete: false }
-    }
-    if (result.truncated) {
-      // The file may have changed during the read. Charge the actual bytes
-      // consumed before scanning on or reporting the incomplete result.
-      return { hits: [], bytesRead, budgetExceeded: false, incomplete: true }
-    }
-    content = result.content
-  } catch {
-    return { hits: [], bytesRead: 0, budgetExceeded: false, incomplete: true }
-  } finally {
-    await opened.handle.close().catch(() => {})
-  }
-  if (superseded() || !content) {
-    return { hits: [], bytesRead, budgetExceeded: false, incomplete: false }
-  }
-  const folded = content.toLowerCase()
-  let nextMatch = folded.indexOf(needle)
-  if (nextMatch < 0) {
-    return { hits: [], bytesRead, budgetExceeded: false, incomplete: false }
-  }
-
-  // Case folding can expand a character but never adds a line break. Walk
-  // both sets of line boundaries only when their offsets can differ.
-  const stableOffsets = folded.length === content.length
-  const hits: TextSearchHit[] = []
-  let lineStart = 0
-  let foldedStart = 0
-  let lineNumber = 1
-  while (lineStart <= content.length) {
-    if (hits.length >= perFile) break
-    let newline = content.indexOf('\n', lineStart)
-    let foldedNewline = stableOffsets ? newline : folded.indexOf('\n', foldedStart)
-    while (newline !== -1 && foldedNewline < nextMatch) {
-      lineStart = newline + 1
-      foldedStart = foldedNewline + 1
-      lineNumber += 1
-      newline = content.indexOf('\n', lineStart)
-      foldedNewline = stableOffsets ? newline : folded.indexOf('\n', foldedStart)
-    }
-    const lineEnd = newline === -1 ? content.length : newline
-    // Windows line endings keep the \r; leaving it in would end the preview
-    // with a stray character.
-    const line = content.slice(lineStart, lineEnd)
-    const raw = line.endsWith('\r') ? line.slice(0, -1) : line
-    const foldedEnd = (foldedNewline === -1 ? folded.length : foldedNewline) - (line.length - raw.length)
-    const match = nextMatch + needle.length <= foldedEnd
-      ? originalMatch(raw, foldedEnd - foldedStart, nextMatch - foldedStart, needle.length)
-      : null
-    if (match) {
-      // The preview drops the indentation of the line, so the match offset moves
-      // with it. The offsets that go back to the renderer point into the preview.
-      const trimmed = raw.trim()
-      if (trimmed) {
-        const offset = match.start - (raw.length - raw.trimStart().length)
-        if (offset >= 0 && offset + match.length <= trimmed.length) {
-          const from = offset > TEXT_PREVIEW_LEAD ? offset - TEXT_PREVIEW_LEAD : 0
-          let to = Math.min(trimmed.length, from + TEXT_PREVIEW_MAX)
-          // A match longer than the window keeps its length; the row then shortens
-          // the rest with an ellipsis of its own.
-          if (offset + match.length > to) to = Math.min(trimmed.length, offset + match.length)
-          const prefix = from > 0 ? '…' : ''
-          const suffix = to < trimmed.length ? '…' : ''
-          const body = trimmed.slice(from, to)
-
-          hits.push({
-            path: file,
-            line: lineNumber,
-            column: match.start + 1,
-            preview: `${prefix}${body}${suffix}`,
-            matchStart: prefix.length + (offset - from),
-            matchLength: match.length
-          })
-        }
-      }
-    }
-    if (newline === -1 || hits.length >= perFile) break
-    lineStart = newline + 1
-    lineNumber += 1
-    foldedStart = foldedNewline + 1
-    nextMatch = folded.indexOf(needle, foldedStart)
-    if (nextMatch < 0) break
-  }
-  return { hits, bytesRead, budgetExceeded: false, incomplete: false }
-}
+// The text search's own helpers live in `text-search.ts`, which is where a
+// match is found and where the file's text is kept between queries.
+export { findTextMatchInLine } from './text-search'
 
 const PI_CLI_PACKAGE_NAME = CLI_PACKAGE_NAME
 
@@ -3842,92 +3585,16 @@ export function registerIpc(context: IpcContext): void {
     if (!root || !needle) return { hits: [], truncated: false }
     const requestedLimit = Number.isFinite(limit) ? Math.trunc(limit as number) : MAX_SEARCH_RESULTS
     const ceiling = Math.min(Math.max(requestedLimit, 1), MAX_SEARCH_RESULTS)
-    const base = path.resolve(root)
-    const [realRoot, deniedChecker] = await Promise.all([
-      realpath(root).catch(() => undefined),
-      createDeniedExternalChecker(appSecretFiles())
-    ])
-    const hits: TextSearchHit[] = []
-    let scannedBytes = 0
-    let truncated = false
-    let stopWalk = false
-    let pendingFiles: string[] = []
-    // Typing another character should not leave the previous query reading the
-    // project; the sidebar's versioning only ignores the answer, not the work.
-
-    const flushPending = async (): Promise<void> => {
-      if (pendingFiles.length === 0 || stopWalk || superseded()) {
-        pendingFiles = []
-        return
-      }
-      const batch = pendingFiles
-      pendingFiles = []
-      for (let offset = 0; offset < batch.length;) {
-        if (superseded() || stopWalk) return
-        const remainingHits = ceiling - hits.length
-        const remainingBytes = MAX_TEXT_SEARCH_SCAN_BYTES - scannedBytes
-        // Reserve the worst case for each reader. Only the last reader can
-        // receive less than a full file's allowance, and then it runs alone.
-        const width = Math.max(1, Math.min(
-          Math.floor(remainingHits / MAX_TEXT_HITS_PER_FILE),
-          Math.floor(remainingBytes / MAX_FILE_BYTES),
-          batch.length - offset
-        ))
-        const results = await Promise.all(
-          batch.slice(offset, offset + width).map(file =>
-            searchFileText(root, file, needle, remainingHits, remainingBytes, realRoot, superseded, deniedChecker)
-          )
-        )
-        offset += width
-        for (const result of results) {
-          if (result.budgetExceeded) {
-            truncated = true
-            stopWalk = true
-            return
-          }
-          if (result.incomplete) truncated = true
-          scannedBytes += result.bytesRead
-          if (result.hits.length) hits.push(...result.hits)
-          if (hits.length >= ceiling) {
-            truncated = true
-            stopWalk = true
-            return
-          }
-        }
-      }
-    }
-
-    // Several directory iterators can call onFile concurrently. They must
-    // finish charging one batch before the next reserves the same budget.
-    let activeBatch: Promise<void> | undefined
-    const queueFile = (file: string): boolean | Promise<boolean> => {
-      if (stopWalk || superseded()) return false
-      if (activeBatch) return activeBatch.then(() => queueFile(file))
-      pendingFiles.push(file)
-      if (pendingFiles.length < TEXT_SEARCH_CONCURRENCY) return true
-      activeBatch = flushPending().finally(() => { activeBatch = undefined })
-      return activeBatch.then(() => !stopWalk && !superseded())
-    }
-
-    // The directories are read by the shared walk (`file-search.ts`), from the list
-    // the `@` menu just walked when one is young: a text search then pays for the
-    // files' contents, not for walking the project again. Every file is still
-    // opened through the verified gate by `searchFileText`.
-    const walked = await walkProjectFiles(
-      base,
-      file => queueFile(file.full),
-      {
-        maxEntries: MAX_TEXT_SEARCH_SCAN_ENTRIES,
-        superseded,
-        preferKept: true,
-        keep: true
-      }
-    )
-    await flushPending()
-    if (superseded()) return { hits: [], truncated: false }
-    if (walked.truncated) truncated = true
-    hits.sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line)
-    return { hits: hits.slice(0, ceiling), truncated }
+    // The scan lives in `text-search.ts`: it walks the project through the kept
+    // `@` list, reads each file through the workspace gate (or answers from the
+    // text it kept for an unchanged file), and charges one scan budget.
+    return searchWorkspaceText({
+      root,
+      query,
+      ceiling,
+      superseded,
+      deniedChecker: await createDeniedExternalChecker(appSecretFiles())
+    })
   })
 
   ipcMain.handle('fs:listImages', async (event): Promise<ImageListResult> => {

@@ -103,6 +103,47 @@ const CHECKS = [
     check: (data) => (data.medianMs <= 100 ? null : `${data.medianMs} ms`)
   },
   {
+    name: 'managed-packages',
+    script: 'managed-packages.mjs',
+    budget:
+      'the Extensions page builds its listing once: a second open inside the window reads nothing of the profile (a trusted one still proves its project boundary with one realpath and one stat), a management action and another trusted project each make it read again, an untrusted listing is the same answer for every folder, and the kept answer is the same rows',
+    baseline:
+      'a 40-package profile: a trusted first open 1 959 file calls in 138 ms, the second 2 calls in 0.15 ms (its boundary proof, none of the listing); an untrusted open 1 952 calls in 117 ms, a second folder 0 calls; an enable/disable and another trusted project each build again',
+    check: (data) => {
+      if (!data.first || !data.again) return 'the Extensions listing did not run'
+      if (data.sameRows !== true) return 'the kept listing answered different rows'
+      // The count is the contract: an open that reads the profile again is the
+      // work the kept listing exists to remove, and it does not depend on how
+      // busy the runner is.
+      if (!(data.first.fsCalls > 0)) return 'the first open made no file call at all'
+      // A trusted open proves its project boundary before the cache is consulted
+      // — one `realpath` and one `lstat` — so the ceiling is those two.
+      if (!(data.again.fsCalls <= 2)) {
+        return `the second open made ${data.again.fsCalls} file calls inside the window`
+      }
+      if (!(data.invalidated?.fsCalls > 0)) {
+        return 'a management action did not drop the kept listing'
+      }
+      if (!(data.anotherProject?.fsCalls > 0)) {
+        return "another project was answered from the previous project's listing"
+      }
+      if (!(data.untrusted?.fsCalls > 0)) return 'an untrusted listing was answered from a trusted one'
+      return data.untrustedAgain?.fsCalls === 0
+        ? null
+        : `a second untrusted folder made ${data.untrustedAgain?.fsCalls} file calls`
+    },
+    describe: (data) =>
+      [
+        data.first ? `first open ${data.first.fsCalls} file calls in ${data.first.ms} ms` : '',
+        data.again ? `again ${data.again.fsCalls} calls in ${data.again.ms} ms` : '',
+        data.invalidated ? `after an action ${data.invalidated.fsCalls} calls` : '',
+        data.anotherProject ? `another project ${data.anotherProject.fsCalls} calls` : '',
+        data.untrustedAgain ? `an untrusted folder ${data.untrustedAgain.fsCalls} calls` : ''
+      ]
+        .filter(Boolean)
+        .join('; ')
+  },
+  {
     name: 'first-chat-startup',
     script: 'first-chat-startup.mjs',
     budget: 'first-conversation standby claim starts zero Pi processes, answers get_state, stays under 5 ms through IPC (2 ms in supervisor), claims a memory-rich store under 2 ms, and is at least 200x/500x faster than cold spawn',
@@ -486,6 +527,83 @@ const CHECKS = [
     }
   },
   {
+    name: 'remote-wire',
+    script: 'remote-wire.mjs',
+    budget:
+      'the phone\'s two largest answers travel gzip\'d and at least 8x smaller, a request that did not ask for it still gets the same JSON as identity, an answer too small to be worth a codec is never wrapped in one, the compressed answer decodes to the plain one, and a home answer with nothing running makes no supervisor lookup',
+    baseline: 'a 12-project home answer 327 150 B -> 12 496 B (26.2x) and one 120-conversation project listing 27 106 B -> 1 192 B (22.7x), both decoding to the plain answer; a 500 B answer stays identity',
+    check: (data) => {
+      const home = data.home
+      const listing = data.listing
+      if (!home || !listing) return 'the phone answers were not measured'
+      // Bytes first: the ratio is what a phone pays for the screen, and it does
+      // not move with the runner's load. `identical` is the check that the
+      // codec did not change the answer.
+      if (data.identical !== true) return 'a compressed answer did not decode to the plain one'
+      if (!(home.ratio >= 8)) return `the home answer is only ${home.ratio?.toFixed(1)}x smaller`
+      if (!(listing.ratio >= 8)) return `the project listing is only ${listing.ratio?.toFixed(1)}x smaller`
+      if (data.small?.coding !== 'identity') {
+        return `a ${data.small?.bytes} B answer was compressed`
+      }
+      // One answer covers the whole screen: with nothing running, a home answer
+      // must not ask the supervisor about any of its rows.
+      if (data.homeSupervisorLookups !== 0) {
+        return `a home answer made ${data.homeSupervisorLookups} supervisor lookup(s) with nothing running`
+      }
+      return null
+    },
+    describe: (data) =>
+      [
+        data.home ? `home ${data.home.plain} B -> ${data.home.compressed} B (${data.home.ratio.toFixed(1)}x)` : '',
+        data.listing
+          ? `listing ${data.listing.plain} B -> ${data.listing.compressed} B (${data.listing.ratio.toFixed(1)}x)`
+          : '',
+        data.small ? `a ${data.small.bytes} B answer stays ${data.small.coding}` : ''
+      ]
+        .filter(Boolean)
+        .join('; ')
+  },
+  {
+    name: 'remote-tool-log',
+    script: 'remote-tool-log.mjs',
+    budget:
+      'an open tool row on the phone counts its lines by append instead of walking the log on every frame, at least 8x cheaper, and draws the same page and the right hidden-line label',
+    baseline:
+      '120 frames of an appending log, final 425 KB: the old per-frame walk 16.0 ms against 0.97 ms (16.5x), identical pages, and the old label over-counted by one on 121 of them (a log ending on a newline)',
+    check: (data) => {
+      if (typeof data.beforeMs !== 'number' || typeof data.afterMs !== 'number') {
+        return 'the phone pager did not run'
+      }
+      if (data.samePages !== true) return 'the counted page drew something different from the walked one'
+      // The ratio is the contract here: the two shapes are compared on the same
+      // machine in the same process, so the runner's load cancels out.
+      return data.speedup >= 8 ? null : `${data.speedup}x against the per-frame walk`
+    },
+    describe: (data) =>
+      `${data.frames} frames, ${data.finalKb} KB: ${data.beforeMs} ms -> ${data.afterMs} ms ` +
+      `(${data.speedup}x), ${data.overCounted ?? 0} label(s) the old shape over-counted`
+  },
+  {
+    name: 'session-snapshot',
+    script: 'session-snapshot.mjs',
+    budget:
+      'the phone\'s conversation snapshot is bounded by the message cap, travels compressed, and a reconnect that finds nothing new answers from the kept body instead of projecting and serialising the conversation again',
+    baseline:
+      '40 turns (532 KB of JSONL): a 258 KB body / 1 753 B gzipped, 58 messages — 35.4 ms the first time (read, parse, clone, serialise, gzip) and 1.5 ms after that (23x)',
+    check: (data) => {
+      if (typeof data.buildMs !== 'number') return 'the snapshot did not run'
+      if (!(data.messages <= 100)) return `the snapshot carried ${data.messages} messages`
+      if (!(data.plainBytes < 512 * 1024)) return `the snapshot body is ${Math.round(data.plainBytes / 1024)} KB`
+      if (!(data.ratio >= 8)) return `the snapshot compressed only ${data.ratio}x`
+      return data.buildMs * 2 < data.firstMs
+        ? null
+        : `the kept snapshot (${data.buildMs} ms) was not cheaper than the first (${data.firstMs} ms)`
+    },
+    describe: (data) =>
+      `${data.turns} turns: ${Math.round(data.plainBytes / 1024)} KB / ${data.gzipBytes} B gzipped, ` +
+      `${data.firstMs} ms first, ${data.buildMs} ms kept`
+  },
+  {
     name: 'search-index',
     script: 'search-index.mjs',
     budget: '800 ms to search an 8 MB conversation library, and a later query reads no file again',
@@ -765,6 +883,46 @@ const CHECKS = [
       if (!(data.textWalk?.files > 0)) return 'the text search saw no files from the kept list'
       return null
     }
+  },
+  {
+    name: 'text-search',
+    script: 'text-search.mjs',
+    budget:
+      'a query reads every file once; the same query again opens only the files that match and answers the rest from the kept text — including a picture and an oversized file, which are opened once and never again; the query one character longer opens none of them, every one returns the same hits, and the kept answer reports the same truncation the read did',
+    baseline:
+      '602 files / 3.7 MB (600 of text, a picture and an oversized file): the first query 190 ms and 602 files opened; the same query again 24 ms with 12 opened and 590 answered from the kept text, and one character more 6 ms with 0 opened (8x); on the app\'s own src tree (608 files) 262 ms once and 9 ms after with 0 opened (29x)',
+    check: (data) => {
+      if (!data.first || !data.again || !data.typed) return 'the text search did not run'
+      if (data.identical !== true) return 'a query answered from the kept text returned different hits'
+      // Counts first: the files a repeat query opens and folds are the work the
+      // cache exists to remove, and neither moves with the runner's load.
+      if (data.first.opened !== data.files) {
+        return `the first query opened ${data.first.opened} of ${data.files} files`
+      }
+      // A file that matches is read again (its preview is made from its bytes);
+      // every other file is answered from the folded text that was kept.
+      if (data.again.opened !== data.again.hits) {
+        return `the repeated query opened ${data.again.opened} files for ${data.again.hits} hits`
+      }
+      if (data.typed.opened !== 0) {
+        return `typing one more character opened ${data.typed.opened} files again`
+      }
+      if (data.again.cacheHits !== data.files - data.again.hits) {
+        return `the repeated query answered ${data.again.cacheHits} of ${data.files - data.again.hits} unmatched files from the kept text`
+      }
+      if (data.typed.hits !== 0) return `a needle the fixture does not contain found ${data.typed.hits} hits`
+      return data.speedup >= 4 ? null : `${data.speedup}x against the first query`
+    },
+    describe: (data) =>
+      [
+        data.first
+          ? `first ${data.first.ms} ms / ${data.first.opened} opened / ${data.first.hits} hits`
+          : '',
+        data.again ? `again ${data.again.ms} ms / ${data.again.opened} opened` : '',
+        data.typed ? `one character more ${data.typed.ms} ms / ${data.typed.opened} opened` : ''
+      ]
+        .filter(Boolean)
+        .join('; ')
   },
   {
     name: 'commit-read',

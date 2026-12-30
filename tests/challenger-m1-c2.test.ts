@@ -9,6 +9,7 @@ import { sanitizeUrl } from '../src/main/mcp'
 import { readCommitDetail, readCommitFileDiff, stopGitHelpers } from '../src/main/git'
 import { MAX_FILE_BYTES, registerIpc } from '../src/main/ipc'
 import { encodeWorkspaceDir } from '../src/main/sessions'
+import { resetTextSearchCache } from '../src/main/text-search'
 import {
   clearEditorLaunchCacheForTests,
   editorLaunchSpec,
@@ -646,6 +647,9 @@ test('parallel directory walks share the remaining text search allowance', async
     const prototype = Object.getPrototypeOf(sample)
     await sample.close()
     for (const limit of [1, 23, 37]) {
+      // This test is about the *budget*: each `limit` is a cold query, so no
+      // file may be answered from the text a previous limit already read.
+      resetTextSearchCache()
       const stat = t.mock.method(prototype, 'stat')
       const result = await ipc._invoke('fs:searchText', { sender: {} }, 'hit', limit)
       assert.equal(result.hits.length, limit)

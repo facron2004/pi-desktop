@@ -203,6 +203,8 @@ const suites = [
   'screenshot-window.test.ts',
   'search-cancel.test.ts',
   'search-clear.test.ts',
+  'text-search.test.ts',
+  'remote-tool-log.test.ts',
   'workspace-panel.test.ts',
   'task-panel.test.ts',
   'task-registry.test.ts',

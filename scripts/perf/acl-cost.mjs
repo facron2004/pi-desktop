@@ -81,6 +81,26 @@ if (process.platform !== 'win32') {
   process.exit(0)
 }
 
+/**
+ * Can this machine run the check at all?
+ *
+ * `icacls` is a privileged tool: some agent sandboxes refuse to start it, and a
+ * run that threw a stack trace from inside it said "the instrument is broken"
+ * when the truth was "this machine cannot ask the question". A check that cannot
+ * run has to say so and stop — the same rule `entry-graph` follows for an entry
+ * that does not bundle.
+ */
+try {
+  await tool(icacls, ['/?'])
+} catch (error) {
+  const detail = error instanceof Error ? error.message : String(error)
+  console.log(
+    `[acl-cost] skipped: this machine cannot run icacls (${detail.split('\n')[0]}), ` +
+      'so the ACL pass cannot be measured here'
+  )
+  process.exit(0)
+}
+
 // Three rounds each, alternating, so the reading is not the cold-cache round
 // alone and neither shape gets the warm one.
 const serialRuns = []

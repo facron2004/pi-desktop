@@ -32,6 +32,7 @@ import { formatReadLineRange, readLineRangeOf } from '@shared/read-range'
 import { Markdown } from '../../lib/markdown'
 import { copyText } from '../../lib/mobile'
 import { formatDuration, formatClock, remoteToolStatusLabel, toolLabel, toolStatusKind } from '../../lib/format'
+import { createLineCounter, pageToolOutput } from '../../lib/tool-log'
 
 type MessageImage = { data: string; mimeType: string }
 
@@ -251,29 +252,14 @@ function ToolOutputHeader({ target, output }: { target: string; output: string }
   )
 }
 
-/**
- * Slice the first `limit` newline-separated lines and count total lines without
- * allocating a full `text.split('\n')` array on 100k-line outputs.
- */
-function sliceHeadLines(text: string, limit: number): { visible: string; remaining: number } {
-  let count = 1
-  let cut = -1
-  let offset = 0
-  while (true) {
-    const newline = text.indexOf('\n', offset)
-    if (newline < 0) break
-    if (count === limit) cut = newline
-    count += 1
-    offset = newline + 1
-  }
-  if (cut < 0) return { visible: text, remaining: 0 }
-  return { visible: text.slice(0, cut), remaining: count - limit }
-}
-
 function PagedText({ text, empty }: { text: string; empty: string }) {
   const [pages, setPages] = useState(1)
+  // One counter per row: the row's output only grows, so every frame after the
+  // first counts just the new lines instead of walking the whole log again.
+  const lineCount = useRef(createLineCounter())
+  const total = lineCount.current(text)
+  const { visible, remaining } = pageToolOutput(text, pages * TOOL_PAGE_LINES, total)
   if (!text.trim()) return <p className="m-tool__empty">{empty}</p>
-  const { visible, remaining } = sliceHeadLines(text, pages * TOOL_PAGE_LINES)
   return (
     <>
       <pre className="m-tool__output">{visible}</pre>
