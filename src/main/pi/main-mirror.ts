@@ -611,7 +611,11 @@ export class MainConversationMirror {
         const sub = event.assistantMessageEvent as Record<string, unknown> | undefined
         if (!sub || typeof sub !== 'object') break
         const subType = sub.type
-        const contentIndex = typeof sub.contentIndex === 'number' ? sub.contentIndex : 0
+        const hasValidContentIndex =
+          typeof sub.contentIndex === 'number' &&
+          Number.isInteger(sub.contentIndex) &&
+          sub.contentIndex >= 0
+        const contentIndex = hasValidContentIndex ? (sub.contentIndex as number) : 0
         const turn = this.ensureActiveTurn(state)
 
         if (subType === 'text_delta' && typeof sub.delta === 'string') {
@@ -621,8 +625,27 @@ export class MainConversationMirror {
         } else if (subType === 'text_end' && typeof sub.content === 'string') {
           state.activeAssistantBlocks.set(contentIndex, { type: 'text', text: sub.content })
         } else if (subType === 'toolcall_start') {
-          const id = typeof sub.id === 'string' ? sub.id : ''
-          const name = typeof sub.toolName === 'string' ? sub.toolName : 'tool'
+          const partialMessage = (sub.partial ?? event.message) as { content?: unknown } | undefined
+          const partialBlock =
+            hasValidContentIndex && Array.isArray(partialMessage?.content)
+              ? (partialMessage.content[sub.contentIndex as number] as Record<string, unknown> | undefined)
+              : undefined
+          const partialToolCall =
+            partialBlock && typeof partialBlock === 'object' && partialBlock.type === 'toolCall'
+              ? partialBlock
+              : undefined
+          const id =
+            typeof partialToolCall?.id === 'string' && partialToolCall.id
+              ? partialToolCall.id
+              : typeof sub.id === 'string'
+                ? sub.id
+                : ''
+          const name =
+            typeof partialToolCall?.name === 'string' && partialToolCall.name
+              ? partialToolCall.name
+              : typeof sub.toolName === 'string' && sub.toolName
+                ? sub.toolName
+                : 'tool'
           if (id) this.upsertTool(state, id, { toolName: name, status: 'proposed' })
         } else if (subType === 'toolcall_end') {
           const call = sub.toolCall as { id?: unknown; name?: unknown; arguments?: unknown } | undefined

@@ -637,9 +637,18 @@ export function normalizePiEvent(
           }
         }
         case 'toolcall_start': {
+          const content = (payload.partial ?? messageOf(event))?.content
+          const block =
+            contentIndex !== undefined && Array.isArray(content) ? content[contentIndex] : undefined
+          const partialCall = block?.type === 'toolCall' ? block : undefined
           const toolCallId =
-            typeof payload.id === 'string' && payload.id ? payload.id : mintId('call')
-          const toolName = typeof payload.toolName === 'string' ? payload.toolName : 'tool'
+            (typeof partialCall?.id === 'string' && partialCall.id) ||
+            (typeof payload.id === 'string' && payload.id) ||
+            mintId('call')
+          const toolName =
+            (typeof partialCall?.name === 'string' && partialCall.name) ||
+            (typeof payload.toolName === 'string' && payload.toolName) ||
+            'tool'
           if (contentIndex !== undefined) {
             state.toolCallByIndex.set(contentIndex, toolCallId)
             state.toolNameByIndex.set(contentIndex, toolName)
@@ -677,17 +686,22 @@ export function normalizePiEvent(
         }
         case 'toolcall_end': {
           const call = payload.toolCall
+          const previousId =
+            contentIndex !== undefined ? state.toolCallByIndex.get(contentIndex) : undefined
           const toolCallId =
-            call?.id ??
-            (contentIndex !== undefined ? state.toolCallByIndex.get(contentIndex) : undefined) ??
+            (typeof call?.id === 'string' && call.id) ||
+            previousId ||
             mintId('call')
           const toolName =
-            call?.name ??
-            (contentIndex !== undefined ? state.toolNameByIndex.get(contentIndex) : undefined) ??
+            (typeof call?.name === 'string' && call.name) ||
+            (contentIndex !== undefined ? state.toolNameByIndex.get(contentIndex) : undefined) ||
             'tool'
           if (contentIndex !== undefined) {
             state.toolCallByIndex.set(contentIndex, toolCallId)
             state.toolNameByIndex.set(contentIndex, toolName)
+          }
+          if (previousId && previousId !== toolCallId) {
+            state.messageByToolCall.delete(previousId)
           }
           state.messageByToolCall.set(toolCallId, messageId)
           return {

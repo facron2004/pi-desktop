@@ -435,7 +435,7 @@ test('a side prompt that could not be sent goes back to the composer', () => {
   )
   assert.match(
     panel,
-    /const accepted = await sendSidePrompt\(cleanPrompt\)[\s\S]{0,400}if \(!accepted && !cancelled\) insertIntoComposer\(cleanPrompt, 'append'\)/,
-    'the /side prompt is dropped when the side chat refuses it'
+    /const originMainKey = draftKeyOf\(useAppStore\.getState\(\)\)[\s\S]{0,1400}?accepted = await sendSidePrompt\(cleanPrompt, \{ sideSessionKey: resolvedKey \}\)[\s\S]{0,500}?if \(!accepted\) \{\s*insertIntoComposer\(cleanPrompt, 'append', originMainKey \|\| undefined\)\s*\}/,
+    'the /side prompt is dropped or sent back to the wrong composer when the side chat refuses it'
   )
 })

@@ -294,6 +294,7 @@ interface MutableThreadItemsDraft {
   indexes?: ThreadItemIndexes
   firstChangedIndex: number
   changed: boolean
+  removed?: boolean
 }
 
 const threadItemsChanges = new WeakMap<readonly ThreadItem[], ThreadItemsChange>()
@@ -308,15 +309,7 @@ function cloneIndexes(indexes: ThreadItemIndexes): ThreadItemIndexes {
   }
 }
 
-function indexesFor(items: ThreadItem[]): ThreadItemIndexes {
-  const cached = threadItemIndexes.get(items)
-  if (cached) return cached
-  const draft = mutableThreadItemsDrafts.get(items)
-  if (draft) {
-    // Borrow `draft.base`'s index maps read-only until an item is appended,
-    // avoiding O(N) Map clones on every delta-only frame batch.
-    return draft.indexes ?? indexesFor(draft.base)
-  }
+function buildThreadItemIndexes(items: readonly ThreadItem[]): ThreadItemIndexes {
   const indexes: ThreadItemIndexes = {
     byId: new PositionIndex(),
     byToolCallId: new PositionIndex(),
@@ -330,6 +323,19 @@ function indexesFor(items: ThreadItem[]): ThreadItemIndexes {
       indexes.byMessageId.set(item.messageId, index)
     }
   }
+  return indexes
+}
+
+function indexesFor(items: ThreadItem[]): ThreadItemIndexes {
+  const cached = threadItemIndexes.get(items)
+  if (cached) return cached
+  const draft = mutableThreadItemsDrafts.get(items)
+  if (draft) {
+    // Borrow `draft.base`'s index maps read-only until an item is appended,
+    // avoiding O(N) Map clones on every delta-only frame batch.
+    return draft.indexes ?? indexesFor(draft.base)
+  }
+  const indexes = buildThreadItemIndexes(items)
   threadItemIndexes.set(items, indexes)
   return indexes
 }
@@ -469,6 +475,24 @@ function changeDraftItem(items: ThreadItem[], index: number, item: ThreadItem): 
   }
   draft.firstChangedIndex = Math.min(draft.firstChangedIndex, index)
   draft.changed = true
+  return items
+}
+
+function removeDraftItem(items: ThreadItem[], index: number): ThreadItem[] {
+  if (index < 0 || index >= items.length) return items
+  const draft = mutableThreadItemsDrafts.get(items)
+  if (!draft) {
+    const copy = items.slice()
+    copy.splice(index, 1)
+    threadItemIndexes.set(copy, buildThreadItemIndexes(copy))
+    return copy
+  }
+  items.splice(index, 1)
+  draft.indexes = buildThreadItemIndexes(items)
+  threadItemIndexes.set(items, draft.indexes)
+  draft.firstChangedIndex = Math.min(draft.firstChangedIndex, index)
+  draft.changed = true
+  draft.removed = true
   return items
 }
 
@@ -1477,16 +1501,34 @@ export function applyStreamEvent(
       const existing = findTool(items, toolCallId)
       if (isFinishedTool(existing)) {
         // The result is terminal, but a late `toolcall_end` may still carry
-        // the arguments the node was created without. Fill them in without
-        // changing the status.
+        // the arguments the node was created without, or supersede a synthetic
+        // placeholder id minted before the real call id was known.
+        let next = items
+        if (event.complete) {
+          const blocks = assistant.blocks.slice()
+          const index = event.contentIndex ?? blocks.length
+          const previous = blocks[index]
+          const previousId = previous && previous.type === 'toolCall' ? previous.id : undefined
+          if (previousId && previousId !== toolCallId) {
+            const toolName = event.toolName || existing.toolName
+            const args = event.args ?? existing.args ?? {}
+            blocks[index] = { type: 'toolCall', id: toolCallId, name: toolName, args }
+            next = replaceItem(next, assistant.id, { ...assistant, blocks })
+            const placeholderIndex = indexOfTool(next, previousId)
+            const placeholder = placeholderIndex >= 0 ? next[placeholderIndex] : undefined
+            if (placeholder?.kind === 'tool' && placeholder.status === 'proposed') {
+              next = removeDraftItem(next, placeholderIndex)
+            }
+          }
+        }
         const args = event.args
         if (args && Object.keys(existing.args ?? {}).length === 0) {
-          return patchTool(items, toolCallId, {
+          return patchTool(next, toolCallId, {
             toolName: event.toolName || existing.toolName,
             args
           })
         }
-        return items
+        return next
       }
       if (!event.complete) {
         // Partial JSON argument chunks are not rendered anywhere; wait for
@@ -1509,8 +1551,29 @@ export function applyStreamEvent(
         name: toolName,
         args
       }
+      let next = replaceItem(items, assistant.id, { ...assistant, blocks })
+      if (previousId && previousId !== resolvedId) {
+        const placeholderIndex = indexOfTool(next, previousId)
+        const placeholder = placeholderIndex >= 0 ? next[placeholderIndex] : undefined
+        if (placeholder?.kind === 'tool' && placeholder.status === 'proposed') {
+          if (!existing) {
+            // Rekey the placeholder in place so first-appearance order is kept
+            // when `toolcall_start` lacked the final tool call id.
+            return changeDraftItem(next, placeholderIndex, {
+              ...placeholder,
+              toolCallId: resolvedId,
+              toolName,
+              args,
+              status
+            })
+          }
+          // `resolvedId` already has a live node (e.g. `tool_execution_start`
+          // arrived early); drop the superseded placeholder instead of stranding it.
+          next = removeDraftItem(next, placeholderIndex)
+        }
+      }
       return patchTool(
-        replaceItem(items, assistant.id, { ...assistant, blocks }),
+        next,
         resolvedId,
         { status, toolName, args },
         {
@@ -1762,6 +1825,7 @@ export function applyStreamEventBatch(
     const updated = applyStreamEvent(next, streamEvent, attachedRun ? { attachedRun: true } : undefined)
     if (updated === next) continue
     const changedIndex = changedThreadItemsFrom(updated, next)
+    if (changedIndex === undefined) draft.removed = true
     draft.firstChangedIndex = Math.min(draft.firstChangedIndex, changedIndex ?? 0)
     draft.changed = true
     mutableThreadItemsDrafts.delete(next)
@@ -1773,7 +1837,9 @@ export function applyStreamEventBatch(
   mutableThreadItemsDrafts.delete(next)
   if (!draft.changed) return items
   threadItemIndexes.set(next, draft.indexes ?? indexesFor(items))
-  threadItemsChanges.set(next, { base: new WeakRef(items), firstChangedIndex: draft.firstChangedIndex })
+  if (!draft.removed) {
+    threadItemsChanges.set(next, { base: new WeakRef(items), firstChangedIndex: draft.firstChangedIndex })
+  }
   return next
 }
 

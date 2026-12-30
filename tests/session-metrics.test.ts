@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { sessionMetrics } from '../src/renderer/src/lib/session-metrics'
-import { applyEventBatch, type AssistantItem, type ThreadItem, type UserItem } from '../src/renderer/src/lib/thread'
+import { applyEventBatch, applyEvents, type AssistantItem, type ThreadItem, type UserItem } from '../src/renderer/src/lib/thread'
+import { resetStreamState } from '../src/renderer/src/lib/stream-events'
 import type { SessionStats } from '../src/shared/types'
 
 function user(id: string): UserItem {
@@ -1030,4 +1031,58 @@ test('incremental summarizeItems and cached timing aggregates match cold calcula
     sessionMetrics(promotedToSteering, undefined, { runId: 'r0', settled: false }),
     sessionMetrics(promotedToSteering.slice(), undefined, { runId: 'r0', settled: false })
   )
+})
+
+test('real upstream pi-ai toolcall_start does not double UsageBar stepCount', () => {
+  resetStreamState()
+  const ctx = { sessionKey: 'metrics-real-pi-ai', runId: 'run-1', turnId: 'turn-1' }
+  const partial = {
+    role: 'assistant' as const,
+    content: [{ type: 'toolCall' as const, id: 'toolu_metric_1', name: 'bash', arguments: {} }],
+    timestamp: 2
+  }
+  const items = applyEvents(
+    [],
+    [
+      { type: 'message_start', message: { role: 'user', content: 'run tests', timestamp: 1 } },
+      { type: 'message_end', message: { role: 'user', content: 'run tests', timestamp: 1 } },
+      { type: 'message_start', message: { role: 'assistant', content: [], timestamp: 2 } },
+      {
+        type: 'message_update',
+        assistantMessageEvent: { type: 'toolcall_start', contentIndex: 0, partial }
+      },
+      {
+        type: 'message_update',
+        assistantMessageEvent: {
+          type: 'toolcall_end',
+          contentIndex: 0,
+          toolCall: { type: 'toolCall', id: 'toolu_metric_1', name: 'bash', arguments: { command: 'npm test' } },
+          partial
+        }
+      },
+      { type: 'tool_execution_start', toolCallId: 'toolu_metric_1', toolName: 'bash', args: { command: 'npm test' } },
+      {
+        type: 'tool_execution_end',
+        toolCallId: 'toolu_metric_1',
+        toolName: 'bash',
+        args: { command: 'npm test' },
+        result: { content: [{ type: 'text', text: 'ok' }] },
+        isError: false,
+        durationMs: 40
+      },
+      {
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'toolCall', id: 'toolu_metric_1', name: 'bash', arguments: { command: 'npm test' } }],
+          timestamp: 3
+        }
+      }
+    ],
+    ctx
+  )
+
+  const metrics = sessionMetrics(items, undefined, { settled: true })
+  assert.equal(metrics.stepCount, 1, 'live stepCount must count one real tool call, not a ghost + real pair')
+  resetStreamState()
 })

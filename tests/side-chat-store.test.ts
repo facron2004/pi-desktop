@@ -1332,3 +1332,41 @@ test('a Side Chat prompt leaves the box when its bubble is on screen, not when P
   await tick()
   assert.equal(editableComposerDraft(useAppStore.getState(), sideKey)?.text, '')
 })
+
+test('SideChatPanel captures origin Main key before async /side send, restores failed prompts to origin Main, and survives tab hide', async () => {
+  resetTestState()
+  const { readFileSync } = await import('node:fs')
+  const path = await import('node:path')
+  const source = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/side-chat/SideChatPanel.tsx'),
+    'utf8'
+  )
+
+  // Origin Main key is captured before awaiting ensureSideChatForActiveMain / sendSidePrompt.
+  assert.match(source, /const originMainKey = draftKeyOf\(useAppStore\.getState\(\)\)/)
+  assert.match(source, /sendSidePrompt\(cleanPrompt, \{ sideSessionKey: resolvedKey \}\)/)
+  // Failed autoSubmit restores to originMainKey regardless of whether the panel tab hid mid-await.
+  assert.match(
+    source,
+    /if \(!accepted\) \{\s*insertIntoComposer\(cleanPrompt, 'append', originMainKey \|\| undefined\)\s*\}/
+  )
+  // Cleanup only suppresses focus stealing, never silently aborting an in-flight `/side` submit,
+  // and focusing also verifies the active Main conversation still matches `originMainKey`.
+  assert.doesNotMatch(source, /if \(cancelled\) return/)
+  assert.doesNotMatch(source, /if \(!accepted && !cancelled\)/)
+  assert.match(source, /const canFocusSide = \(\): boolean => \{[\s\S]*if \(!focusAllowed\) return false[\s\S]*resolveThreadKey\(draftKeyOf\(latest\)\) === canonicalOrigin[\s\S]*\}/)
+  assert.match(source, /if \(request\.focus && canFocusSide\(\)\) focusSideComposer\(\)/)
+  assert.match(source, /if \(canFocusSide\(\)\) focusSideComposer\(\)/)
+  assert.match(source, /if \(\(request\.focus \|\| request\.reference\) && canFocusSide\(\)\) \{/)
+
+  // Store-level verification: inserting a failed prompt back to originMainKey after Main switched
+  // restores it into the origin Main's draft without touching the newly viewed Main conversation.
+  const mainA = '/sessions/main-origin-a.jsonl'
+  const mainB = '/sessions/main-switched-b.jsonl'
+  useAppStore.setState({ activeSessionFile: mainA })
+  const capturedOrigin = mainA
+  useAppStore.setState({ activeSessionFile: mainB })
+  useAppStore.getState().insertIntoComposer('Why did build fail?', 'append', capturedOrigin)
+  assert.equal(useAppStore.getState().drafts[mainA]?.text, 'Why did build fail?')
+  assert.equal(useAppStore.getState().drafts[mainB]?.text, undefined)
+})

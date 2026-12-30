@@ -141,7 +141,14 @@ Object.assign(globalThis, {
   },
   window: { pi: bridge, location: { search: '' }, matchMedia: () => ({ matches: false }) }
 })
-const { useAppStore, draftKeyOf, editableComposerDraft, resetClientFollowUpsForTests } = await import('../src/renderer/src/store/useAppStore')
+const {
+  useAppStore,
+  draftKeyOf,
+  editableComposerDraft,
+  enforceSessionLru,
+  touchSessionLru,
+  resetClientFollowUpsForTests
+} = await import('../src/renderer/src/store/useAppStore')
 await useAppStore.getState().bootstrap()
 const initial = useAppStore.getState()
 const originalRequest = bridge.runtime.request
@@ -1584,7 +1591,11 @@ test('editing a repeated live prompt uses the matching saved entry instead of an
   const prompts: (string | undefined)[] = []
   bridge.runtime.request = async (command, ...args) => {
     if (command === 'get_commands') return { commands: [{ name: 'desktop-rewind', source: 'extension' }] }
-    if (command === 'prompt') prompts.push(args[0]?.message as string | undefined)
+    if (command === 'prompt') {
+      const message = args[0]?.message as string | undefined
+      prompts.push(message)
+      if (message?.startsWith('/desktop-rewind')) return { disposition: 'handled' }
+    }
     return originalRequest(command, ...args)
   }
 
@@ -1650,7 +1661,11 @@ test('editing a dead turn re-runs it in its own conversation, never in a new one
     if (command === 'get_commands') return {
       commands: [{ name: 'desktop-rewind', source: 'extension' }]
     }
-    if (command === 'prompt') prompts.push(args[0]?.message as string | undefined)
+    if (command === 'prompt') {
+      const message = args[0]?.message as string | undefined
+      prompts.push(message)
+      if (message?.startsWith('/desktop-rewind')) return { disposition: 'handled' }
+    }
     return originalRequest(command, ...args)
   }
 
@@ -1763,7 +1778,11 @@ test('sending an edited prompt rewinds the branch and sends the new text on it',
   const prompts: (string | undefined)[] = []
   bridge.runtime.request = async (command, ...args) => {
     if (command === 'get_commands') return { commands: [{ name: 'desktop-rewind', source: 'extension' }] }
-    if (command === 'prompt') prompts.push(args[0]?.message as string | undefined)
+    if (command === 'prompt') {
+      const message = args[0]?.message as string | undefined
+      prompts.push(message)
+      if (message?.startsWith('/desktop-rewind')) return { disposition: 'handled' }
+    }
     return originalRequest(command, ...args)
   }
   await useAppStore.getState().selectSession(session(ownerId))
@@ -1809,6 +1828,9 @@ test('a failed edit send leaves the text in the composer instead of dropping it'
   })
   bridge.runtime.request = async (command, payload, ...rest) => {
     if (command === 'get_commands') return { commands: [{ name: 'desktop-rewind', source: 'extension' }] }
+    if (command === 'prompt' && String(payload?.message ?? '').startsWith('/desktop-rewind')) {
+      return { disposition: 'handled' }
+    }
     if (command === 'prompt' && payload?.message === 'Edited prompt') throw new Error('Pi is not running')
     return originalRequest(command, payload, ...rest)
   }
@@ -3759,4 +3781,330 @@ test('clearActiveSideChat clears timed dialog timers and setThinkingLevel rolls 
     if (prevSideChat === undefined) delete b.sideChat
     else b.sideChat = prevSideChat
   }
+})
+
+test('turn_start on a reload-reattached run preserves aborting/waiting_approval and increments turn counters', async () => {
+  const file = 'reattached-turn-start.jsonl'
+  await useAppStore.getState().selectSession(session(file))
+
+  // Case 1: attached run in aborting phase
+  const abortingRun = { phase: 'aborting' as const, turns: 2, roundTurns: 2, settled: false, attached: true as const }
+  useAppStore.setState((state) => ({
+    isStreaming: true,
+    run: abortingRun,
+    threads: {
+      ...state.threads,
+      [file]: { ...state.threads[file], isStreaming: true, run: abortingRun }
+    }
+  }))
+  emit({ ownerId: file, event: { type: 'turn_start' } })
+  const afterAbortTurn = useAppStore.getState().run
+  assert.equal(afterAbortTurn.phase, 'aborting', 'turn_start must not overwrite aborting on an attached run')
+  assert.equal(afterAbortTurn.turns, 3)
+  assert.equal(afterAbortTurn.roundTurns, 3)
+  assert.ok(afterAbortTurn.turnId)
+  assert.equal(typeof afterAbortTurn.modelTurnStartedAt, 'number')
+
+  // Case 2: attached run waiting on an approval dialog
+  const approvalReq = { id: 'req-attached-1', method: 'confirm' as const, title: 'Approve?' }
+  const waitingRun = { phase: 'waiting_approval' as const, turns: 3, roundTurns: 3, settled: false, attached: true as const }
+  useAppStore.setState((state) => ({
+    isStreaming: true,
+    uiRequest: approvalReq,
+    uiRequests: [approvalReq],
+    run: waitingRun,
+    threads: {
+      ...state.threads,
+      [file]: {
+        ...state.threads[file],
+        isStreaming: true,
+        uiRequest: approvalReq,
+        uiRequests: [approvalReq],
+        run: waitingRun
+      }
+    }
+  }))
+  emit({ ownerId: file, event: { type: 'turn_start' } })
+  const afterWaitTurn = useAppStore.getState().run
+  assert.equal(afterWaitTurn.phase, 'waiting_approval', 'turn_start must preserve waiting_approval on an attached run')
+  assert.equal(afterWaitTurn.turns, 4)
+  assert.equal(afterWaitTurn.roundTurns, 4)
+})
+
+test('refreshCommands filters out internal desktop-undo-rewind while keeping ordinary commands', async () => {
+  const file = 'commands-filter.jsonl'
+  await useAppStore.getState().selectSession(session(file))
+  bridge.runtime.request = async (command, ...args) => {
+    if (command === 'get_commands') {
+      return {
+        commands: [
+          { name: 'desktop-rewind', source: 'extension' },
+          { name: 'desktop-undo-rewind', source: 'extension' },
+          { name: 'desktop-mode', source: 'extension' },
+          { name: 'custom-helper', source: 'extension', description: 'User command' }
+        ]
+      }
+    }
+    return originalRequest(command, ...args)
+  }
+  await useAppStore.getState().refreshCommands(file)
+  const names = useAppStore.getState().commands.map((command) => command.name)
+  assert.equal(names.includes('desktop-undo-rewind'), false)
+  assert.equal(names.includes('desktop-rewind'), false)
+  assert.equal(names.includes('custom-helper'), true)
+})
+
+test('rewindToMessageEdit refuses unhandled /desktop-rewind responses without wiping transcript or sending', async () => {
+  const ownerId = 'rewind-unhandled.jsonl'
+  bridge.sessions.hydrate = async () => ({
+    messages: [
+      { role: 'user', content: 'First prompt', timestamp: 100, entryId: 'entry-1' },
+      { role: 'assistant', content: 'First answer', timestamp: 200 }
+    ],
+    historyTruncated: false
+  })
+  await useAppStore.getState().selectSession(session(ownerId))
+  const originalItems = useAppStore.getState().items
+  const target = originalItems.find((item): item is UserItem => item.kind === 'user')
+  assert.ok(target)
+
+  for (const badResponse of [{ disposition: 'started' }, { disposition: 'queued' }, {}]) {
+    const seenCommands: string[] = []
+    const sentPrompts: string[] = []
+    bridge.runtime.request = async (command, payload, ...rest) => {
+      seenCommands.push(command)
+      if (command === 'get_commands') return { commands: [{ name: 'desktop-rewind', source: 'extension' }] }
+      if (command === 'prompt') {
+        sentPrompts.push(String(payload?.message ?? ''))
+        return badResponse
+      }
+      return originalRequest(command, payload, ...rest)
+    }
+
+    const ok = await useAppStore.getState().submitMessageEdit(target, 'Edited prompt')
+    assert.equal(ok, false)
+    assert.deepEqual(sentPrompts, ['/desktop-rewind entry-1'], 'must not send edited prompt when rewind was not handled')
+    assert.equal(seenCommands.includes('get_messages'), false, 'must not reloadMessages on unhandled rewind')
+    assert.equal(seenCommands.includes('get_state'), false, 'must not refreshState on unhandled rewind')
+    const state = useAppStore.getState()
+    assert.equal(state.items, originalItems, 'local transcript must stay intact')
+    assert.equal(state.error, 'This message cannot be edited')
+    assert.equal(state.toast?.text, 'This message cannot be edited')
+    assert.equal(state.toast?.level, 'error')
+    assert.equal(state.forking, false)
+  }
+})
+
+test('agent_settled scopes error detection to the settling run so a prior failed turn cannot poison a later settle', async () => {
+  const bg = 'prior-error-bg.jsonl'
+  const active = 'active-viewer.jsonl'
+  await useAppStore.getState().selectSession(session(bg))
+  await useAppStore.getState().selectSession(session(active))
+
+  // Run 1 fails in background conversation.
+  emit({ ownerId: bg, event: { type: 'agent_start' } })
+  emit({ ownerId: bg, event: { type: 'message_start', message: { role: 'user', content: 'turn 1', timestamp: 1 } } })
+  emit({ ownerId: bg, event: { type: 'message_start', message: { role: 'assistant', content: [], timestamp: 2 } } })
+  emit({
+    ownerId: bg,
+    event: {
+      type: 'message_end',
+      message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: 'provider 500', timestamp: 3 }
+    }
+  })
+  emit({ ownerId: bg, event: { type: 'agent_settled', aborted: false } })
+  assert.equal(useAppStore.getState().threads[bg]?.run.outcome, 'failed')
+  assert.equal(useAppStore.getState().threads[bg]?.notice, 'error')
+
+  // Run 2 starts and settles cleanly without emitting a new assistant item.
+  useAppStore.getState().clearToast()
+  emit({ ownerId: bg, event: { type: 'agent_start' } })
+  emit({ ownerId: bg, event: { type: 'message_start', message: { role: 'user', content: '/noop', timestamp: 4 } } })
+  emit({ ownerId: bg, event: { type: 'agent_settled', aborted: false } })
+  assert.equal(useAppStore.getState().threads[bg]?.run.outcome, 'completed', 'prior failed turn must not poison run 2')
+  assert.equal(useAppStore.getState().threads[bg]?.notice, 'unread')
+  assert.equal(useAppStore.getState().toast?.level, 'info')
+
+  // Run without runId (reload-reattached): error before latest user does not poison settle,
+  // while error after latest user still fails.
+  const attachedFile = 'prior-error-attached.jsonl'
+  await useAppStore.getState().selectSession(session(attachedFile))
+  useAppStore.setState((state) => {
+    const base = state.threads[attachedFile]
+    const items: ThreadItem[] = [
+      { id: 'u1', kind: 'user', text: 'first', images: [], timestamp: 1, order: 1 },
+      { id: 'a1', kind: 'assistant', blocks: [], stopReason: 'error', error: 'boom', streaming: false, timestamp: 2, order: 2 },
+      { id: 'u2', kind: 'user', text: 'second', images: [], timestamp: 3, order: 3 }
+    ]
+    const attachedRun = { phase: 'working' as const, turns: 1, settled: false, attached: true as const }
+    return {
+      items,
+      isStreaming: true,
+      run: attachedRun,
+      threads: { ...state.threads, [attachedFile]: { ...base, items, isStreaming: true, run: attachedRun } }
+    }
+  })
+  emit({ ownerId: attachedFile, event: { type: 'agent_settled', aborted: false } })
+  assert.equal(useAppStore.getState().run.outcome, 'completed')
+
+  // Error assistant AFTER latest user item on an attached run still settles as failed.
+  useAppStore.setState((state) => {
+    const base = state.threads[attachedFile]
+    const items: ThreadItem[] = [
+      ...base.items,
+      { id: 'a2', kind: 'assistant', blocks: [], stopReason: 'error', error: 'boom2', streaming: false, timestamp: 4, order: 4 }
+    ]
+    const attachedRun = { phase: 'working' as const, turns: 1, settled: false, attached: true as const }
+    return {
+      items,
+      isStreaming: true,
+      run: attachedRun,
+      threads: { ...state.threads, [attachedFile]: { ...base, items, isStreaming: true, run: attachedRun } }
+    }
+  })
+  emit({ ownerId: attachedFile, event: { type: 'agent_settled', aborted: false } })
+  assert.equal(useAppStore.getState().run.outcome, 'failed')
+
+  // A trailing steering user bubble after an error assistant on an attached run must NOT mask the failure.
+  useAppStore.setState((state) => {
+    const base = state.threads[attachedFile]
+    const items: ThreadItem[] = [
+      ...base.items,
+      { id: 'u-steer', kind: 'user', text: 'wait, check X too', images: [], steering: true, timestamp: 5, order: 5 }
+    ]
+    const attachedRun = { phase: 'working' as const, turns: 1, settled: false, attached: true as const }
+    return {
+      items,
+      isStreaming: true,
+      run: attachedRun,
+      threads: { ...state.threads, [attachedFile]: { ...base, items, isStreaming: true, run: attachedRun } }
+    }
+  })
+  emit({ ownerId: attachedFile, event: { type: 'agent_settled', aborted: false } })
+  assert.equal(useAppStore.getState().run.outcome, 'failed')
+})
+
+test('rekeyThread fork/clone branch resets error, uiRequest/uiRequests, queue, retry, and run state', async () => {
+  const source = 'fork-dirty-source.jsonl'
+  const branch = 'fork-dirty-branch.jsonl'
+  await useAppStore.getState().selectSession(session(source))
+  const dialog = { id: 'dlg-parent', method: 'confirm' as const, title: 'Parent dialog' }
+  const dirtyRun = { phase: 'idle' as const, turns: 3, settled: true, outcome: 'failed' as const, durationMs: 5000 }
+  const dirtyRetry = { attempt: 2, maxAttempts: 3, delayMs: 1000, retryAt: Date.now() + 1000, errorMessage: '429' }
+  useAppStore.setState((state) => ({
+    error: 'Parent failed',
+    uiRequest: dialog,
+    uiRequests: [dialog],
+    queue: { steering: ['steer-1'], followUp: ['follow-1'] },
+    retry: dirtyRetry,
+    run: dirtyRun,
+    threads: {
+      ...state.threads,
+      [source]: {
+        ...state.threads[source],
+        error: 'Parent failed',
+        uiRequest: dialog,
+        uiRequests: [dialog],
+        queue: { steering: ['steer-1'], followUp: ['follow-1'] },
+        retry: dirtyRetry,
+        run: dirtyRun,
+        isStreaming: true
+      }
+    }
+  }))
+
+  rekey({ from: source, to: branch, replace: false })
+  const state = useAppStore.getState()
+  const forked = state.threads[branch]
+  assert.ok(forked)
+  assert.equal(forked.error, undefined)
+  assert.equal(forked.uiRequest, undefined)
+  assert.deepEqual(forked.uiRequests, [])
+  assert.deepEqual(forked.queue, { steering: [], followUp: [] })
+  assert.equal(forked.retry, undefined)
+  assert.equal(forked.isStreaming, false)
+  assert.deepEqual(forked.run, { phase: 'idle', turns: 0, settled: true })
+  // Parent retains its own state intact.
+  assert.equal(state.threads[source]?.error, 'Parent failed')
+  assert.equal(state.threads[source]?.uiRequests.length, 1)
+})
+
+test('background settle toast escapes $ patterns, and compaction tracks canonical keys, clears run.compaction, and exempts LRU', async () => {
+  // 1. Background-settle toast preserves `$&` and `$$` literally in conversation titles.
+  const dollarFile = 'dollar-title.jsonl'
+  const viewedFile = 'viewer-chat.jsonl'
+  useAppStore.setState({
+    sessions: [
+      { ...session(dollarFile), name: 'Fix $& and $$ price' },
+      session(viewedFile)
+    ]
+  })
+  await useAppStore.getState().selectSession(session(viewedFile))
+  emit({ ownerId: dollarFile, event: { type: 'agent_start' } })
+  emit({ ownerId: dollarFile, event: { type: 'agent_settled', aborted: false } })
+  assert.equal(useAppStore.getState().toast?.text, 'Fix $& and $$ price finished')
+
+  // 2. compactionInFlight normalizes keys via threadKey and migrates on rekeyThread,
+  // and successful compact() clears run.compaction even if Pi skips compaction_end.
+  await useAppStore.getState().newChat()
+  const draftKey = useAppStore.getState().draftId!
+  const promotedKey = 'compacted-promoted.jsonl'
+  const compactGate = Promise.withResolvers<unknown>()
+  const compactStarted = Promise.withResolvers<void>()
+  let compactRpcCount = 0
+  bridge.runtime.request = async (command, ...args) => {
+    if (command === 'get_commands') return { commands: [] }
+    if (command === 'compact') {
+      compactRpcCount += 1
+      compactStarted.resolve()
+      return compactGate.promise
+    }
+    return originalRequest(command, ...args)
+  }
+
+  const firstCompact = useAppStore.getState().compact(undefined, draftKey)
+  await compactStarted.promise
+  emit({ ownerId: draftKey, event: { type: 'compaction_start', reason: 'manual' } })
+  rekey({ from: draftKey, to: promotedKey, replace: true })
+  assert.ok(useAppStore.getState().threads[promotedKey]?.run.compaction)
+
+  // Duplicate compact() against the promoted file key must be rejected while first is in flight.
+  const duplicate = await useAppStore.getState().compact(undefined, promotedKey)
+  assert.equal(duplicate, false)
+  assert.equal(compactRpcCount, 1, 'duplicate compact across rekey must not issue a second compact RPC')
+  assert.equal(useAppStore.getState().toast?.text, 'Context compaction is already running')
+
+  // Resolve compact without emitting compaction_end -> run.compaction must still clear.
+  compactGate.resolve({})
+  assert.equal(await firstCompact, true)
+  assert.equal(useAppStore.getState().threads[promotedKey]?.run.compaction, undefined)
+
+  // 3. enforceSessionLru exempts an inactive loaded thread with active run.compaction.
+  const compactingKey = 'lru-compacting.jsonl'
+  const makeLoaded = (text: string, compacting = false) => ({
+    ...useAppStore.getState().threads[viewedFile],
+    items: [{ id: `u-${text}`, kind: 'user' as const, text, images: [], timestamp: 1, order: 1 }],
+    historyLoaded: true,
+    isStreaming: false,
+    run: {
+      phase: 'idle' as const,
+      turns: 1,
+      settled: true,
+      ...(compacting ? { compaction: { reason: 'manual', startedAt: 1, startedMonotonicAt: 1 } } : {})
+    },
+    version: 2
+  })
+  const lruThreads: Record<string, ReturnType<typeof makeLoaded>> = {
+    [compactingKey]: makeLoaded('compacting', true)
+  }
+  touchSessionLru(compactingKey)
+  for (let i = 1; i <= 4; i += 1) {
+    const k = `lru-other-${i}.jsonl`
+    lruThreads[k] = makeLoaded(`other-${i}`)
+    touchSessionLru(k)
+  }
+  const afterLru = enforceSessionLru(lruThreads, viewedFile, 2)
+  assert.equal(afterLru[compactingKey].items.length, 1, 'active run.compaction must exempt thread from LRU eviction')
+  assert.equal(afterLru['lru-other-1.jsonl'].items.length, 0)
+  assert.equal(afterLru['lru-other-2.jsonl'].items.length, 0)
 })

@@ -84,6 +84,7 @@ import {
   stageSideTurnRefs,
   textOf,
   transcriptOf,
+  type AssistantItem,
   type ThreadItem,
   type ToolItem,
   type UserItem,
@@ -2379,6 +2380,7 @@ function migrateQueuedPrompts(from: string, to: string): void {
 function hasThreadWork(thread: SessionThread): boolean {
   if (thread.items.length > 0) return true
   if (thread.isStreaming) return true
+  if (thread.run.compaction) return true
   if (thread.uiRequest || (thread.uiRequests && thread.uiRequests.length > 0)) return true
   if (thread.queue.steering.length > 0 || thread.queue.followUp.length > 0) return true
   return thread.run.phase !== 'idle' && !thread.run.settled
@@ -2456,6 +2458,7 @@ export function enforceSessionLru(
     if (thread.version === 0 || thread.items.length === 0) continue
     if (thread.isStreaming) continue
     if (thread.run.phase !== 'idle' && !thread.run.settled) continue
+    if (thread.run.compaction) continue
     if (thread.queue.steering.length > 0 || thread.queue.followUp.length > 0) continue
     if (thread.uiRequest || (thread.uiRequests && thread.uiRequests.length > 0)) continue
     inactiveLoadedKeys.push(key)
@@ -7431,15 +7434,16 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
   async compact(instructions, sessionKey) {
     const owner = sessionKey !== undefined ? sessionKey : viewKeyOf(get())
     if (!owner) return false
-    const ownGet = bindGet(get, owner)
+    const canonical = threadKey(owner)
+    const ownGet = bindGet(get, canonical)
     // A second `compact` while one is running makes Pi abort the first one,
     // which rejects it with "Compaction cancelled". Answer the second click
     // instead of turning a double click into a failure banner.
-    if (ownGet().run.compaction || compactionInFlight.has(owner)) {
+    if (ownGet().run.compaction || compactionInFlight.has(canonical)) {
       get().showToast('Context compaction is already running', 'warning')
       return false
     }
-    compactionInFlight.add(owner)
+    compactionInFlight.add(canonical)
     try {
       const key = await get().ensureRuntime(owner, 'compact')
       // A live process lists the extension commands it registered. Read them
@@ -7460,12 +7464,16 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       // compacted model context, so reloading it would drop transcript history.
       await get().refreshState(threadKey(owner))
       // A retry that worked must not leave the previous failure on screen,
-      // but it must not clear an unrelated error either.
-      bindSet(set, get, owner)((state) =>
-        /^Context compaction (?:failed|timed out)/.test(state.error ?? '')
+      // but it must not clear an unrelated error either. Clear `run.compaction`
+      // on success as well in case Pi skipped `compaction_end`.
+      bindSet(set, get, owner)((state) => ({
+        ...(/^Context compaction (?:failed|timed out)/.test(state.error ?? '')
           ? { error: undefined }
-          : {}
-      )
+          : {}),
+        ...(state.run.compaction
+          ? { run: { ...state.run, compaction: undefined } }
+          : {})
+      }))
       get().showToast('The conversation was summarised')
       return true
     } catch (error) {
@@ -7489,7 +7497,8 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       })
       return false
     } finally {
-      compactionInFlight.delete(owner)
+      compactionInFlight.delete(canonical)
+      compactionInFlight.delete(threadKey(owner))
     }
   },
 
@@ -7862,7 +7871,8 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
               command.name !== 'desktop-browser' &&
               command.name !== 'desktop-skills' &&
               command.name !== 'desktop-image' &&
-              command.name !== 'desktop-rewind'
+              command.name !== 'desktop-rewind' &&
+              command.name !== 'desktop-undo-rewind'
           )
         ]
       })
@@ -9268,6 +9278,7 @@ async function rewindToMessageEdit(
       get().showToast('Editing was cancelled', 'warning')
       return null
     }
+    if (result?.disposition !== 'handled') throw new Error('This message cannot be edited')
     const editIndex = history?.messages.findIndex(message => message.role === 'user' && message.entryId === entryId) ?? -1
     await get().refreshState(key)
     // The runtime returns only the compacted model context. Replay the
@@ -10088,6 +10099,10 @@ function rekeyThread(
       inlineBashCounts.set(to, (inlineBashCounts.get(to) ?? 0) + bashCount)
       inlineBashCounts.delete(from)
     }
+    if (compactionInFlight.has(from)) {
+      compactionInFlight.delete(from)
+      compactionInFlight.add(to)
+    }
     const pendingModel = pendingModelSelections.get(from)
     if (pendingModel) {
       pendingModelSelections.delete(from)
@@ -10218,7 +10233,14 @@ function rekeyThread(
       rewindUndo: undefined,
       clientKey: mintClientKey(),
       notice: undefined,
-      uiRequests: pendingDialogsFor(thread)
+      error: undefined,
+      cwdWait: undefined,
+      isStreaming: false,
+      uiRequest: undefined,
+      uiRequests: [],
+      queue: { steering: [], followUp: [] },
+      retry: undefined,
+      run: IDLE_RUN
     }
   }
 
@@ -10963,7 +10985,7 @@ function handleEvent(
       set((state) => ({
         isStreaming: true,
         retry: undefined,
-        run: state.run.runId
+        run: state.run.runId || state.run.attached
           ? {
               ...state.run,
               turnId: nextId('turn'),
@@ -10974,7 +10996,7 @@ function handleEvent(
               phase: phaseFor(state, 'working'),
               settled: false
             }
-          : { ...state.run, phase: 'working', settled: false }
+          : { ...state.run, phase: phaseFor(state, 'working'), settled: false }
       }))
       break
     }
@@ -11055,10 +11077,26 @@ function handleEvent(
       // Settling without that event means the response was interrupted or
       // incomplete, so its wait time must not become a model-time sample.
       // Pi's own `agent_settled` carries only `aborted`; a failure is visible on
-      // the last assistant message or recorded via mid-turn extension/retry errors.
-      const lastAssistant = [...state.items]
-        .reverse()
-        .find((item) => item.kind === 'assistant')
+      // the last assistant message of the settling run or recorded via mid-turn
+      // extension/retry errors. Scope to the settling run so a prior failed turn
+      // cannot poison a later normal settle that produced no assistant item.
+      let lastAssistant: AssistantItem | undefined
+      const settlingRunId = state.run.runId
+      for (let index = state.items.length - 1; index >= 0; index -= 1) {
+        const item = state.items[index]
+        if (settlingRunId !== undefined) {
+          if (item.kind === 'assistant' && item.runId === settlingRunId) {
+            lastAssistant = item
+            break
+          }
+        } else {
+          if (item.kind === 'user' && !item.steering) break
+          if (item.kind === 'assistant') {
+            lastAssistant = item
+            break
+          }
+        }
+      }
       const failed =
         crashed ||
         (!aborted &&
@@ -11227,7 +11265,7 @@ function handleEvent(
             translate('A background conversation', language)
           const template = translate(failed ? '{title} failed' : '{title} finished', language)
           store.showToast(
-            template.replace('{title}', title),
+            template.replace('{title}', () => title),
             failed ? 'error' : 'info',
             settledKey
           )

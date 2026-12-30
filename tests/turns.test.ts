@@ -3,7 +3,9 @@ import assert from 'node:assert/strict'
 import type { PiEvent } from '@shared/types'
 import { buildTurns, changedTurnsFrom, forkPrompts, hasReplyText, isGoalTurn, noticeSlots, orphanToolsForTurn, replyMarkdownOf, replyStartOf, roundMetadataForTurns, runWorksInTurn, turnOwnsRun, usageForTurn } from '../src/renderer/src/lib/turns'
 import type { RoundBreakItem } from '../src/renderer/src/lib/thread'
-import { applyEvent, changedThreadItemsFrom, type AssistantItem, type NoticeItem, type ThreadItem, type ToolItem, type UserItem } from '../src/renderer/src/lib/thread'
+import { applyEvent, applyEvents, changedThreadItemsFrom, type AssistantItem, type NoticeItem, type ThreadItem, type ToolItem, type UserItem } from '../src/renderer/src/lib/thread'
+import { resetStreamState } from '../src/renderer/src/lib/stream-events'
+import { activityHeadline } from '../src/renderer/src/components/ToolGroup'
 
 function user(id: string): UserItem {
   return { id, kind: 'user', text: id, images: [], timestamp: 1, order: 1 }
@@ -626,4 +628,63 @@ test('buildTurns incremental cache steps back when a turn opener becomes steerin
   const afterTrunc = buildTurns([u1c, a1c])
   assert.equal(afterTrunc.length, 1)
   assert.equal(afterTrunc[0], beforeTrunc[0])
+})
+
+test('real upstream pi-ai toolcall_start yields clean TurnActivity captions with zero proposed tools', () => {
+  resetStreamState()
+  const ctx = { sessionKey: 'turns-real-pi-ai', runId: 'run-1', turnId: 'turn-1' }
+  const partialRead = {
+    role: 'assistant' as const,
+    content: [{ type: 'toolCall' as const, id: 'toolu_turn_1', name: 'read', arguments: {} }],
+    timestamp: 2
+  }
+  const items = applyEvents(
+    [],
+    [
+      { type: 'message_start', message: { role: 'user', content: 'read file', timestamp: 1 } },
+      { type: 'message_end', message: { role: 'user', content: 'read file', timestamp: 1 } },
+      { type: 'message_start', message: { role: 'assistant', content: [], timestamp: 2 } },
+      {
+        type: 'message_update',
+        assistantMessageEvent: { type: 'toolcall_start', contentIndex: 0, partial: partialRead }
+      },
+      {
+        type: 'message_update',
+        assistantMessageEvent: {
+          type: 'toolcall_end',
+          contentIndex: 0,
+          toolCall: { type: 'toolCall', id: 'toolu_turn_1', name: 'read', arguments: { path: 'a.ts' } },
+          partial: partialRead
+        }
+      },
+      { type: 'tool_execution_start', toolCallId: 'toolu_turn_1', toolName: 'read', args: { path: 'a.ts' } },
+      {
+        type: 'tool_execution_end',
+        toolCallId: 'toolu_turn_1',
+        toolName: 'read',
+        args: { path: 'a.ts' },
+        result: { content: [{ type: 'text', text: 'ok' }] },
+        isError: false
+      },
+      {
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'toolCall', id: 'toolu_turn_1', name: 'read', arguments: { path: 'a.ts' } }],
+          timestamp: 3
+        }
+      }
+    ],
+    ctx
+  )
+
+  const [turn] = buildTurns(items)
+  assert.equal(turn.tools.length, 1)
+  assert.equal(turn.tools.filter((item) => item.status === 'proposed').length, 0)
+  const headline = activityHeadline(turn.tools, (text) => text)
+  assert.equal(headline.status, 'ok')
+  assert.equal(headline.title, 'Explored')
+  assert.equal(headline.label, 'Explored')
+  assert.equal(headline.busy, false)
+  resetStreamState()
 })

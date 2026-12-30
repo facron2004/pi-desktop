@@ -14,7 +14,8 @@ import {
   updateThreadSessionName
 } from '../src/renderer/src/lib/live-sessions'
 import { projectIndicator } from '../src/renderer/src/lib/session-indicator'
-import { applyEventBatch, type ThreadItem } from '../src/renderer/src/lib/thread'
+import { applyEvent, applyEventBatch, changedThreadItemsFrom, type ThreadItem } from '../src/renderer/src/lib/thread'
+import { resetStreamState } from '../src/renderer/src/lib/stream-events'
 import type { SessionThread } from '../src/renderer/src/store/useAppStore'
 
 /** The shape the store keeps for one conversation, with the fields under test. */
@@ -539,4 +540,72 @@ test('selectLauncherSessions ranks attention rows and caps recent idle rows with
     recent.map((entry) => entry.session.file),
     ['draft:fresh', sessions[3].file, sessions[4].file, sessions[5].file, sessions[6].file]
   )
+})
+
+test('liveConversationRows recounts messages and timestamps after placeholder tool removal plus append', () => {
+  for (const mode of ['batch', 'single'] as const) {
+    resetStreamState()
+    const key = `draft:placeholder-summary-${mode}`
+    const context = { sessionKey: key, runId: 'run-summary', turnId: 'turn-1' }
+    const beforeRemove = applyEventBatch([], [
+      { event: { type: 'message_start', message: { role: 'user', content: 'first prompt', timestamp: 10 } }, context },
+      { event: { type: 'message_start', message: { role: 'assistant', content: [], timestamp: 20 } }, context },
+      { event: { type: 'message_update', assistantMessageEvent: { type: 'toolcall_start', contentIndex: 0 } }, context },
+      { event: { type: 'tool_execution_start', toolCallId: 'real-call', toolName: 'read', args: {}, timestamp: 25 }, context }
+    ])
+    assert.equal(beforeRemove.length, 4)
+
+    const initialRow = liveConversationRows(
+      [],
+      { [key]: thread({ items: beforeRemove, isStreaming: true }) },
+      'E:/work/demo'
+    )[0]
+    assert.equal(initialRow.messageCount, 2)
+    assert.equal(initialRow.preview, 'first prompt')
+
+    const removeEvent = {
+      type: 'message_update' as const,
+      assistantMessageEvent: {
+        type: 'toolcall_end',
+        contentIndex: 0,
+        toolCall: { type: 'toolCall', id: 'real-call', name: 'read', arguments: { path: 'a.ts' } }
+      }
+    }
+    const finishAssistant1Event = {
+      type: 'message_end' as const,
+      message: {
+        role: 'assistant' as const,
+        content: [{ type: 'toolCall' as const, id: 'real-call', name: 'read', arguments: { path: 'a.ts' } }],
+        timestamp: 20
+      }
+    }
+    const appendAssistantEvent = {
+      type: 'message_start' as const,
+      message: { role: 'assistant' as const, content: [], timestamp: 9_999_999_999_999 }
+    }
+
+    const after =
+      mode === 'batch'
+        ? applyEventBatch(beforeRemove, [
+            { event: removeEvent, context },
+            { event: finishAssistant1Event, context },
+            { event: appendAssistantEvent, context }
+          ])
+        : applyEvent(
+            applyEvent(applyEvent(beforeRemove, removeEvent, context), finishAssistant1Event, context),
+            appendAssistantEvent,
+            context
+          )
+
+    assert.equal(after.length, 4)
+    assert.equal(changedThreadItemsFrom(after, beforeRemove), undefined)
+    const updatedRow = liveConversationRows(
+      [],
+      { [key]: thread({ items: after, isStreaming: true }) },
+      'E:/work/demo'
+    )[0]
+    assert.equal(updatedRow.messageCount, 3, `${mode}: must count appended assistant after placeholder removal`)
+    assert.equal(updatedRow.updatedAt, 9_999_999_999_999, `${mode}: must include appended assistant timestamp`)
+  }
+  resetStreamState()
 })

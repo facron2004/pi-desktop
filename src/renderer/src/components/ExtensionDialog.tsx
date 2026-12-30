@@ -361,6 +361,15 @@ export interface ExtensionDialogProps {
  * another conversation stay modal, because those are about the app rather than
  * about the box the reader is typing in.
  */
+// A conversation is its identity, not its key: a draft is promoted to its
+// session file while it runs, and a question that arrived before that keeps
+// the old key on its request. Comparing the strings alone counted one
+// conversation twice — once per key — so its own question fell back to a
+// modal over the window or lost its explicit switcher selection.
+function sameConversation(a?: string, b?: string): boolean {
+  return Boolean(a && b && (a === b || resolveThreadKey(a) === resolveThreadKey(b)))
+}
+
 export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
   const activeUiRequest = useAppStore((state) => state.uiRequest)
   const activeKey = useAppStore((state) => draftKeyOf(state))
@@ -416,13 +425,6 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
   const dockHost = useAskDockHost(dockSurface)
 
   const [selectedSessionKey, setSelectedSessionKey] = useState<string | null>(null)
-  // A conversation is its identity, not its key: a draft is promoted to its
-  // session file while it runs, and a question that arrived before that keeps
-  // the old key on its request. Comparing the strings alone counted one
-  // conversation twice — once per key — so its own question fell back to a
-  // modal over the window.
-  const sameConversation = (a?: string, b?: string): boolean =>
-    Boolean(a && b && (a === b || resolveThreadKey(a) === resolveThreadKey(b)))
   const activeSessionPending = preferredSessionKey
     ? pendingSessions.find((entry) => sameConversation(entry.sessionKey, preferredSessionKey))
     : undefined
@@ -592,7 +594,7 @@ export function ExtensionDialog({ dockBlocked = false }: ExtensionDialogProps) {
   }, [docked, isSideTarget])
 
   useEffect(() => {
-    if (selectedSessionKey && !pendingSessions.some((entry) => entry.sessionKey === selectedSessionKey)) {
+    if (selectedSessionKey && !pendingSessions.some((entry) => sameConversation(entry.sessionKey, selectedSessionKey))) {
       setSelectedSessionKey(null)
     }
   }, [selectedSessionKey, pendingSessions])

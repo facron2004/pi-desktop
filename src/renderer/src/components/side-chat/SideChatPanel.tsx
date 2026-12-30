@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useRef } from 'react'
-import { useAppStore } from '../../store/useAppStore'
+import { draftKeyOf, resolveThreadKey, useAppStore } from '../../store/useAppStore'
 import { ConversationScopeProvider } from '../../lib/conversation-scope'
 import type {
   SideChatOpenRequest,
@@ -72,42 +72,76 @@ export const SideChatPanel = memo(function SideChatPanel({
     if (!active || !request || request.seq === handledSeqRef.current) return
     handledSeqRef.current = request.seq
 
-    let cancelled = false
+    // Capture the originating Main conversation before any await so a tab
+    // hide or Main switch mid-flight never drops an accepted `/side` prompt,
+    // restores a failed one into another conversation's composer, or steals
+    // focus into a different Main conversation's Side Chat.
+    const originMainKey = draftKeyOf(useAppStore.getState())
+    let focusAllowed = true
+    const canFocusSide = (): boolean => {
+      if (!focusAllowed) return false
+      const latest = useAppStore.getState()
+      const canonicalOrigin = originMainKey ? resolveThreadKey(originMainKey) : ''
+      return !canonicalOrigin || resolveThreadKey(draftKeyOf(latest)) === canonicalOrigin
+    }
     void (async () => {
-      const resolvedKey =
-        (await ensureSideChatForActiveMain()) || useAppStore.getState().sideSessionKey
-      if (cancelled) return
+      let resolvedKey: string | undefined
+      try {
+        resolvedKey = await ensureSideChatForActiveMain()
+      } catch {
+        resolvedKey = undefined
+      }
+      if (!resolvedKey) {
+        const latest = useAppStore.getState()
+        const canonicalOrigin = originMainKey ? resolveThreadKey(originMainKey) : ''
+        const bound = canonicalOrigin
+          ? (latest.sideByMainKey[canonicalOrigin] ?? latest.sideByMainKey[originMainKey])
+          : undefined
+        const sameMain =
+          !canonicalOrigin || resolveThreadKey(draftKeyOf(latest)) === canonicalOrigin
+        resolvedKey = bound || (sameMain ? latest.sideSessionKey : undefined)
+      }
 
-      if (request.reference) {
+      if (request.reference && resolvedKey) {
         attachSideReference(request.reference as SideChatReferenceInput, resolvedKey)
       }
 
       if (request.prompt?.trim()) {
         const cleanPrompt = request.prompt.trim()
         if (request.autoSubmit) {
-          const accepted = await sendSidePrompt(cleanPrompt)
+          let accepted = false
+          if (resolvedKey) {
+            try {
+              accepted = await sendSidePrompt(cleanPrompt, { sideSessionKey: resolvedKey })
+            } catch {
+              accepted = false
+            }
+          }
           // `/side <question>` clears the main composer when the command is
           // accepted. A side chat that cannot take the prompt (Pi refuses to
-          // start, the send is cancelled) must put it back, or the only copy
-          // left is the error notice on a conversation that never ran.
-          if (!accepted && !cancelled) insertIntoComposer(cleanPrompt, 'append')
-          if (request.focus) focusSideComposer()
+          // start, the send is cancelled) must put it back into the Main
+          // conversation it came from, or the only copy left is the error
+          // notice on a conversation that never ran.
+          if (!accepted) {
+            insertIntoComposer(cleanPrompt, 'append', originMainKey || undefined)
+          }
+          if (request.focus && canFocusSide()) focusSideComposer()
           return
         }
         if (resolvedKey) {
           insertIntoComposer(cleanPrompt, 'append', resolvedKey)
         }
-        focusSideComposer()
+        if (canFocusSide()) focusSideComposer()
         return
       }
 
-      if (request.focus || request.reference) {
+      if ((request.focus || request.reference) && canFocusSide()) {
         focusSideComposer()
       }
     })()
 
     return () => {
-      cancelled = true
+      focusAllowed = false
     }
   }, [
     active,

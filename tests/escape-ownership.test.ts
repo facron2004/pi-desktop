@@ -137,12 +137,20 @@ test('Escape handlers respect IME composition, editable controls, defaultPrevent
   )
 
   const toolPanel = read('src/renderer/src/components/ToolPanel.tsx')
-  // The maximized panel restores on Escape, and leaves the key alone for an
-  // editable control — the handler now also drops a defaultPrevented or IME key
-  // and defers to Side Chat's own listeners, so the guards sit further apart.
+  // Both maximized and overlay Escape handlers share the Side Chat search and
+  // streaming guard so Escape in Side Chat stops/closes search instead of
+  // collapsing the panel.
   assert.match(
     toolPanel,
-    /if \(!maximized \|\| concealed\) return[\s\S]{0,900}?\(target\.isContentEditable \|\| \/\^\(INPUT\|TEXTAREA\|SELECT\)\$\/\.test\(target\.tagName\)\)[\s\S]{0,1400}?restorePanel\(\)/
+    /const sideChatOwnsEscape = useCallback\(\(\): boolean => \{[\s\S]{0,600}?\.thread-search[\s\S]{0,400}?sideThread\?\.isStreaming/
+  )
+  assert.match(
+    toolPanel,
+    /if \(!maximized \|\| concealed\) return[\s\S]{0,900}?\(target\.isContentEditable \|\| \/\^\(INPUT\|TEXTAREA\|SELECT\)\$\/\.test\(target\.tagName\)\)[\s\S]{0,400}?if \(sideChatOwnsEscape\(\)\) return[\s\S]{0,900}?restorePanel\(\)/
+  )
+  assert.match(
+    toolPanel,
+    /if \(!overlay \|\| maximized \|\| concealed\) return[\s\S]{0,900}?\(target\.isContentEditable \|\| \/\^\(INPUT\|TEXTAREA\|SELECT\)\$\/\.test\(target\.tagName\)\)[\s\S]{0,400}?if \(sideChatOwnsEscape\(\)\) return[\s\S]{0,900}?closeRef\.current\(\)/
   )
 
   const imageCanvas = read('src/renderer/src/components/ImageCanvas.tsx')

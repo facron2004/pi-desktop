@@ -633,3 +633,100 @@ test('Session isolation excludes _side-chats from list/search, includes in getAg
     rmSync(temp, { recursive: true, force: true })
   }
 })
+
+test('MainConversationMirror reads toolcall_start id and name from partial or event message before falling back', async () => {
+  const supervisor = new SessionSupervisor(() => new FakeRuntime())
+  const mirror = new MainConversationMirror({ supervisor })
+  const mainKey = 'draft:live-main-toolcall-start'
+
+  mirror.applyEvent(mainKey, { type: 'agent_start' })
+  mirror.applyEvent(mainKey, {
+    type: 'message_start',
+    message: { role: 'user', content: 'Inspect files and run tests', timestamp: Date.now() }
+  })
+
+  // Real Pi wire shape: no top-level id/toolName on assistantMessageEvent; id/name live on partial.content[contentIndex].
+  mirror.applyEvent(mainKey, {
+    type: 'message_update',
+    assistantMessageEvent: {
+      type: 'toolcall_start',
+      contentIndex: 1,
+      partial: {
+        role: 'assistant',
+        content: [
+          { type: 'text', text: 'Checking files...' },
+          { type: 'toolCall', id: 'call_from_partial', name: 'read', arguments: {} }
+        ]
+      }
+    }
+  })
+  const partialView = await mirror.inspectConversation(mainKey, { view: 'tool', toolCallId: 'call_from_partial' })
+  assert.equal(partialView.details.toolName, 'read')
+  assert.equal(partialView.details.status, 'proposed')
+
+  // Subsequent toolcall_end with the same id updates the same entry without creating a duplicate.
+  mirror.applyEvent(mainKey, {
+    type: 'message_update',
+    assistantMessageEvent: {
+      type: 'toolcall_end',
+      contentIndex: 1,
+      toolCall: { id: 'call_from_partial', name: 'read', arguments: { path: 'src/main/ipc.ts' } }
+    }
+  })
+  const afterEnd = await mirror.inspectConversation(mainKey, { view: 'tool', toolCallId: 'call_from_partial' })
+  assert.equal(afterEnd.details.toolName, 'read')
+  assert.match(afterEnd.text, /src\/main\/ipc\.ts/)
+
+  // Fallback to event.message.content[contentIndex] when partial is omitted.
+  mirror.applyEvent(mainKey, {
+    type: 'message_update',
+    message: {
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'call_from_message', name: 'bash', arguments: {} }]
+    },
+    assistantMessageEvent: {
+      type: 'toolcall_start',
+      contentIndex: 0
+    }
+  })
+  const messageView = await mirror.inspectConversation(mainKey, { view: 'tool', toolCallId: 'call_from_message' })
+  assert.equal(messageView.details.toolName, 'bash')
+  assert.equal(messageView.details.status, 'proposed')
+
+  // Fallback to payload.id/payload.toolName when content[contentIndex] is not a toolCall.
+  mirror.applyEvent(mainKey, {
+    type: 'message_update',
+    assistantMessageEvent: {
+      type: 'toolcall_start',
+      contentIndex: 0,
+      id: 'call_from_fallback',
+      toolName: 'edit',
+      partial: { role: 'assistant', content: [{ type: 'text', text: 'Not a tool call' }] }
+    }
+  })
+  const fallbackView = await mirror.inspectConversation(mainKey, { view: 'tool', toolCallId: 'call_from_fallback' })
+  assert.equal(fallbackView.details.toolName, 'edit')
+  assert.equal(fallbackView.details.status, 'proposed')
+
+  // Omitting contentIndex must NOT default to content[0]; it must fall back to sub.id/sub.toolName.
+  mirror.applyEvent(mainKey, {
+    type: 'message_update',
+    assistantMessageEvent: {
+      type: 'toolcall_start',
+      id: 'call_without_index',
+      toolName: 'grep',
+      partial: {
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: 'wrong_slot_0', name: 'bash', arguments: {} }]
+      }
+    }
+  })
+  const omittedIndexView = await mirror.inspectConversation(mainKey, { view: 'tool', toolCallId: 'call_without_index' })
+  assert.equal(omittedIndexView.details.toolName, 'grep')
+  assert.equal(omittedIndexView.details.status, 'proposed')
+  const wrongSlotView = await mirror.inspectConversation(mainKey, { view: 'tool', toolCallId: 'wrong_slot_0' })
+  assert.equal(wrongSlotView.details.toolName, undefined)
+
+  mirror.dispose()
+  await supervisor.stop()
+})

@@ -365,6 +365,22 @@ export const ToolPanel = memo(function ToolPanel({
     }
   }, [menu])
 
+  // Side Chat's own conversation search and live-run Escape stop handlers
+  // sit on the window too (mounted after ToolPanel); leave Escape to them
+  // while focus is in Side Chat and either is active.
+  const sideChatOwnsEscape = useCallback((): boolean => {
+    const inSidePanel = Boolean(
+      document.activeElement?.closest('[data-conversation-surface="side"]')
+    )
+    if (!inSidePanel) return false
+    if (panelRef.current?.querySelector('[data-conversation-surface="side"] .thread-search')) {
+      return true
+    }
+    const state = useAppStore.getState()
+    const sideThread = state.sideSessionKey ? state.threads[state.sideSessionKey] : undefined
+    return Boolean(sideThread?.isStreaming)
+  }, [])
+
   // A maximized panel covers the conversation, so it has to answer to the
   // keyboard as well: Escape leaves the maximized state and gives the reading
   // surface back. Anything that owns Escape (a dialog, a menu, the lightbox,
@@ -384,20 +400,7 @@ export const ToolPanel = memo(function ToolPanel({
         target instanceof HTMLElement &&
         (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))
       ) return
-      // Side Chat's own conversation search and live-run Escape stop handlers
-      // sit on the window too (mounted after ToolPanel); leave Escape to them
-      // while focus is in Side Chat and either is active.
-      const inSidePanel = Boolean(
-        document.activeElement?.closest('[data-conversation-surface="side"]')
-      )
-      if (inSidePanel) {
-        if (panelRef.current?.querySelector('[data-conversation-surface="side"] .thread-search')) {
-          return
-        }
-        const state = useAppStore.getState()
-        const sideThread = state.sideSessionKey ? state.threads[state.sideSessionKey] : undefined
-        if (sideThread?.isStreaming) return
-      }
+      if (sideChatOwnsEscape()) return
       if (document.querySelector('.modal-layer, .popover, .tool-tab-menu, .lightbox-layer, .mermaid-layer, .search-dialog-layer')) return
       // Leaving the maximized state consumes the key: the composer stops a run
       // on any Escape that nobody marked, and both listeners sit on the window.
@@ -406,11 +409,12 @@ export const ToolPanel = memo(function ToolPanel({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [maximized, concealed, restorePanel])
+  }, [maximized, concealed, restorePanel, sideChatOwnsEscape])
 
   // The overlay panel used to close from the dialog hook's capture listener,
   // which ran before a find box inside it could see Escape. It handles the key
-  // itself now, and leaves it alone while an editable control is focused.
+  // itself now, and leaves it alone while an editable control or Side Chat's
+  // own search/live run owns Escape.
   const closeRef = useRef(onClose)
   closeRef.current = onClose
   useEffect(() => {
@@ -427,6 +431,7 @@ export const ToolPanel = memo(function ToolPanel({
         target instanceof HTMLElement &&
         (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))
       ) return
+      if (sideChatOwnsEscape()) return
       if (document.querySelector('.modal-layer, .popover, .tool-tab-menu, .lightbox-layer, .mermaid-layer, .search-dialog-layer')) return
       // Closing the drawer consumes the key too; without this the composer's
       // stop handler would also fire on the same press.
@@ -435,7 +440,7 @@ export const ToolPanel = memo(function ToolPanel({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [overlay, maximized, concealed])
+  }, [overlay, maximized, concealed, sideChatOwnsEscape])
 
   const openView = useCallback(
     (next: Exclude<ToolPanelView, 'start'>) => {

@@ -137,8 +137,8 @@ export const ToolResultPanel = memo(function ToolResultPanel({
   const shellCommand =
     item.toolName === 'bash' || item.toolName === 'powershell' ? String(item.args?.command ?? '') : ''
   const shellCommandLines = useMemo(
-    () => (open && shellCommand ? countLines(shellCommand) : 0),
-    [open, shellCommand]
+    () => (shown && shellCommand ? countLines(shellCommand) : 0),
+    [shown, shellCommand]
   )
   const fileName = basename(String(item.args?.path ?? ''))
   const language = languageOf(fileName)

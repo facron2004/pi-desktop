@@ -951,3 +951,69 @@ test('stream state table bounds idle per-thread states via LRU without dropping 
   assert.equal(restarted.sequence, 1)
   resetStreamState()
 })
+
+test('real pi-ai toolcall_start extracts id and toolName from partial.content[contentIndex] without creating ghost nodes', () => {
+  resetStreamState()
+  const context = contextOf('thread-real-pi-ai-toolcall')
+
+  const partialMessage = {
+    role: 'assistant' as const,
+    content: [
+      { type: 'text' as const, text: 'Let me check.' },
+      { type: 'toolCall' as const, id: 'toolu_01RealCall', name: 'read', arguments: {} }
+    ],
+    timestamp: 10
+  }
+  const proposed = normalizeOne(
+    update({
+      type: 'toolcall_start',
+      contentIndex: 1,
+      partial: partialMessage
+    }),
+    context
+  )
+  assert.equal(proposed.type, 'tool.proposed')
+  assert.equal(proposed.toolCallId, 'toolu_01RealCall')
+  assert.equal(proposed.type === 'tool.proposed' && proposed.toolName, 'read')
+
+  const delta = normalizeOne(
+    update({
+      type: 'toolcall_delta',
+      contentIndex: 1,
+      delta: '{"path":"README.md"}',
+      partial: partialMessage
+    }),
+    context
+  )
+  assert.equal(delta.type, 'tool.args')
+  assert.equal(delta.toolCallId, 'toolu_01RealCall')
+  assert.equal(delta.type === 'tool.args' && delta.toolName, 'read')
+
+  const end = normalizeOne(
+    update({
+      type: 'toolcall_end',
+      contentIndex: 1,
+      toolCall: { id: 'toolu_01RealCall', name: 'read', arguments: { path: 'README.md' } },
+      partial: partialMessage
+    }),
+    context
+  )
+  assert.equal(end.type, 'tool.args')
+  assert.equal(end.toolCallId, 'toolu_01RealCall')
+  assert.equal(end.type === 'tool.args' && end.complete, true)
+
+  // Also verify event.message fallback when payload.partial is omitted.
+  resetStreamState()
+  const fromMessage = normalizeOne(
+    {
+      type: 'message_update',
+      message: partialMessage,
+      assistantMessageEvent: { type: 'toolcall_start', contentIndex: 1 }
+    },
+    context
+  )
+  assert.equal(fromMessage.type, 'tool.proposed')
+  assert.equal(fromMessage.toolCallId, 'toolu_01RealCall')
+  assert.equal(fromMessage.type === 'tool.proposed' && fromMessage.toolName, 'read')
+  resetStreamState()
+})

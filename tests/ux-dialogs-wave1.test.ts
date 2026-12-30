@@ -812,4 +812,17 @@ test('desktop UI P1/P2 audit fixes hold across modals, settings, panels, chat, a
   assert.match(plugins, /const browserGenRef = useRef\(0\)/)
   assert.match(plugins, /if \(browserMutatingRef\.current > 0 \|\| browserGenRef\.current !== gen\) return/)
   assert.match(plugins, /browserStatus\.error \? t\(browserStatus\.error\) : t\('Not connected'\)/)
+
+  // Round 2 P2 #10: ExtensionDialog keeps selectedSessionKey across draft promotion via sameConversation,
+  // and ToolResultPanel gates shellCommandLines on shown (open || exiting) to avoid closing-fade Shiki flash.
+  const extensionDialog = read('src/renderer/src/components/ExtensionDialog.tsx')
+  assert.match(
+    extensionDialog,
+    /if \(selectedSessionKey && !pendingSessions\.some\(\(entry\) => sameConversation\(entry\.sessionKey, selectedSessionKey\)\)\)/
+  )
+  const toolResultPanel = read('src/renderer/src/components/conversation/ToolResultPanel.tsx')
+  assert.match(
+    toolResultPanel,
+    /const shellCommandLines = useMemo\(\s*\(\) => \(shown && shellCommand \? countLines\(shellCommand\) : 0\),\s*\[shown, shellCommand\]\s*\)/
+  )
 })

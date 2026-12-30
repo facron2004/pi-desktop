@@ -8,6 +8,7 @@ import {
   applyEventBatch,
   applyEvents,
   applyStreamEvent,
+  changedThreadItemsFrom,
   indexedToolPosition,
   itemsFromMessages,
   lastAssistantText,
@@ -1263,4 +1264,199 @@ test('StreamingText releases tail caches when a block settles or unmounts', asyn
   assert.match(source, /releaseTailCache/)
   assert.match(source, /if \(!revealing && \(revealKey !== undefined \|\| usedTailCacheRef\.current\)\)[\s\S]{0,120}releaseTailCache\(revealKey\)/)
   assert.match(source, /\(\) => \(\) => \{[\s\S]{0,140}releaseTailCache\(revealKey\)/)
+})
+
+test('real upstream pi-ai toolcall_start produces one ToolItem with no orphaned proposed ghost', () => {
+  resetStreamState()
+  const ctx = { sessionKey: 'real-pi-ai-live', runId: 'run-1', turnId: 'turn-1' }
+  const partial = {
+    role: 'assistant' as const,
+    content: [
+      { type: 'toolCall' as const, id: 'toolu_01Read', name: 'read', arguments: {} }
+    ],
+    timestamp: 2
+  }
+  const items = applyEvents(
+    [],
+    [
+      userEvent('inspect file'),
+      userEnd('inspect file'),
+      assistantStart(),
+      // Real pi-ai toolcall_start carries no top-level `id` or `toolName`.
+      update({ type: 'toolcall_start', contentIndex: 0, partial }),
+      update({ type: 'toolcall_delta', contentIndex: 0, delta: '{"path":"src/a.ts"}', partial }),
+      update({
+        type: 'toolcall_end',
+        contentIndex: 0,
+        toolCall: { type: 'toolCall', id: 'toolu_01Read', name: 'read', arguments: { path: 'src/a.ts' } },
+        partial
+      }),
+      {
+        type: 'tool_execution_start',
+        toolCallId: 'toolu_01Read',
+        toolName: 'read',
+        args: { path: 'src/a.ts' }
+      },
+      {
+        type: 'tool_execution_end',
+        toolCallId: 'toolu_01Read',
+        toolName: 'read',
+        args: { path: 'src/a.ts' },
+        result: { content: [{ type: 'text', text: 'contents' }] },
+        isError: false
+      },
+      assistantEnd([
+        { type: 'toolCall', id: 'toolu_01Read', name: 'read', arguments: { path: 'src/a.ts' } }
+      ])
+    ],
+    ctx
+  )
+
+  const toolItems = tools(items)
+  assert.equal(toolItems.length, 1, 'must not strand an extra ghost proposed ToolItem')
+  assert.equal(toolItems[0]?.toolCallId, 'toolu_01Read')
+  assert.equal(toolItems[0]?.toolName, 'read')
+  assert.equal(toolItems[0]?.status, 'ok')
+  assert.deepEqual(toolItems[0]?.args, { path: 'src/a.ts' })
+  assert.equal(toolItems.filter((item) => item.status === 'proposed').length, 0)
+  resetStreamState()
+})
+
+test('tool.args rekeys or removes synthetic proposed placeholders while preserving first-appearance order', () => {
+  resetStreamState()
+  const ctx = { sessionKey: 'placeholder-rekey-order', runId: 'run-1', turnId: 'turn-1' }
+
+  // Case 1: Two tool calls start; the first lacks an id in toolcall_start so it gets a
+  // synthetic placeholder. When toolcall_end resolves its real id after the second call
+  // appeared, it must be rekeyed in place before the second call with zero ghost items.
+  let items = applyEvents(
+    [],
+    [
+      userEvent('run two tools'),
+      assistantStart(),
+      update({ type: 'toolcall_start', contentIndex: 0 }),
+      update({
+        type: 'toolcall_start',
+        contentIndex: 1,
+        partial: {
+          role: 'assistant',
+          content: [
+            { type: 'toolCall', id: '', name: '', arguments: {} },
+            { type: 'toolCall', id: 'real-call-2', name: 'grep', arguments: {} }
+          ],
+          timestamp: 2
+        }
+      })
+    ],
+    ctx
+  )
+  assert.equal(tools(items).length, 2)
+  const firstPlaceholderOrder = tools(items)[0].order
+
+  items = applyEvents(
+    items,
+    [
+      update({
+        type: 'toolcall_end',
+        contentIndex: 0,
+        toolCall: { type: 'toolCall', id: 'real-call-1', name: 'read', arguments: { path: 'a.ts' } }
+      }),
+      update({
+        type: 'toolcall_end',
+        contentIndex: 1,
+        toolCall: { type: 'toolCall', id: 'real-call-2', name: 'grep', arguments: { pattern: 'x' } }
+      }),
+      { type: 'tool_execution_start', toolCallId: 'real-call-1', toolName: 'read', args: { path: 'a.ts' } },
+      { type: 'tool_execution_end', toolCallId: 'real-call-1', toolName: 'read', result: 'ok', isError: false },
+      { type: 'tool_execution_start', toolCallId: 'real-call-2', toolName: 'grep', args: { pattern: 'x' } },
+      { type: 'tool_execution_end', toolCallId: 'real-call-2', toolName: 'grep', result: 'ok', isError: false }
+    ],
+    ctx
+  )
+
+  const afterRekey = tools(items)
+  assert.deepEqual(afterRekey.map((item) => item.toolCallId), ['real-call-1', 'real-call-2'])
+  assert.equal(afterRekey[0].order, firstPlaceholderOrder, 'rekeying preserves first-appearance order')
+  assert.deepEqual(afterRekey.map((item) => item.status), ['ok', 'ok'])
+
+  // Case 2: Out-of-order execution (tool_execution_start or tool_execution_end arrives
+  // before toolcall_end resolves a synthetic placeholder) removes the superseded placeholder.
+  for (const finishedEarly of [false, true]) {
+    resetStreamState()
+    const oooCtx = { sessionKey: `placeholder-ooo-${finishedEarly}`, runId: 'run-2', turnId: 'turn-2' }
+    const oooItems = applyEvents(
+      [],
+      [
+        userEvent('early exec'),
+        assistantStart(),
+        update({ type: 'toolcall_start', contentIndex: 0 }),
+        { type: 'tool_execution_start', toolCallId: 'real-early', toolName: 'edit', args: {} },
+        ...(finishedEarly
+          ? [{ type: 'tool_execution_end', toolCallId: 'real-early', toolName: 'edit', result: 'saved', isError: false }]
+          : []),
+        update({
+          type: 'toolcall_end',
+          contentIndex: 0,
+          toolCall: { type: 'toolCall', id: 'real-early', name: 'edit', arguments: { path: 'b.ts' } }
+        })
+      ],
+      oooCtx
+    )
+    const oooTools = tools(oooItems)
+    assert.equal(oooTools.length, 1, `early=${finishedEarly} must remove superseded placeholder`)
+    assert.equal(oooTools[0].toolCallId, 'real-early')
+    assert.equal(oooTools[0].status, finishedEarly ? 'ok' : 'running')
+    assert.deepEqual(oooTools[0].args, { path: 'b.ts' })
+  }
+  resetStreamState()
+})
+
+test('removing a superseded tool placeholder breaks threadItemsChanges lineage in both single-event and batch paths', () => {
+  for (const mode of ['single', 'batch'] as const) {
+    resetStreamState()
+    const ctx = { sessionKey: `placeholder-lineage-${mode}`, runId: 'run-lineage', turnId: 'turn-1' }
+    const beforeRemove = applyEvents(
+      [],
+      [
+        userEvent('early exec'),
+        assistantStart(),
+        update({ type: 'toolcall_start', contentIndex: 0 }),
+        { type: 'tool_execution_start', toolCallId: 'real-early', toolName: 'edit', args: {} }
+      ],
+      ctx
+    )
+    assert.equal(beforeRemove.length, 4)
+
+    const resolvePlaceholder = update({
+      type: 'toolcall_end',
+      contentIndex: 0,
+      toolCall: { type: 'toolCall', id: 'real-early', name: 'edit', arguments: { path: 'c.ts' } }
+    })
+    const finishAssistant1 = assistantEnd([
+      { type: 'toolCall', id: 'real-early', name: 'edit', arguments: { path: 'c.ts' } }
+    ])
+    const appendAssistant: PiEvent = {
+      type: 'message_start',
+      message: { role: 'assistant', content: [], timestamp: 50 }
+    }
+
+    if (mode === 'single') {
+      const afterRemove = applyEvent(beforeRemove, resolvePlaceholder, ctx)
+      assert.equal(afterRemove.length, 3)
+      assert.equal(changedThreadItemsFrom(afterRemove, beforeRemove), undefined)
+      const afterEnd = applyEvent(afterRemove, finishAssistant1, ctx)
+      const afterAppend = applyEvent(afterEnd, appendAssistant, ctx)
+      assert.equal(afterAppend.length, 4)
+      assert.equal(changedThreadItemsFrom(afterAppend, beforeRemove), undefined)
+    } else {
+      const afterBatch = applyEvents(
+        beforeRemove,
+        [resolvePlaceholder, finishAssistant1, appendAssistant],
+        ctx
+      )
+      assert.equal(afterBatch.length, 4)
+      assert.equal(changedThreadItemsFrom(afterBatch, beforeRemove), undefined)
+    }
+  }
+  resetStreamState()
 })
