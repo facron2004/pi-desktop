@@ -16,7 +16,12 @@ const read = (file: string) => readFileSync(path.resolve(process.cwd(), file), '
 
 test('both install confirmations carry the source as their detail', () => {
   const marketplace = read('src/renderer/src/components/Marketplace.tsx')
-  assert.match(marketplace, /title=\{t\('Install \{name\}\?'\)\.replace\('\{name\}', pendingInstall\.name\)\}/)
+  // The name goes in through a replacer function, so a package name holding
+  // `$&` or `$1` cannot rewrite the sentence around it.
+  assert.match(
+    marketplace,
+    /title=\{t\('Install \{name\}\?'\)\.replace\('\{name\}', \(\) => pendingInstall\.name\)\}/
+  )
   assert.match(marketplace, /detail=\{pendingInstall\.install\}/)
 
   const manager = read('src/renderer/src/components/ResourceManager.tsx')

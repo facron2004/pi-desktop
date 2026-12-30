@@ -41,6 +41,7 @@ import {
   restoreDownloadedAppUpdate,
   restorePersistedAppUpdate,
   restoreUpdateCheckStamps,
+  resetUpdateCheckClocks,
   startAppUpdateDownload,
   subscribeAppUpdateCheck,
   subscribeAvailableAppUpdate,
@@ -1155,6 +1156,10 @@ test('the automatic check schedule is seeded from the stamps a launch kept', asy
     })
   })
   try {
+    // The clocks are module state and only ever move forward, so a test that ran
+    // earlier in this suite has already answered a check. Start from nothing, or
+    // the seeded stamp below cannot be the reading.
+    resetUpdateCheckClocks()
     await restoreUpdateCheckStamps()
     assert.equal(appUpdateCheckedAt(), app, 'the app check was not seeded')
     assert.equal(piCliUpdateCheckedAt(), piCli, 'the CLI check was not seeded')

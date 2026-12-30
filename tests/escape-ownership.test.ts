@@ -133,13 +133,16 @@ test('Escape handlers respect IME composition, editable controls, defaultPrevent
   )
   assert.match(
     sidebar,
-    /className="session-item__input"[\s\S]{0,500}?if \(event\.key === 'Escape'\) \{[\s\S]{0,220}?event\.preventDefault\(\)\s*if \(renamingBusy\) return/
+    /className="session-item__input"[\s\S]{0,1400}?if \(event\.key === 'Escape'\) \{[\s\S]{0,260}?event\.preventDefault\(\)\s*if \(renamingBusy\) return/
   )
 
   const toolPanel = read('src/renderer/src/components/ToolPanel.tsx')
+  // The maximized panel restores on Escape, and leaves the key alone for an
+  // editable control — the handler now also drops a defaultPrevented or IME key
+  // and defers to Side Chat's own listeners, so the guards sit further apart.
   assert.match(
     toolPanel,
-    /if \(!maximized \|\| concealed\) return[\s\S]{0,360}?\(target\.isContentEditable \|\| \/\^\(INPUT\|TEXTAREA\|SELECT\)\$\/\.test\(target\.tagName\)\)[\s\S]{0,600}?restorePanel\(\)/
+    /if \(!maximized \|\| concealed\) return[\s\S]{0,900}?\(target\.isContentEditable \|\| \/\^\(INPUT\|TEXTAREA\|SELECT\)\$\/\.test\(target\.tagName\)\)[\s\S]{0,1400}?restorePanel\(\)/
   )
 
   const imageCanvas = read('src/renderer/src/components/ImageCanvas.tsx')
@@ -160,10 +163,12 @@ test('Escape handlers respect IME composition, editable controls, defaultPrevent
   )
 
   for (const [file, pattern] of [
-    ['src/renderer/src/components/ReviewView.tsx', /ref=\{filterInputRef\}[\s\S]{0,260}?if \(event\.nativeEvent\.isComposing \|\| event\.nativeEvent\.keyCode === 229\) return\s*if \(event\.key === 'Escape'\)/],
-    ['src/renderer/src/components/CommitDetailDialog.tsx', /ref=\{filterInputRef\}[\s\S]{0,320}?if \(event\.nativeEvent\.isComposing \|\| event\.nativeEvent\.keyCode === 229\) return[\s\S]{0,200}?if \(event\.key !== 'Escape' \|\| !filter\) return/],
-    ['src/renderer/src/components/ScheduledTasksDialog.tsx', /ref=\{searchInputRef\}[\s\S]{0,260}?if \(event\.nativeEvent\.isComposing \|\| event\.nativeEvent\.keyCode === 229\) return[\s\S]{0,260}?if \(event\.key !== 'Escape' \|\| !search\) return/],
-    ['src/renderer/src/components/Marketplace.tsx', /ref=\{searchInputRef\}[\s\S]{0,260}?if \(event\.nativeEvent\.isComposing \|\| event\.nativeEvent\.keyCode === 229\) return[\s\S]{0,260}?if \(event\.key !== 'Escape' \|\| !query\) return/]
+    // Each search box carries a placeholder and an aria-label beside its ref, so
+    // the guard sits a few hundred characters after the attribute.
+    ['src/renderer/src/components/ReviewView.tsx', /ref=\{filterInputRef\}[\s\S]{0,460}?if \(event\.nativeEvent\.isComposing \|\| event\.nativeEvent\.keyCode === 229\) return\s*if \(event\.key === 'Escape'\)/],
+    ['src/renderer/src/components/CommitDetailDialog.tsx', /ref=\{filterInputRef\}[\s\S]{0,460}?if \(event\.nativeEvent\.isComposing \|\| event\.nativeEvent\.keyCode === 229\) return[\s\S]{0,400}?if \(event\.key !== 'Escape' \|\| !filter\) return/],
+    ['src/renderer/src/components/ScheduledTasksDialog.tsx', /ref=\{searchInputRef\}[\s\S]{0,460}?if \(event\.nativeEvent\.isComposing \|\| event\.nativeEvent\.keyCode === 229\) return[\s\S]{0,400}?if \(event\.key !== 'Escape' \|\| !search\) return/],
+    ['src/renderer/src/components/Marketplace.tsx', /ref=\{searchInputRef\}[\s\S]{0,460}?if \(event\.nativeEvent\.isComposing \|\| event\.nativeEvent\.keyCode === 229\) return[\s\S]{0,400}?if \(event\.key !== 'Escape' \|\| !query\) return/]
   ] as const) {
     assert.match(read(file), pattern, `${file} is missing an IME guard on Escape`)
   }

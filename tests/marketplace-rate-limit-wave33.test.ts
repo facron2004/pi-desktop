@@ -47,6 +47,6 @@ test('both catalog failure paths describe the error before showing it', () => {
   assert.match(marketplace, /setError\(describeMarketplaceError\(errorMessage\(cause\)\)\)/)
   assert.match(
     marketplace,
-    /truncateOutput\(describeMarketplaceError\(errorMessage\(cause\)\)\)/
+    /truncateOutput\(t\(describeMarketplaceError\(errorMessage\(cause\)\)\)\)/
   )
 })

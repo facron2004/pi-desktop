@@ -73,10 +73,20 @@ test('the main process validates the name, bounds the reading and caches it', ()
 
 test('a superseded append cannot leave the footer loading', () => {
   const marketplace = read('src/renderer/src/components/Marketplace.tsx')
-  assert.match(marketplace, /if \(append\) setLoadingMore\(false\)/)
+  // Two requests can overlap: an append, then a search that supersedes it. The
+  // search clears the footer itself when it starts — its results replace the
+  // append's, so the footer must not keep saying "Loading…" — and the request
+  // that lost the race must not clear it for the one that won, or a newer
+  // append's spinner disappears under it.
+  assert.match(marketplace, /if \(append\) setLoadingMore\(true\)\s*else \{[\s\S]{0,260}?setLoadingMore\(false\)/)
+  assert.match(
+    marketplace,
+    /finally \{\s*if \(append && seq === requestSeq\.current\) setLoadingMore\(false\)/
+  )
   assert.doesNotMatch(
     marketplace,
-    /if \(append && seq === requestSeq\.current\) setLoadingMore\(false\)/
+    /if \(append\) setLoadingMore\(false\)/,
+    'a superseded append clears the footer the newer request owns'
   )
 })
 

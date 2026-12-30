@@ -401,9 +401,13 @@ function invalidateGitReadCache(root: string): void {
     inFlightLineCounts.delete(readKey)
     inFlightBranches.delete(readKey)
     statusFilesCache.delete(readKey)
-    branchesCache.delete(readKey)
-    graphCache.delete(readKey)
-    logCache.delete(readKey)
+    // The three history caches are *not* dropped. Each is keyed by a refs
+    // signature (`logSignature`: HEAD, packed-refs and the branch ref) and
+    // re-checks it on every read, so a mutation cannot make one stale — and
+    // staging is not history. Dropping them here made a re-opened history or
+    // branch dialog pay a git process after every `git add`, which is the one
+    // thing their signatures exist to avoid. The generation bump above still
+    // discards a read that was already in flight when the mutation started.
     gitDirCache.delete(readKey)
   }
   clearPrefixedFlights(inFlightFileDiff, key)

@@ -629,6 +629,21 @@ let lastPiCliCheckAt = 0
 let appCheckRetryAt = 0
 let piCliCheckRetryAt = 0
 
+/**
+ * Forget when each check last answered.
+ *
+ * The clocks are module state and outlive one test, and `restoreUpdateCheckStamps`
+ * only ever raises them — a check that has answered is never moved backwards. A
+ * suite that seeds its clock from a launch's stamps has to clear them first, or a
+ * test that ran earlier keeps the newer reading.
+ */
+export function resetUpdateCheckClocks(): void {
+  lastAppCheckAt = 0
+  lastPiCliCheckAt = 0
+  appCheckRetryAt = 0
+  piCliCheckRetryAt = 0
+}
+
 /** When the app-release check last answered, in `Date.now()` milliseconds. */
 export function appUpdateCheckedAt(): number {
   return lastAppCheckAt

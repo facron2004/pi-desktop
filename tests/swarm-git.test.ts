@@ -90,8 +90,11 @@ test('a verification check runs in a plain environment, not this test run\'s', (
   // without running, and a tree it was meant to dirty stays clean. The check
   // must therefore drop the variable before it spawns the command.
   const source = readFileSync(path.resolve(process.cwd(), 'src', 'main', 'pi', 'swarm-git.ts'), 'utf8')
-  assert.match(source, /delete checkEnv\.NODE_TEST_CONTEXT;/)
-  assert.match(source, /spawn\(command, \{[^}]*env: checkEnv/)
+  // The check runs with the bridge's environment stripped, and the marker is
+  // dropped from that copy.
+  assert.match(source, /const env = stripBridgeEnv\(process\.env\);\s*delete env\.NODE_TEST_CONTEXT;/)
+  // ...and the spawn is handed that cleaned copy.
+  assert.match(source, /spawn\(command, \{[^}]*\benv\b/)
 })
 
 test('parallel workers commit separately, reuse a checkout and only publish the reviewed and tested combination', async t => {

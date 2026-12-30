@@ -216,7 +216,9 @@ test('ImageViewer supports drag-pan, wheel zoom, Copy image, activeMeta fallback
 
   assert.match(tsx, /draggable=\{false\}/)
   assert.match(tsx, /onPointerDown=/)
-  assert.match(tsx, /onWheel=/)
+  // The wheel is listened to on the stage node itself, so it can be
+  // non-passive and stop the page from scrolling under the picture.
+  assert.match(tsx, /addEventListener\('wheel', onWheel, \{ passive: false \}\)/)
   assert.match(tsx, /new ClipboardItem\(\{ 'image\/png': blob \}\)/)
   assert.match(tsx, /const activeMeta: ProjectImage \| null =[\s\S]{0,120}?activeInfo \?\?/)
   assert.match(tsx, /loadingImage \?/)

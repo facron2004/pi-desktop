@@ -38,6 +38,23 @@ const whoami = path.join(system32, 'whoami.exe')
 const icacls = path.join(system32, 'icacls.exe')
 
 /**
+ * Whether this machine can run the ACL tools at all.
+ *
+ * `icacls` is a privileged tool: an agent sandbox can refuse to start it, and a
+ * test that then throws from inside the repair says "the repair is broken" when
+ * the truth is "this machine cannot ask". Reported as a skip rather than a pass,
+ * so the difference stays visible.
+ */
+function aclToolsAvailable(): boolean {
+  try {
+    execFileSync(icacls, ['/?'], { stdio: 'ignore' })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
  * The folder the mocked `app.getPath('userData')` points at.
  *
  * It is created rather than assumed: a clean CI runner has no `C:\tmp`, and the
@@ -128,8 +145,9 @@ test('Windows ACL validation allowlists exact principals instead of substring ma
   assert.equal(windowsUserDataAclSecure(secured.replace('(OI)(CI)(F)', '(I)(OI)(CI)(F)'), account, sid), false)
 })
 
-test('Windows user-data ACL repair removes an extra Everyone full-control ACE', () => {
+test('Windows user-data ACL repair removes an extra Everyone full-control ACE', (t) => {
   if (process.platform !== 'win32') return
+  if (!aclToolsAvailable()) return t.skip('this machine cannot run icacls')
   const directory = mkdtempSync(path.join(tmpdir(), 'pi-user-data-acl-extra-principal-'))
   try {
     const identity = execFileSync(whoami, ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' })
@@ -178,8 +196,9 @@ test('the asynchronous user-data security refuses a filesystem root', async () =
   assert.equal(await secureUserDataDirectoryAsync(path.parse(path.resolve('/')).root), false)
 })
 
-test('the asynchronous Windows user-data check repairs an unsafe root ACL', async () => {
+test('the asynchronous Windows user-data check repairs an unsafe root ACL', async (t) => {
   if (process.platform !== 'win32') return
+  if (!aclToolsAvailable()) return t.skip('this machine cannot run icacls')
   const directory = mkdtempSync(path.join(tmpdir(), 'pi-user-data-acl-async-'))
   try {
     const identity = execFileSync(whoami, ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' })

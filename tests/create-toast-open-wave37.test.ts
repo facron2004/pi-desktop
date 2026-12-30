@@ -20,7 +20,10 @@ test('the create toast offers Open on the file it wrote', () => {
   assert.match(marketplace, /showToast\('success', t\('Created'\), path, path\)/)
   assert.match(marketplace, /aria-label=\{t\('Open the created file'\)\}/)
   assert.match(marketplace, /window\.pi\.shell\n?\s*\.openPath\(target\)/)
-  assert.match(marketplace, /showToast\('error', t\('Could not open the created file'\), failure\)/)
+  // The detail is translated as well as the title: a provider's failure text
+  // reaches the toast through `t`, which passes anything it does not know
+  // through unchanged.
+  assert.match(marketplace, /showToast\('error', t\('Could not open the created file'\), t\(failure\)\)/)
 
   const css = read('src/renderer/src/styles/marketplace.css')
   assert.match(css, /\.marketplace-toast__open \{\n\s+flex: 0 0 auto;\n\s+align-self: center;/)

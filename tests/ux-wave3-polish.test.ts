@@ -207,7 +207,9 @@ test('Wave 3 layout polish keeps 24px links, button-scoped hover, badge wrap, an
   const marketplaceCss = read('src/renderer/src/styles/marketplace.css')
   assert.match(extractBlock(marketplaceCss, 'button.marketplace-card__repo {'), /cursor:\s*pointer;/)
   const repoHover = extractBlock(marketplaceCss, 'button.marketplace-card__repo:hover {')
-  assert.match(repoHover, /color:\s*var\(--accent\);/)
+  // A link's ink is the readable accent, not the raw brand colour: the pair is
+  // derived so the text clears AA on both canvases.
+  assert.match(repoHover, /color:\s*var\(--accent-text\);/)
   assert.match(repoHover, /text-decoration:\s*underline;/)
   assert.doesNotMatch(marketplaceCss, /(^|[\s,}])\.marketplace-card__repo:hover\b/m)
 

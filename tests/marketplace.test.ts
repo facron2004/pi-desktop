@@ -245,7 +245,9 @@ describe('marketplace cache hardening and managed workspace reset', () => {
       writeFileSync(path.join(workspace, '.pi', 'settings.json'), JSON.stringify({ packages: ['npm:demo-pkg'] }))
       process.env.PI_CODING_AGENT_DIR = agentDir
 
-      const withProject = await listManagedPackages({ cwd: workspace })
+      // A project's own settings are read only when the project is trusted; the
+      // listing without it is the user-scope one.
+      const withProject = await listManagedPackages({ cwd: workspace, trustProject: true })
       assert.ok(withProject.some((pkg) => pkg.id === 'project:npm:demo-pkg'))
 
       // Switching to projectless chat clears managedWorkspacePath.
@@ -407,7 +409,7 @@ describe('local resources without a package entry', () => {
       )
       process.env.PI_CODING_AGENT_DIR = agentDirectory
 
-      const rows = await listManagedPackages({ cwd: workspace })
+      const rows = await listManagedPackages({ cwd: workspace, trustProject: true })
       const local = rows.filter((row) => row.local)
 
       const extension = local.filter((row) => row.name === 'local-tool')
@@ -531,7 +533,7 @@ describe('listInstalledMarketplaceIds', () => {
       )
 
       process.env.PI_CODING_AGENT_DIR = agentDirectory
-      const keys = await listInstalledMarketplaceIds({ cwd: workspace })
+      const keys = await listInstalledMarketplaceIds({ cwd: workspace, trustProject: true })
       assert.ok(keys.includes('npm:pi-web-access'))
       assert.ok(keys.includes('pi-web-access'))
       // The bundled snapshot still knows this package as `owner/repo`.

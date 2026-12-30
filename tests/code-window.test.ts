@@ -76,7 +76,7 @@ test('FileViewer jumpRevealTarget expands code window on Go to line and Ask Pi i
   assert.match(viewer, /function formatLineRangeSuffix\(/)
   assert.match(
     viewer,
-    /const target = selectedRange\s*\?\s*`@\$\{rel\}\$\{formatLineRangeSuffix\(selectedRange\)\}`\s*:\s*rel[\s\S]{0,160}?insertIntoComposer\(t\('Take a look at \{file\} and tell me'\)\.replace\('\{file\}', target\)\)/
+    /const target = selectedRange\s*\?\s*`@\$\{rel\}\$\{formatLineRangeSuffix\(selectedRange\)\}`\s*:\s*rel[\s\S]{0,160}?insertIntoComposer\(t\('Take a look at \{file\} and tell me'\)\.replace\('\{file\}', \(\) => target\)\)/
   )
 })
 

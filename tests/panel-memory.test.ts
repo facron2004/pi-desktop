@@ -119,7 +119,13 @@ test('the tree and the file viewer use that memory', () => {
   const read = (file: string) => readFileSync(path.resolve(process.cwd(), file), 'utf8')
   const tree = read('src/renderer/src/components/FileTree.tsx')
   assert.match(tree, /useState<Set<string>>\(\(\) => new Set\(readTreeExpanded\(root\)\)\)/)
-  assert.match(tree, /setExpanded\(new Set\(readTreeExpanded\(root\)\)\)/, 'a project switch still empties the tree')
+  // The restore reads the new project's own memory and hands it to the state,
+  // so a switch still never carries the previous project's open folders over.
+  assert.match(
+    tree,
+    /const restored = new Set\(readTreeExpanded\(root\)\)[\s\S]{0,600}?setExpanded\(restored\)/,
+    'a project switch still empties the tree'
+  )
   assert.match(tree, /writeTreeExpanded\(root, expanded\)/)
   assert.doesNotMatch(tree, /setExpanded\(new Set\(\)\)/, 'the reset still throws the open folders away')
 
