@@ -557,7 +557,12 @@ export class MemoryStore {
 
   readEntries(locked = false): MemoryEntry[] {
     const version = memoryFileVersion(this.entriesFile)
-    if (!locked && version !== undefined && version === this.entriesFileVersion && this.entriesCache) {
+    // A cache hit is proven by the file's identity, so it is the same answer
+    // inside the store lock as outside it — the lock only forbids re-acquiring
+    // the lock and falling back to a stale view on error, and neither is on
+    // this path. Serving the cache is what keeps an in-lock merge from parsing
+    // the entries file again on every committing turn.
+    if (version !== undefined && version === this.entriesFileVersion && this.entriesCache) {
       return cloneEntries(this.entriesCache)
     }
     let file: MemoryFile
@@ -812,7 +817,15 @@ export class MemoryStore {
 
   readLedger(locked = false): MemoryLedgerFile {
     const version = this.ledgerVersion()
-    if (!locked && version !== undefined && version === this.ledgerFileVersion && this.ledgerCache) {
+    // The same proof as `readEntries`: the version is the record's and the
+    // journal's identity together, so a matching cache is the record on disk
+    // whether or not the store lock is held. A locked caller that mutates what
+    // it is handed works on the clone below, and a cache miss inside the lock
+    // still reads without re-acquiring the lock (`readJson`) and still throws
+    // rather than serving an unproven view. Without this, every in-lock
+    // generation check on a store without a generation file — the shape every
+    // store had before that file existed — parsed all 205 KB again.
+    if (version !== undefined && version === this.ledgerFileVersion && this.ledgerCache) {
       return cloneLedger(this.ledgerCache)
     }
     let file: MemoryLedgerFile

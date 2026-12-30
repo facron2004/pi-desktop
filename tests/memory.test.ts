@@ -2649,3 +2649,42 @@ test('MemoryStore.appendRevision discards stale ledgerCache after concurrent ext
   assert.ok(quarantined.some((name) => name.startsWith('state.json.corrupt-')), 'corrupt state.json must be quarantined')
   assert.ok(quarantined.some((name) => name.startsWith('memories.json.corrupt-')), 'corrupt memories.json must be quarantined')
 })
+
+test('a proven ledger cache answers inside the store lock, not by parsing the record again', async (t) => {
+  const dir = tempDir(t, 'locked-cache-hit')
+  const store = new MemoryStore(dir)
+  store.ensure()
+  // A store from before the generation file existed: the generation lives in
+  // the record alone, so an in-lock generation check is a record parse on the
+  // physical path. This is the shape `scripts/perf/memory-store.mjs` holds.
+  writeFileSync(store.ledgerFile, JSON.stringify({ version: 1, generation: 7, sessions: {} }), 'utf8')
+  writeFileSync(store.entriesFile, JSON.stringify({ version: 1, entries: [] }), 'utf8')
+  const session = path.join(dir, 's.jsonl')
+  writeSessionFile(session, alphaCwd, 's')
+
+  // Prime the cache with one unlocked read, then count the record reads the
+  // locked path makes: the version proof is the file's identity, so the same
+  // answer holds inside the lock.
+  assert.equal(store.generation(), 7)
+  const readFile = fs.readFileSync
+  let ledgerReads = 0
+  const read = t.mock.method(fs, 'readFileSync', (file, options) => {
+    if (file === store.ledgerFile) ledgerReads += 1
+    return readFile(file, options)
+  })
+  syncBuiltinESMExports()
+  try {
+    const committed = await store.commitExtraction(
+      session,
+      { cwd: alphaCwd, candidates: [] },
+      7,
+      undefined,
+      { stats: { mtimeMs: 2_000, size: 20, identity: '1:2' } }
+    )
+    assert.deepEqual(committed, { added: 0, total: 0, marked: true })
+    assert.equal(ledgerReads, 0, 'the locked generation check re-parsed the learning record')
+  } finally {
+    read.mock.restore()
+    syncBuiltinESMExports()
+  }
+})
