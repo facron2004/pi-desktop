@@ -62,12 +62,19 @@ export function RemoteAccessSettings() {
   const portRef = useRef<HTMLInputElement>(null)
   const publicRef = useRef<HTMLInputElement>(null)
   const pendingFocusRef = useRef<RemoteFocusIntent | null>(null)
+  const statusGenRef = useRef(0)
+  const inFlightMutationsRef = useRef(0)
 
   const refresh = useCallback(async () => {
+    if (inFlightMutationsRef.current > 0) return
+    const gen = statusGenRef.current
     try {
-      setStatus(await window.pi.remote.status())
+      const next = await window.pi.remote.status()
+      if (inFlightMutationsRef.current > 0 || statusGenRef.current !== gen) return
+      setStatus(next)
       setPollError('')
     } catch (cause) {
+      if (inFlightMutationsRef.current > 0 || statusGenRef.current !== gen) return
       setPollError(errorTextOr(cause, t('Could not read remote access status')))
     }
   }, [t])
@@ -194,31 +201,39 @@ export function RemoteAccessSettings() {
 
   const setEnabled = async (enabled: boolean) => {
     pendingFocusRef.current = { kind: 'switch' }
+    statusGenRef.current += 1
+    inFlightMutationsRef.current += 1
     setBusy(true)
     setActionError('')
     try {
       const next = await window.pi.remote.setEnabled(enabled)
+      statusGenRef.current += 1
       setStatus(next)
       setPollError('')
     } catch (cause) {
       setActionError(errorTextOr(cause, t('Could not change remote access')))
     } finally {
+      inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1)
       setBusy(false)
     }
   }
 
   const createPairing = async () => {
     pendingFocusRef.current = { kind: 'pairing' }
+    statusGenRef.current += 1
+    inFlightMutationsRef.current += 1
     setBusy(true)
     setAction('pairing')
     setActionError('')
     try {
       const next = await window.pi.remote.newPairing()
+      statusGenRef.current += 1
       setStatus(next)
       setPollError('')
     } catch (cause) {
       setActionError(errorTextOr(cause, t('Could not create a pairing code')))
     } finally {
+      inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1)
       setBusy(false)
       setAction(null)
     }
@@ -237,15 +252,20 @@ export function RemoteAccessSettings() {
     }
     // The question stays up until the phone is actually removed. Closing it
     // first left every row disabled, with nothing saying which write was running.
+    statusGenRef.current += 1
+    inFlightMutationsRef.current += 1
     setBusy(true)
     setAction('revoke')
     setActionError('')
     try {
-      setStatus(await window.pi.remote.revokeDevice(target.id))
+      const next = await window.pi.remote.revokeDevice(target.id)
+      statusGenRef.current += 1
+      setStatus(next)
       setPollError('')
     } catch (cause) {
       setActionError(errorTextOr(cause, t('Could not remove the paired phone')))
     } finally {
+      inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1)
       setBusy(false)
       setAction(null)
       setPendingRevoke(null)
@@ -265,6 +285,8 @@ export function RemoteAccessSettings() {
 
   const configure = async (kind: NetworkAction, options: { port?: number; publicUrl?: string; tunnel?: boolean }) => {
     if (networkAction) return
+    statusGenRef.current += 1
+    inFlightMutationsRef.current += 1
     setNetworkAction(kind)
     if (kind === 'port') setPortError('')
     else if (kind === 'publicUrl') setPublicError('')
@@ -272,6 +294,7 @@ export function RemoteAccessSettings() {
     setActionError('')
     try {
       const next = await window.pi.remote.configure(options)
+      statusGenRef.current += 1
       setStatus(next)
       if (kind === 'port') {
         setPortDraft(next.requestedPort ? String(next.requestedPort) : '')
@@ -295,6 +318,7 @@ export function RemoteAccessSettings() {
         setNetworkError(message)
       }
     } finally {
+      inFlightMutationsRef.current = Math.max(0, inFlightMutationsRef.current - 1)
       setNetworkAction(null)
     }
   }

@@ -537,9 +537,18 @@ export function buildTurns(items: ThreadItem[]): Turn[] {
       if (cache.starts[middle] <= firstDiff) low = middle + 1
       else high = middle
     }
-    const turnIndex = Math.max(0, low - 1)
-    reuseTurns = turnIndex
+    let turnIndex = Math.max(0, low - 1)
     rebuildFrom = cache.starts[turnIndex] ?? firstDiff
+    if (turnIndex > 0 && rebuildFrom < items.length) {
+      const opener = items[rebuildFrom]
+      const opensTurn =
+        opener.kind === 'roundBreak' || (opener.kind === 'user' && !opener.steering)
+      if (!opensTurn) {
+        turnIndex -= 1
+        rebuildFrom = cache.starts[turnIndex]
+      }
+    }
+    reuseTurns = turnIndex
   }
 
   const suffix = buildFresh(rebuildFrom === 0 ? items : items.slice(rebuildFrom))

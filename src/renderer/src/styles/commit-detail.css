@@ -224,7 +224,7 @@ transition: transform var(--dur-fast) var(--ease);
 }
 
 .commit-detail__status[data-kind='edit'] {
-  color: var(--blue);
+  color: var(--accent-text);
 }
 
 .commit-detail__status[data-kind='rename'] {

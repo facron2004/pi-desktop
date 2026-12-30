@@ -110,6 +110,7 @@ interface CachedColdProjection {
 const TERMINAL_TOOL_STATUSES = new Set<MirrorToolStatus>(['ok', 'error', 'aborted'])
 const MAX_CACHED_TOOL_OUTPUT_CHARS = 128_000
 const MAX_LIVE_TURNS_KEPT = 60
+const MAX_LIVE_STATES_KEPT = 32
 const MAX_COLD_PROJECTION_CACHE = 16
 
 function mirrorKey(sessionKey: string): string {
@@ -375,6 +376,7 @@ export class MainConversationMirror {
     this.dispose()
     this.supervisor = supervisor
     supervisor.on('event', this.handleRuntimeEvent)
+    supervisor.on('status', this.handleRuntimeStatus)
     supervisor.on('rekey', this.handleRuntimeRekey)
     supervisor.on('ui-responded', this.handleUiResponded)
   }
@@ -382,34 +384,65 @@ export class MainConversationMirror {
   dispose(): void {
     if (this.supervisor) {
       this.supervisor.off('event', this.handleRuntimeEvent)
+      this.supervisor.off('status', this.handleRuntimeStatus)
       this.supervisor.off('rekey', this.handleRuntimeRekey)
       this.supervisor.off('ui-responded', this.handleUiResponded)
       this.supervisor = undefined
     }
   }
 
+  private evictIdleLiveStates(preserveKey?: string): void {
+    if (this.liveStates.size <= MAX_LIVE_STATES_KEPT) return
+    for (const [key, state] of this.liveStates) {
+      if (this.liveStates.size <= MAX_LIVE_STATES_KEPT) break
+      if (key === preserveKey) continue
+      const supRunning = this.supervisor?.sessionInfo(state.ownerId)?.running === true
+      if (state.phase === 'idle' && !supRunning) {
+        this.liveStates.delete(key)
+      }
+    }
+  }
+
   private getOrCreateLive(ownerId: string): LiveMainState {
     const key = mirrorKey(ownerId)
     let state = this.liveStates.get(key)
-    if (!state) {
-      state = {
-        ownerId,
-        phase: 'idle',
-        todos: [],
-        sessionChangedFiles: new Set<string>(),
-        turns: [],
-        activeTurn: null,
-        activeAssistantBlocks: new Map(),
-        toolById: new Map()
-      }
+    if (state) {
+      // Promote active state for LRU eviction.
+      this.liveStates.delete(key)
       this.liveStates.set(key, state)
+      return state
     }
+    state = {
+      ownerId,
+      phase: 'idle',
+      todos: [],
+      sessionChangedFiles: new Set<string>(),
+      turns: [],
+      activeTurn: null,
+      activeAssistantBlocks: new Map(),
+      toolById: new Map()
+    }
+    this.liveStates.set(key, state)
+    this.evictIdleLiveStates(key)
     return state
+  }
+
+  private pushTurn(state: LiveMainState, turn: MirrorTurn): void {
+    state.turns.push(turn)
+    while (state.turns.length > MAX_LIVE_TURNS_KEPT) {
+      const evicted = state.turns.shift()
+      if (!evicted) break
+      for (const tool of evicted.tools) {
+        if (state.toolById.get(tool.toolCallId) === tool) {
+          state.toolById.delete(tool.toolCallId)
+        }
+      }
+    }
   }
 
   private ensureActiveTurn(state: LiveMainState, timestamp = Date.now()): MirrorTurn {
     if (!state.activeTurn) {
-      const ordinal = state.turns.length + 1
+      const ordinal = (state.turns[state.turns.length - 1]?.ordinal ?? 0) + 1
       const turn: MirrorTurn = {
         ordinal,
         userText: '',
@@ -418,10 +451,7 @@ export class MainConversationMirror {
         streaming: true,
         timestamp
       }
-      state.turns.push(turn)
-      if (state.turns.length > MAX_LIVE_TURNS_KEPT) {
-        state.turns.shift()
-      }
+      this.pushTurn(state, turn)
       state.activeTurn = turn
     }
     return state.activeTurn
@@ -496,9 +526,10 @@ export class MainConversationMirror {
           // it did write is still in the live blocks: it is kept with the turn
           // here, or the mirror would lose a half-written answer.
           const settledText = this.textOf(state, state.activeTurn)
-          if (!state.activeTurn.assistantText && settledText) {
+          if (settledText) {
             state.activeTurn.assistantText = settledText
           }
+          state.activeAssistantBlocks.clear()
           if (state.todos.length === 0 && settledText) {
             const fallback = extractChecklistFallback(settledText)
             if (fallback.length > 0) state.todos = fallback
@@ -508,6 +539,7 @@ export class MainConversationMirror {
         if (event.crashed === true) {
           state.lastError = 'Main conversation runtime stopped unexpectedly.'
         }
+        this.evictIdleLiveStates(mirrorKey(ownerId))
         break
       }
       case 'message_start':
@@ -520,15 +552,14 @@ export class MainConversationMirror {
           if (event.type === 'message_start' || !state.activeTurn || (state.activeTurn.userText && state.activeTurn.userText !== text)) {
             if (state.activeTurn) state.activeTurn.streaming = false
             const turn: MirrorTurn = {
-              ordinal: state.turns.length + 1,
+              ordinal: (state.turns[state.turns.length - 1]?.ordinal ?? 0) + 1,
               userText: text,
               assistantText: '',
               tools: [],
               streaming: true,
               timestamp: ts
             }
-            state.turns.push(turn)
-            if (state.turns.length > MAX_LIVE_TURNS_KEPT) state.turns.shift()
+            this.pushTurn(state, turn)
             state.activeTurn = turn
           } else {
             state.activeTurn.userText = text
@@ -538,7 +569,9 @@ export class MainConversationMirror {
           if (event.type === 'message_end') {
             const authoritative = extractTextFromContent(msg.content)
             if (authoritative) {
-              turn.assistantText = authoritative
+              turn.assistantText = turn.assistantText
+                ? `${turn.assistantText}\n${authoritative}`
+                : authoritative
             }
             if (typeof msg.errorMessage === 'string' && msg.errorMessage) {
               turn.errorMessage = msg.errorMessage
@@ -716,13 +749,27 @@ export class MainConversationMirror {
    */
   private textOf(state: LiveMainState, turn: MirrorTurn): string {
     if (state.activeTurn === turn && state.activeAssistantBlocks.size > 0) {
-      return this.joinAssistantBlocks(state)
+      const live = this.joinAssistantBlocks(state)
+      if (!live) return turn.assistantText
+      return turn.assistantText ? `${turn.assistantText}\n${live}` : live
     }
     return turn.assistantText
   }
 
   private readonly handleRuntimeEvent = (payload: RuntimeEvent): void => {
     this.applyEvent(payload.ownerId, payload.event)
+  }
+
+  private readonly handleRuntimeStatus = (payload: { ownerId: string; status: { phase?: string } }): void => {
+    if (!payload?.ownerId || isSideSessionKey(payload.ownerId)) return
+    if (payload.status?.phase !== 'stopped') return
+    if (payload.ownerId.startsWith('draft:')) return
+    const key = mirrorKey(payload.ownerId)
+    const live = this.liveStates.get(key)
+    if (!live) return
+    if (!this.supervisor?.sessionInfo(payload.ownerId)?.running) {
+      this.liveStates.delete(key)
+    }
   }
 
   private readonly handleUiResponded = (payload: { ownerId: string; id: string }): void => {

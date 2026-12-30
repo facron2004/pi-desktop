@@ -145,6 +145,9 @@ function run(rule, event, data) {
   const tool = toolOf(data)
   if (rule.tool && tool.toLowerCase() !== String(rule.tool).toLowerCase()) return
   const env = { ...process.env, PI_HOOK_EVENT: event }
+  for (const key of Object.keys(env)) {
+    if (/^PI_DESKTOP_(?:BROWSER|SCHEDULE)_BRIDGE_/i.test(key)) delete env[key]
+  }
   if (tool) env.PI_HOOK_TOOL = tool
   let child
   try {

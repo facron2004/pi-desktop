@@ -60,7 +60,7 @@
 
 .goal-bar__mark[data-status='active'] {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .goal-bar__mark[data-status='blocked'] {

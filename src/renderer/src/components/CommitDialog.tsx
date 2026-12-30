@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import {
   AlertTriangle,
   Check,
@@ -445,7 +446,7 @@ export function CommitDialog({
     }
   }
 
-  return (
+  return createPortal(
     <div className="modal-layer" onMouseDown={requestClose}>
       <div
         ref={dialogRef}
@@ -803,7 +804,8 @@ export function CommitDialog({
           ) : null}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   )
 }
 

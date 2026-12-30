@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { test } from 'node:test'
-import type { Usage } from '../src/shared/types'
+import type { ContextEntry, Usage } from '../src/shared/types'
+import { createContextSearch } from '../src/renderer/src/lib/context-search'
 import type { ThreadItem } from '../src/renderer/src/lib/thread'
 import { lastUsageOf, responseCacheHit } from '../src/renderer/src/lib/context-usage'
 import { CONTEXT_BUCKET_LABELS } from '../src/renderer/src/lib/context-overview'
@@ -14,12 +15,14 @@ test('the context page reads as proportional blocks, a chart, two sections and a
   const page = read('src/renderer/src/components/SessionContextPanel.tsx')
   const overview = read('src/renderer/src/components/ContextOverview.tsx')
 
-  assert.match(page, /<ContextOverview snapshot=\{snapshot\} breakdown=\{breakdown\} used=\{used\} onFilter=\{selectFilter\} \/>/,
+  assert.match(page, /const Overview = memo\(ContextOverview\)/)
+  assert.match(page, /<Overview snapshot=\{snapshot\} breakdown=\{breakdown\} used=\{used\} onFilter=\{selectFilter\} \/>/,
     'the gauge is followed by the used-context reading')
-  assert.match(page, /<ContextUsageSummary \/>/, 'the message ledger opens with the usage summary')
-  assert.match(page, /<details className="ctx-details">/, 'the usage table waits folded')
+  assert.match(page, /const Usage = memo\(ContextUsageSummary\)/)
+  assert.match(page, /<Usage \/>/, 'the message ledger opens with the usage summary')
+  assert.match(page, /<details className="ctx-details" onToggle=/, 'the usage table waits folded')
   assert.match(page, /<summary>\{t\('Details'\)\}<\/summary>/)
-  assert.match(page, /<ContextStatistics snapshot=\{snapshot\}/, 'the table is still on the page, under Details')
+  assert.match(page, /detailsLoaded && <Statistics snapshot=\{snapshot\}/, 'mount statistics only after opening Details')
   assert.match(overview, /t\('Used context'\)/)
   assert.match(overview, /t\('Conversation'\)/)
   assert.match(overview, /t\('Configuration and rules'\)/)
@@ -33,14 +36,58 @@ test('the role chips and the entry rows share one vocabulary', () => {
 
   assert.match(page, /contextRoleCounts\(scope\.map\(\(row\) => row\.entry\)\)/,
     'the chips count the rows the list can show')
-  assert.match(page, /roleOrder\.filter\(\(kind\) => counts\[kind\] > 0\)/,
-    'a role with no rows is not offered')
-  assert.match(page, /const scope = useMemo\(\s*\(\) => \(term \|\| filter \? rows : rows\.filter\(\(\{ entry \}\) => entry\.group === 'messages'\)\)/,
-    'the page opens on the conversation itself')
+  assert.match(page, /roleOrder\.filter\(\(kind\) => counts\[kind\] > 0 \|\| kind === role\)/,
+    'a selected role remains visible when a search has no results for it')
   assert.match(page, /className="context-row__role" data-role=\{role\}/,
     'every entry says which side of the conversation it came from')
   assert.doesNotMatch(page, /groupLabels|context-list__groups.*System prompt/,
     'the retired group tabs are gone')
+})
+
+test('context search narrows without losing later hits, labels, or the original message order', () => {
+  const entries: ContextEntry[] = [
+    { group: 'system', category: 'rules', text: 'Read', chars: 4 },
+    { group: 'messages', category: 'user', text: 'Re: READ 文件', chars: 11 },
+    { group: 'messages', category: 'toolResult', name: 'read', text: '文件', chars: 2 },
+    { group: 'messages', category: 'assistant', text: 'reply', chars: 5 }
+  ]
+  const search = createContextSearch(entries, undefined, () => '规则')
+  const ids = (term: string) => search(term).map(row => row.index)
+  assert.deepEqual(ids(''), [1, 2, 3])
+  const first = search('re')
+  assert.deepEqual(first.map(row => row.hit), [0, 0, -1, 0])
+  assert.deepEqual(search('read').map(row => row.hit), [0, 4, -1])
+  assert.equal(first[1].hit, 0, 'prior results stay immutable')
+  assert.deepEqual(ids('read!'), [])
+  assert.deepEqual(ids('read!!'), [])
+  assert.deepEqual(ids('re'), [0, 1, 2, 3])
+  assert.deepEqual(ids('规则'), [0])
+  assert.deepEqual(ids('文件'), [1, 2])
+  assert.deepEqual(ids(''), [1, 2, 3])
+  const tool = createContextSearch(entries, { tool: 'read' }, label => label)
+  assert.deepEqual(tool('').map(row => row.index), [2])
+  assert.deepEqual(tool('rea').map(row => row.index), [2])
+  assert.deepEqual(tool('规则'), [])
+})
+
+test('opening and typing in a long context reads each search body at most once per snapshot', () => {
+  let reads = 0
+  const entries = Array.from({ length: 3600 }, (_, i): ContextEntry => ({
+    group: 'messages', category: 'assistant', chars: 6,
+    get text() {
+      reads++
+      return i % 30 === 0 ? 'Needle' : 'Sample'
+    }
+  }))
+  const search = createContextSearch(entries, undefined, label => label)
+  assert.equal(search('').length, entries.length)
+  assert.equal(reads, 0)
+  for (const term of ['n', 'ne', 'nee', 'need', 'needle', 'ne']) {
+    assert.equal(search(term).length, 120)
+    assert.equal(reads, entries.length)
+  }
+  assert.equal(search('sample').length, 3480)
+  assert.equal(reads, entries.length)
 })
 
 test('the page divides the last column into weighted cells and adapts to narrow panels', () => {
@@ -60,9 +107,22 @@ test('the page divides the last column into weighted cells and adapts to narrow 
   assert.match(css, /\.ctx-bucket \{[^}]*grid-template-columns: 16px minmax\(0, 1fr\) 5\.5em 4\.2em/)
   assert.match(css, /\.ctx-usage__figures \{[^}]*grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/)
   assert.match(css, /\.ctx-details > summary \{[^}]*cursor: pointer/)
-  assert.match(css, /\.context-row__role \{[^}]*border-radius: var\(--r-full\)/)
+  assert.doesNotMatch(css, /\.context-row__role \{[^}]*(border-radius|background):/)
   // The folded table is the same table: no second stylesheet, no second surface.
   assert.doesNotMatch(css, /\.ctx-details \.context-stats \{[^}]*border: 1px solid/)
+})
+
+test('one quiet disclosure per message opens a scrollable JSON record in place', () => {
+  const page = read('src/renderer/src/components/SessionContextPanel.tsx')
+  const row = page.slice(page.indexOf('const ContextRow ='), page.indexOf('const Overview ='))
+  const css = read('src/renderer/src/styles/session-context.css')
+  assert.match(row, /data-pi-tip-ignore/)
+  assert.match(row, /<button type="button" aria-expanded=\{open\}/)
+  assert.doesNotMatch(row, /<strong>|title=|anchor=|t\('chars'\)|context-row__size/)
+  assert.match(row, /open && [\s\S]*<ContextMessageJson /)
+  assert.match(page, /<CopyButton text=\{json\}/)
+  assert.match(css, /\.ctx-messages \.context-row__label \{[^}]*white-space: nowrap;[^}]*text-overflow: ellipsis;/)
+  assert.match(css, /\.context-message-json pre \{[^}]*max-height:[^}]*overflow: auto;/)
 })
 
 test('the page labels read Chinese', () => {

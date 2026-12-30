@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -447,6 +447,47 @@ test('desktop search and PowerShell defaults survive opening and leaving a saved
   promptGuidelines.length = 0
   f.emit('before_agent_start', { systemPromptOptions: { selectedTools: f.active(), promptGuidelines } })
   assert.equal(promptGuidelines.some((line) => line.includes('powershell tool') && line.includes('-Encoding utf8')), shells.length > 0)
+})
+
+test('follow-up and verification guidance is stable and scoped to writable workspaces', () => {
+  const f = fixture()
+  f.emit('session_start')
+  const guidance = (selectedTools: string[]) => {
+    const promptGuidelines: string[] = []
+    const event = { systemPromptOptions: { selectedTools, promptGuidelines } }
+    f.emit('before_agent_start', event)
+    f.emit('before_agent_start', event)
+    return promptGuidelines.filter(line => /current targets|recheck after the last change/.test(line))
+  }
+  const writable = guidance(['read', 'edit'])
+  assert.equal(writable.length, 2)
+  assert.match(writable[0], /current targets together in the first batch/)
+  assert.match(writable[1], /After changes finish, batch independent checks/)
+  assert.match(writable[1], /never correctness/)
+  assert.deepEqual(guidance(['read', 'write']), writable)
+  assert.deepEqual(guidance(PLAN_TOOLS), [])
+  assert.deepEqual(guidance(['write']), [])
+  f.toolSource('read', 'project')
+  assert.deepEqual(guidance(['read', 'write']), [])
+})
+
+test('whole-file conflict checks survive turn boundaries but never follow a branch change', async t => {
+  const cwd = mkdtempSync(path.join(tmpdir(), 'pi-conflict-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const f = fixture()
+  Object.assign(f.ctx, { cwd })
+  f.emit('session_start')
+  const input = { path: 'plan.md', content: 'first version' }
+  const first = { toolCallId: 'create', toolName: 'write', input }
+  assert.equal(await f.emit('tool_call', first), undefined)
+  writeFileSync(path.join(cwd, input.path), input.content)
+  await f.emit('tool_result', first)
+  f.emit('agent_start')
+  writeFileSync(path.join(cwd, input.path), 'other version')
+  const next = { ...first, toolCallId: 'replace' }
+  assert.equal((await f.emit('tool_call', next) as { block: boolean }).block, true)
+  f.emit('session_tree', { type: 'session_tree' })
+  assert.equal(await f.emit('tool_call', next), undefined)
 })
 
 test('workspace defaults honor an explicit Pi tool selection and skip overrides', () => {
@@ -1922,9 +1963,12 @@ test('A stop that goes directly to final settlement records the goal as blocked'
   assert.equal(f.emit('agent_before_settle', boundary), undefined)
 })
 
-test('every mode carries the visible step-commentary guideline without duplicating it', async () => {
+test('every mode pairs the first progress note with its tools without duplicating it', async () => {
   const f = fixture()
   f.emit('session_start')
+  assert.match(PROGRESS_COMMENTARY_GUIDELINE, /Before calling tools, start each turn/)
+  assert.match(PROGRESS_COMMENTARY_GUIDELINE, /tools in that same response/)
+  assert.match(PROGRESS_COMMENTARY_GUIDELINE, /follow-up silently unless requested/)
   assert.ok(f.toolGuidelines('desktop_todo').includes(PROGRESS_COMMENTARY_GUIDELINE))
   assert.ok(f.toolGuidelines('exit_plan_mode').includes(PROGRESS_COMMENTARY_GUIDELINE))
 
@@ -1945,6 +1989,7 @@ test('a settled turn is asked to close on its conclusion, not on its steps', () 
   // Codex's own logs: of 95 settled answers every one opens with the object and
   // the change already made, 90 carry the evidence, and the last paragraph
   // names what is not verified (docs/research/codex-ask-user.md §5).
+  assert.match(ANSWER_SUMMARY_GUIDELINE, /^Follow the user's requested final format exactly/)
   assert.match(ANSWER_SUMMARY_GUIDELINE, /first line says what is now true/i, 'the conclusion is not asked for first')
   assert.match(ANSWER_SUMMARY_GUIDELINE, /not verified/i, 'nothing asks the answer to name what is still open')
   assert.match(ANSWER_SUMMARY_GUIDELINE, /do not replay the tool steps/i, 'the guideline does not forbid replaying the steps')

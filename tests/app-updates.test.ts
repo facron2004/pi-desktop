@@ -17,16 +17,25 @@ import {
   supportsAppUpdate
 } from '../src/main/app-update-installer'
 import {
+  APP_UPDATE_RECHECK_MS,
+  appUpdateCheckDue,
   appUpdateCheckedAt,
   appUpdateInstall,
   applyAppUpdate,
   availableAppUpdate,
   checkForAppUpdates,
   lastAppUpdateCheck,
+  noteAppReleaseStatus,
   noteAppUpdateCheck,
   noteAppUpdateChecked,
+  noteAppUpdateCheckFailed,
+  notePiCliUpdateCheckFailed,
+  piCliUpdateCheckDue,
+  PI_CLI_UPDATE_RECHECK_MS,
+  UPDATE_CHECK_RETRY_MS,
   noteAppUpdateProgress,
   notePiCliUpdate,
+  notePiCliUpdateChecked,
   piCliUpdate,
   piCliUpdateCheckedAt,
   restoreDownloadedAppUpdate,
@@ -1149,9 +1158,11 @@ test('the automatic check schedule is seeded from the stamps a launch kept', asy
     await restoreUpdateCheckStamps()
     assert.equal(appUpdateCheckedAt(), app, 'the app check was not seeded')
     assert.equal(piCliUpdateCheckedAt(), piCli, 'the CLI check was not seeded')
-    // The gate `App.tsx` uses: a launch inside the interval asks nothing.
-    assert.ok(Date.now() - appUpdateCheckedAt() < 12 * 60 * 60 * 1000)
-    assert.ok(Date.now() - piCliUpdateCheckedAt() < 12 * 60 * 60 * 1000)
+    // The gate `App.tsx` uses reads the seeded clock: half an hour after the
+    // stamp, still inside the window, a launch asks nothing.
+    assert.equal(appUpdateCheckDue(app + 30 * 60 * 1000), false, 'the seeded app reading was not the gate')
+    assert.equal(appUpdateCheckDue(now), true, 'a three-hour-old reading must be asked again')
+    assert.equal(piCliUpdateCheckDue(now), false, 'the CLI reading was still inside its window')
     // An attempt this session is newer than the stamp and is not overwritten.
     noteAppUpdateChecked(now)
     await restoreUpdateCheckStamps()
@@ -1186,4 +1197,68 @@ test('the check stamps survive a launch, and a corrupt file is no stamp', (t) =>
   // A broken file means "no stamp": the next launch asks rather than trusting it.
   writeFileSync(path.join(directory, UPDATE_CHECK_STAMPS_FILE), '{"app":', 'utf8')
   assert.deepEqual(readUpdateCheckStamps(directory), {})
+})
+
+/**
+ * The window the automatic check actually uses. A twelve-hour window shared with
+ * the launch meant a morning check hid every release published before an evening
+ * launch, so only the manual entries (Help -> Check for updates, the About page)
+ * ever found one.
+ */
+test('an app reading older than its window asks again, and a failure retries in minutes', () => {
+  const now = Date.now()
+  assert.equal(APP_UPDATE_RECHECK_MS, 60 * 60 * 1000, 'the app check window drifted from an hour')
+  assert.ok(PI_CLI_UPDATE_RECHECK_MS > APP_UPDATE_RECHECK_MS, 'the CLI must stay the slower check')
+
+  // A fresh answer covers a launch, however often the app is restarted.
+  noteAppUpdateChecked(now - 30 * 60 * 1000)
+  assert.equal(appUpdateCheckDue(now), false, 'a half-hour-old reading asked again')
+
+  // Past the window the launch asks - this is the case that used to be silent.
+  noteAppUpdateChecked(now - APP_UPDATE_RECHECK_MS - 1000)
+  assert.equal(appUpdateCheckDue(now), true, 'a stale reading did not ask again')
+
+  // A check that answered nothing must not close the gate for a whole window:
+  // the reading in hand is stale, so the retry window is what holds it back.
+  noteAppUpdateChecked(now - 2 * APP_UPDATE_RECHECK_MS)
+  noteAppUpdateCheckFailed(now)
+  assert.equal(appUpdateCheckDue(now + UPDATE_CHECK_RETRY_MS - 1000), false, 'a failed attempt asked again at once')
+  assert.equal(appUpdateCheckDue(now + UPDATE_CHECK_RETRY_MS + 1000), true, 'a failed attempt never asked again')
+
+  // An answer closes the gate for its own window again, retry or not.
+  noteAppUpdateChecked(now)
+  assert.equal(appUpdateCheckDue(now + 1000), false)
+  assert.equal(appUpdateCheckDue(now + APP_UPDATE_RECHECK_MS + 1000), true)
+
+  // The CLI keeps its own, slower window and its own retry.
+  notePiCliUpdateChecked(now)
+  assert.equal(piCliUpdateCheckDue(now + APP_UPDATE_RECHECK_MS), false, 'the CLI check followed the app window')
+  notePiCliUpdateCheckFailed(now)
+  assert.equal(piCliUpdateCheckDue(now + UPDATE_CHECK_RETRY_MS + 1000), false, 'a CLI failure reopened inside its window')
+  notePiCliUpdateChecked(now - PI_CLI_UPDATE_RECHECK_MS - 1000)
+  assert.equal(piCliUpdateCheckDue(now), true, 'a stale CLI reading did not ask again')
+})
+
+/**
+ * The automatic check now asks GitHub only, so its reading arrives without the
+ * CLI half. The About page shows a pair: the CLI half must be the reading already
+ * in hand, never a version invented from the app's own number.
+ */
+test('an app-only reading decides the app release and leaves the CLI slot alone', () => {
+  notePiCliUpdate({ current: '1.12.0', latest: '1.12.0', hasUpdate: false })
+  noteAppReleaseStatus({
+    current: '0.17.10',
+    latest: '0.18.0',
+    hasUpdate: true,
+    installerBytes: 1024
+  })
+
+  assert.deepEqual(availableAppUpdate(), { current: '0.17.10', latest: '0.18.0', bytes: 1024 })
+  assert.equal(lastAppUpdateCheck()?.app.latest, '0.18.0')
+  assert.equal(
+    lastAppUpdateCheck()?.piCli.current,
+    '1.12.0',
+    'the app-only reading replaced the CLI half with a made-up version'
+  )
+  assert.equal(piCliUpdate()?.current, '1.12.0', 'an app-only reading overwrote the CLI slot')
 })

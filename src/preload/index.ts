@@ -20,6 +20,7 @@ import type {
 } from '@shared/marketplace'
 import type {
   AggregatedUsageStats,
+  SessionContextOptions,
   SessionExportResult,
   SessionContextSnapshot,
   SessionHydrationResult,
@@ -157,6 +158,7 @@ const bridge: PiDesktopBridge = {
     getSystemFonts: (): Promise<string[]> => ipcRenderer.invoke('app:getSystemFonts'),
     emojiFont: (): Promise<Uint8Array | null> => ipcRenderer.invoke('app:emojiFont'),
     checkUpdate: (): Promise<VersionCheckResult> => ipcRenderer.invoke('app:checkUpdate'),
+    checkAppUpdate: (): Promise<VersionItemStatus> => ipcRenderer.invoke('app:checkAppUpdate'),
     checkPiCliUpdate: (): Promise<VersionItemStatus> => ipcRenderer.invoke('app:checkPiCliUpdate'),
     updateState: (): Promise<UpdateState | null> => ipcRenderer.invoke('app:updateState'),
     updateCheckStamps: (): Promise<UpdateCheckStamps> => ipcRenderer.invoke('app:updateCheckStamps'),
@@ -290,8 +292,12 @@ const bridge: PiDesktopBridge = {
     remove: (file: string): Promise<boolean> => ipcRenderer.invoke('sessions:remove', file),
     hydrate: (file: string, scope?: 'branch' | 'side'): Promise<SessionHydrationResult> =>
       ipcRenderer.invoke('sessions:hydrate', file, scope),
-    context: (sessionKey: string): Promise<SessionContextSnapshot> =>
-      ipcRenderer.invoke('sessions:context', sessionKey),
+    context: (sessionKey: string, options?: SessionContextOptions): Promise<SessionContextSnapshot> =>
+      ipcRenderer.invoke('sessions:context', sessionKey, options),
+    contextMessageJson: (snapshotId: string, index: number): Promise<string> =>
+      ipcRenderer.invoke('sessions:contextMessageJson', snapshotId, index),
+    releaseContext: (snapshotId: string): Promise<void> =>
+      ipcRenderer.invoke('sessions:releaseContext', snapshotId),
     toolOutputs: (
       file: string,
       toolCallIds: string[]

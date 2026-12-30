@@ -78,7 +78,7 @@ export function CanvasSend({ items, onClose, onSent }: {
         onSent()
       }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : t('Could not send the selection. Try again.'))
+      setError(reason instanceof Error ? t(reason.message) : t('Could not send the selection. Try again.'))
     } finally {
       busy.current = false
       setSending(false)
@@ -124,7 +124,7 @@ export function CanvasSend({ items, onClose, onSent }: {
           aria-label={t('Prompt for main chat')} placeholder={t('Review the selection and suggest next steps.')}
           onChange={(event) => setInstruction(event.target.value)} />
         {textOnly || error ? (
-          <div role="alert">{textOnly ? t('Choose a model with image input or deselect the images.') : error}</div>
+          <div role="alert">{textOnly ? t('Choose a model with image input or deselect the images.') : t(error)}</div>
         ) : null}
         <footer>
           <small>{t(streaming ? 'Queue in main chat' : 'Current main chat')}</small>

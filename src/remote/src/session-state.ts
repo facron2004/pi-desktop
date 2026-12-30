@@ -72,7 +72,8 @@ function messageIdentity(message: AgentMessage): string {
 }
 
 function assistantBlocks(content: AgentMessage['content']): ContentBlock[] {
-  return typeof content === 'string' ? [{ type: 'text', text: content }] : content
+  if (typeof content === 'string') return [{ type: 'text', text: content }]
+  return Array.isArray(content) ? content : []
 }
 
 function assistantMatchesSnapshot(item: AssistantItem, message: AgentMessage): boolean {
@@ -82,10 +83,19 @@ function assistantMatchesSnapshot(item: AssistantItem, message: AgentMessage): b
   return item.blocks.every((block, index) => {
     const snapshot = blocks[index]
     if (block.type === 'text') {
-      return snapshot?.type === 'text' && snapshot.text.startsWith(block.text)
+      return (
+        snapshot?.type === 'text' &&
+        typeof snapshot.text === 'string' &&
+        snapshot.text.startsWith(block.text)
+      )
     }
     if (block.type === 'thinking') {
-      return snapshot?.type === 'thinking' && snapshot.thinking.startsWith(block.text)
+      return (
+        snapshot?.type === 'thinking' &&
+        (typeof snapshot.thinking === 'string'
+          ? snapshot.thinking.startsWith(block.text)
+          : block.text === '')
+      )
     }
     if (block.type === 'image') {
       return snapshot?.type === 'image' && snapshot.data === block.data && snapshot.mimeType === block.mimeType

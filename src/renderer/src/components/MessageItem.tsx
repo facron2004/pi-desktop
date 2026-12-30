@@ -179,14 +179,27 @@ export const UserMessage = memo(function UserMessage({
   useEffect(() => {
     if (!editing) {
       setSending(false)
+      setDraft(item.text)
       return
     }
     setDraft(item.text)
     const input = editorRef.current
     if (!input) return
-    // Open on the existing prompt, caret at its end, ready to type.
+    // Open on the existing prompt, caret at its end, ready to type. If the
+    // textarea still carries a previous draft before React commits `item.text`,
+    // place the caret again on the next frame after commit.
     input.focus()
-    input.setSelectionRange(input.value.length, input.value.length)
+    const end = item.text.length
+    input.setSelectionRange(end, end)
+    if (input.value !== item.text) {
+      const frame = requestAnimationFrame(() => {
+        const current = editorRef.current
+        if (!current) return
+        current.setSelectionRange(current.value.length, current.value.length)
+      })
+      return () => cancelAnimationFrame(frame)
+    }
+    return undefined
   }, [editing, item.text])
   const closeEditor = () => {
     // A send already rewinding the branch is not a Cancel: closing here would

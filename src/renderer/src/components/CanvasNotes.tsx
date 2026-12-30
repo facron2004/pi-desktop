@@ -125,7 +125,10 @@ export function NoteEditor({ target, view, onSave, onClose, onFallbackFocus }: {
       }}
       onKeyDown={(event) => {
         event.stopPropagation()
-        if (event.nativeEvent.isComposing) return
+        if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+        // A portaled popover opened from inside this editor (such as the text
+        // color picker) owns keyboard navigation and Escape while it is open.
+        if (dialog.current?.querySelector('.popover-wrap [aria-expanded="true"]')) return
         if (event.key === 'Escape') {
           event.preventDefault()
           onClose()

@@ -43,19 +43,16 @@ import { FeatureLoading } from './components/FeatureLoading'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { Popover } from './components/Popover'
 import {
-  appUpdateCheckedAt,
   appUpdateInstall,
   availableAppUpdate,
   checkForAppUpdates,
-  noteAppUpdateChecked,
-  noteAppUpdateCheck,
-  notePiCliUpdateChecked,
-  notePiCliUpdate,
-  piCliUpdateCheckedAt,
   restoreDownloadedAppUpdate,
   restorePersistedAppUpdate,
+  runAutomaticAppUpdateCheck,
+  runAutomaticPiCliUpdateCheck,
   startAppUpdateDownload,
-  subscribeAvailableAppUpdate
+  subscribeAvailableAppUpdate,
+  UPDATE_CHECK_TICK_MS
 } from './lib/app-update'
 import { matchesAnyShortcut, withChordHint, type ShortcutId } from './lib/shortcuts'
 import { errorText } from './lib/ipc-error'
@@ -165,7 +162,6 @@ import { findSubagentTask, type SubagentSelection } from './lib/subagents'
 const INSPECTOR_EXIT_MS = 200
 /** Matches the shell's return fade in global.css, a frame past `--dur-fast`. */
 const SETTINGS_RETURN_MS = 140
-const AUTOMATIC_UPDATE_INTERVAL_MS = 12 * 60 * 60 * 1000
 /**
  * How long a launch waits before its first update check.
  *
@@ -563,43 +559,22 @@ export default function App() {
     // A running conversation is left alone.
     if (anySessionStreaming) return
 
-    let running = false
-    const checkForUpdates = async () => {
-      if (running) return
-      running = true
-      // The clock lives in the module and is seeded from the last launch's
-      // answer (see `restoreUpdateCheckStamps`), so a launch minutes after a
-      // check does not fetch again.
-      noteAppUpdateChecked()
-      try {
-        const result = await window.pi.app.checkUpdate()
-        // The reading belongs to the module, not to this effect: a check that
-        // answers after a dependency changed still described the app as it is,
-        // and throwing it away is how a startup check could report nothing.
-        noteAppUpdateCheck(result)
-      } catch {
-        // Transient update errors are retried on the next scheduled check.
-      } finally {
-        running = false
-      }
+    // Both the schedule clock and the in-flight guard live in `app-update.ts`
+    // so rebuilding this effect across streaming changes never launches a
+    // second overlapping GitHub check or skips a due window.
+    const checkForUpdates = () => {
+      void runAutomaticAppUpdateCheck()
     }
 
     // `anySessionStreaming` is a dependency so the check never races a run in
     // progress, but a finished turn flipping it back must not fire a network
-    // check of its own. The interval owns the schedule.
-    // The gate is read when the timer fires: the clocks are seeded from the
-    // stamps asynchronously (`restoreUpdateCheckStamps`), so asking here would
-    // schedule the launch check before last launch's answer has been read.
-    const launchCheck = window.setTimeout(() => {
-      if (Date.now() - appUpdateCheckedAt() < AUTOMATIC_UPDATE_INTERVAL_MS) return
-      void checkForUpdates()
-    }, LAUNCH_UPDATE_DELAY_MS)
-    const interval = window.setInterval(
-      () => void checkForUpdates(),
-      AUTOMATIC_UPDATE_INTERVAL_MS
-    )
+    // check of its own: the ticker owns the schedule and the gate keeps it
+    // quiet. A tick, not the interval itself — this effect is rebuilt on every
+    // run start and stop, and a long timer restarted that often never fires.
+    const launchCheck = window.setTimeout(checkForUpdates, LAUNCH_UPDATE_DELAY_MS)
+    const ticker = window.setInterval(checkForUpdates, UPDATE_CHECK_TICK_MS)
     return () => {
-      window.clearInterval(interval)
+      window.clearInterval(ticker)
       window.clearTimeout(launchCheck)
     }
   }, [anySessionStreaming, automaticUpdates])
@@ -615,47 +590,24 @@ export default function App() {
     if (anySessionStreaming) return
 
     let active = true
-    let running = false
-    const checkPiCli = async () => {
-      if (running) return
-      running = true
-      notePiCliUpdateChecked()
-      try {
-        const status = await window.pi.app.checkPiCliUpdate()
-        // Same rule as above: the reading is the module's. The effect is torn
-        // down and rebuilt while `info` and the settings arrive at startup, and
-        // an answer that lands in that window must still reach the About page.
-        notePiCliUpdate(status)
-        if (!active || automaticUpdates !== true || !status.hasUpdate) return
-        // Installing the CLI writes a copy the app launches, so it follows the
-        // same switch that lets the app fetch a release in the background.
-        const upgraded = await window.pi.app.upgradePiCli()
-        if (!upgraded.success) return
-        // The About page reads the running version from `info`; its badge comes
-        // from the CLI reading, which just moved to the version it installed.
-        // Like a check, this reading belongs to the module: a run that started
-        // while npm was working tears this effect down, and that must not leave
-        // the badge offering the update that was already installed.
-        notePiCliUpdate({ current: upgraded.version ?? status.latest ?? status.current, hasUpdate: false })
-        void refreshInfo()
-        if (active) showToast(t('Upgrade completed'))
-      } catch {
-        // The next scheduled check tries again.
-      } finally {
-        running = false
-      }
+    const checkPiCli = () => {
+      void runAutomaticPiCliUpdateCheck({
+        autoUpgrade: () => active && automaticUpdates === true,
+        onUpgraded: () => {
+          void refreshInfo()
+          if (active) showToast(t('Upgrade completed'))
+        }
+      })
     }
 
-    // Read when the timer fires, like the app-release check above: the stamped
-    // answer from the previous launch is seeded asynchronously.
-    const launchCheck = window.setTimeout(() => {
-      if (Date.now() - piCliUpdateCheckedAt() < AUTOMATIC_UPDATE_INTERVAL_MS) return
-      void checkPiCli()
-    }, LAUNCH_UPDATE_DELAY_MS)
-    const interval = window.setInterval(() => void checkPiCli(), AUTOMATIC_UPDATE_INTERVAL_MS)
+    // Same tick as the app-release check above: the gate and in-flight guard
+    // inside `runAutomaticPiCliUpdateCheck` decide what reaches the registry,
+    // so a rebuilt effect loses no schedule and never overlaps requests.
+    const launchCheck = window.setTimeout(checkPiCli, LAUNCH_UPDATE_DELAY_MS)
+    const ticker = window.setInterval(checkPiCli, UPDATE_CHECK_TICK_MS)
     return () => {
       active = false
-      window.clearInterval(interval)
+      window.clearInterval(ticker)
       window.clearTimeout(launchCheck)
     }
   }, [anySessionStreaming, automaticUpdates, info?.pi.source, refreshInfo, showToast, t])

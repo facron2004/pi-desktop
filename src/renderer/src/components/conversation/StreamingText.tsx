@@ -3,7 +3,8 @@ import {
   OPEN_FENCE_FAST_PATH_CHARS,
   indentedTailPage,
   parseOpenFenceTail,
-  parseOpenTableTail
+  parseOpenTableTail,
+  releaseTailCache
 } from '../../lib/streaming-markdown'
 import { useStreamingMarkdown } from '../../lib/use-streaming-markdown'
 import { OpenTableBlock } from './OpenTableBlock'
@@ -354,6 +355,26 @@ export const StreamingText = memo(function StreamingText({
   const indentedCode = useMemo(
     () => (revealing && !codeTail && !openTable ? indentedTailPage(split.tail, revealKey) : null),
     [revealKey, revealing, codeTail, openTable, split.tail]
+  )
+  const usedTailCacheRef = useRef(false)
+  if (openFence || openTable || indentedCode) {
+    usedTailCacheRef.current = true
+  }
+  const settledFence = !revealing && openFence !== null
+  useEffect(() => {
+    if (!revealing && (revealKey !== undefined || usedTailCacheRef.current)) {
+      usedTailCacheRef.current = false
+      releaseTailCache(revealKey)
+    }
+  }, [revealing, revealKey, settledFence])
+  useEffect(
+    () => () => {
+      if (revealKey !== undefined || usedTailCacheRef.current) {
+        usedTailCacheRef.current = false
+        releaseTailCache(revealKey)
+      }
+    },
+    [revealKey]
   )
 
   return (

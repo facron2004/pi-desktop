@@ -47,7 +47,7 @@
 }
 
 .composer__add-action[data-page='image'] .composer__add-action-icon {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .composer__add-action-copy,

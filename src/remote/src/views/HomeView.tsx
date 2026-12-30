@@ -217,6 +217,16 @@ export function HomeView(): React.JSX.Element {
     target ? state.startConversationErrors[target.id] ?? '' : ''
   )
   const [images, setImages] = useState<DraftImage[]>(() => (draftKey ? loadAttachments(draftKey) : []))
+  const activeKeyRef = useRef(draftKey)
+  const mountedRef = useRef(true)
+  activeKeyRef.current = draftKey
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   useEffect(() => {
     // `boot()` already loads the account; this covers arriving from the pairing
@@ -228,6 +238,8 @@ export function HomeView(): React.JSX.Element {
   useEffect(() => {
     setImages(draftKey ? loadAttachments(draftKey) : [])
     setAttachError('')
+    setPicking(false)
+    setBusy(false)
   }, [draftKey])
 
   // Closing the drawer without navigating hands the keyboard back to the
@@ -260,17 +272,20 @@ export function HomeView(): React.JSX.Element {
   const canSend = Boolean(target) && text.length > 0 && !busy
 
   const addImages = async (files: File[]): Promise<void> => {
-    if (!draftKey) return
+    const targetKey = draftKey
+    if (!targetKey) return
     setPicking(true)
     setAttachError('')
     try {
-      const result = await prepareAttachments(files, draftImageLimit() - images.length)
+      const room = draftImageLimit() - loadAttachments(targetKey).length
+      const result = await prepareAttachments(files, room)
       if (result.images.length > 0) {
-        const next = [...images, ...result.images].slice(0, draftImageLimit())
-        saveAttachments(draftKey, next)
-        setImages(next)
+        const latest = loadAttachments(targetKey)
+        const next = [...latest, ...result.images].slice(0, draftImageLimit())
+        saveAttachments(targetKey, next)
+        if (mountedRef.current && activeKeyRef.current === targetKey) setImages(next)
       }
-      if (result.rejected > 0) {
+      if (result.rejected > 0 && mountedRef.current && activeKeyRef.current === targetKey) {
         setAttachError(
           result.rejected === 1
             ? '有一张图片无法添加：格式不支持，或压缩后仍然太大。'
@@ -278,33 +293,35 @@ export function HomeView(): React.JSX.Element {
         )
       }
     } finally {
-      setPicking(false)
+      if (mountedRef.current && activeKeyRef.current === targetKey) setPicking(false)
     }
   }
 
   const removeImage = (id: string): void => {
     if (!draftKey) return
-    const next = images.filter((image) => image.id !== id)
+    const next = loadAttachments(draftKey).filter((image) => image.id !== id)
     saveAttachments(draftKey, next)
     setImages(next)
   }
 
   const submit = async (): Promise<void> => {
     if (!target || !canSend) return
+    const targetKey = draftKey
+    const currentImages = loadAttachments(targetKey)
     setBusy(true)
     try {
-      const sentIds = images.map((image) => image.id).join(',')
-      const outgoing = images.map(({ data, mimeType }) => ({ data, mimeType }))
+      const sentIds = currentImages.map((image) => image.id).join(',')
+      const outgoing = currentImages.map(({ data, mimeType }) => ({ data, mimeType }))
       // The store clears the draft and navigates to the new conversation, so
       // this view is usually unmounted before the request settles. A failed
       // send leaves the draft and its pictures where they were.
       const result = await startConversation(target.id, draft, outgoing)
-      if (result !== null && loadAttachments(draftKey).map((image) => image.id).join(',') === sentIds) {
-        clearAttachments(draftKey)
-        setImages([])
+      if (result !== null && loadAttachments(targetKey).map((image) => image.id).join(',') === sentIds) {
+        clearAttachments(targetKey)
+        if (mountedRef.current && activeKeyRef.current === targetKey) setImages([])
       }
     } finally {
-      setBusy(false)
+      if (mountedRef.current && activeKeyRef.current === targetKey) setBusy(false)
     }
   }
 

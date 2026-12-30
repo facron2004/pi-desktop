@@ -1,5 +1,26 @@
+import { realpathSync } from 'node:fs'
+import path from 'node:path'
 import type { AppSettings, Workspace } from '@shared/types'
 import { folderKey } from './folder-key'
+import { isBlockedWindowsExternalPath } from './workspace-files'
+
+/**
+ * Resolve symlinks/junctions (and Windows `subst` drives via `realpathSync.native`)
+ * before comparing folder keys, while refusing to touch UNC/device paths.
+ */
+function canonicalFolderKey(value: string): string {
+  const trimmed = value.trim()
+  if (!trimmed || /^(?:\\\\|\/\/)/.test(trimmed)) return folderKey(value)
+  if (process.platform === 'win32' && isBlockedWindowsExternalPath(path.resolve(trimmed))) {
+    return folderKey(value)
+  }
+  try {
+    const resolveReal = realpathSync.native ?? realpathSync
+    return folderKey(resolveReal(trimmed))
+  } catch {
+    return folderKey(value)
+  }
+}
 
 /**
  * The project-trust choice for one folder.
@@ -26,14 +47,33 @@ export function workspaceForCwd(
   // with the same project every time, so the primary claim is the owner; array
   // order would otherwise decide, and `dedupeWorkspaces` keeps a duplicate's
   // original position.
-  const primary = workspaces.find(
+  const lexicalPrimary = workspaces.find(
     (workspace) => Boolean(workspace.path && workspace.path.trim()) && folderKey(workspace.path) === wanted
   )
-  if (primary) return primary
-  return workspaces.find((workspace) => {
+  if (lexicalPrimary) return lexicalPrimary
+
+  // Match symlink/junction-resolved paths (`resolveRuntimeCwd` passes `realpath`
+  // while settings may store the link spelling, or vice versa). Primary claims
+  // still outrank secondary claims across realpath aliases.
+  const realWanted = canonicalFolderKey(cwd)
+  const realPrimary = workspaces.find(
+    (workspace) =>
+      Boolean(workspace.path && workspace.path.trim()) && canonicalFolderKey(workspace.path) === realWanted
+  )
+  if (realPrimary) return realPrimary
+
+  const lexicalSecondary = workspaces.find((workspace) => {
     const folders = workspace.folders ?? []
     return folders.some(
       (folder) => typeof folder === 'string' && Boolean(folder.trim()) && folderKey(folder) === wanted
+    )
+  })
+  if (lexicalSecondary) return lexicalSecondary
+
+  return workspaces.find((workspace) => {
+    const folders = workspace.folders ?? []
+    return folders.some(
+      (folder) => typeof folder === 'string' && Boolean(folder.trim()) && canonicalFolderKey(folder) === realWanted
     )
   })
 }

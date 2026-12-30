@@ -994,6 +994,7 @@ export const Thread = memo(function Thread() {
         return
       }
       if (event.key === 'Escape' && searchOpen) {
+        if (event.isComposing || event.keyCode === 229 || event.defaultPrevented) return
         event.preventDefault()
         closeSearch()
       }
@@ -1607,6 +1608,10 @@ export const Thread = memo(function Thread() {
               turnSearchMatch || (Boolean(foldQuery) && matchesTurnThinking(turn, foldQuery))
                 ? deferredSearchQuery
                 : ''
+            const copiedUserId =
+              copied && (copied === userId || turn.steers.some((steer) => steer.id === copied))
+                ? copied
+                : null
             return (
               <ErrorBoundary key={`${clientKey}:${turn.id}`} scope="turn">
                 <SearchContext.Provider value={turnSearchQuery}>
@@ -1618,7 +1623,7 @@ export const Thread = memo(function Thread() {
                   models={models}
                   t={t}
                   onCopy={copy}
-                  userCopied={copied === userId}
+                  copiedUserId={copiedUserId}
                   replyCopied={Boolean(replyId && copied === replyId)}
                   onEdit={isMainSurface && activeSessionFile ? beginMessageEdit : undefined}
                   onFork={isMainSurface && activeSessionFile ? forkFromMessage : undefined}
@@ -1744,7 +1749,7 @@ interface ThreadTurnViewProps {
   models: ModelInfo[]
   t: (text: string) => string
   onCopy: (id: string, text: string) => void
-  userCopied: boolean
+  copiedUserId: string | null
   /** The reply's own copy control has just answered for this turn. */
   replyCopied: boolean
   onEdit?: (item: UserItem) => void
@@ -1815,6 +1820,7 @@ function sameTurnContent(left: Turn, right: Turn): boolean {
     left.id === right.id &&
     left.user === right.user &&
     left.roundBreak === right.roundBreak &&
+    sameReferences(left.steers, right.steers) &&
     sameReferences(left.assistants, right.assistants) &&
     sameReferences(left.tools, right.tools) &&
     sameReferences(left.notices, right.notices) &&
@@ -1838,7 +1844,7 @@ function equalThreadTurnViewProps(
     previous.models === next.models &&
     previous.t === next.t &&
     previous.onCopy === next.onCopy &&
-    previous.userCopied === next.userCopied &&
+    previous.copiedUserId === next.copiedUserId &&
     previous.replyCopied === next.replyCopied &&
     previous.onEdit === next.onEdit &&
     previous.onFork === next.onFork &&
@@ -1858,7 +1864,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
   models,
   t,
   onCopy,
-  userCopied,
+  copiedUserId,
   replyCopied,
   onEdit,
   onFork,
@@ -2057,7 +2063,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
         <UserMessage
           item={turn.user}
           onCopy={onCopy}
-          copied={userCopied ? turn.user.id : null}
+          copied={copiedUserId === turn.user.id ? turn.user.id : null}
           onEdit={onEdit}
           onFork={onFork}
           onCancelEdit={onCancelEdit}
@@ -2092,7 +2098,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
                   key={item.id}
                   item={item}
                   onCopy={onCopy}
-                  copied={userCopied ? item.id : null}
+                  copied={copiedUserId === item.id ? item.id : null}
                   onFork={onFork}
                 />
               )}

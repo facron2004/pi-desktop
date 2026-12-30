@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { Check, Copy, FileDiff, MessageSquarePlus, RefreshCw, X } from 'lucide-react'
 import type { AppLanguage, GitCommit as GitCommitEntry } from '@shared/types'
 import { useDialogFocus } from '../hooks/useDialogFocus'
@@ -441,7 +442,8 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
 
   return (
     <>
-      <div className="modal-layer" onMouseDown={onClose}>
+      {createPortal(
+        <div className="modal-layer" onMouseDown={onClose}>
         <div
           ref={dialogRef}
           className="modal modal--change-graph"
@@ -480,7 +482,9 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
           </div>
           <div className="modal__body change-graph">{body}</div>
         </div>
-      </div>
+      </div>,
+        document.body
+      )}
 
       {detailHash ? <CommitDetailDialog hash={detailHash} onClose={() => setDetailHash(null)} /> : null}
     </>

@@ -2024,7 +2024,7 @@ button.tool-link__target {
 .tool--link[data-status='running'] .tool-link__icon,
 .tool[data-status='running'] > .tool__head .tool__icon,
 .process[data-status='running'] > .process__head .process__icon {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 /* A live label keeps its words steady and only its ellipsis moves: three dots

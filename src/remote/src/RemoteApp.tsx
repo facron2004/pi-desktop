@@ -87,6 +87,8 @@ export function RemoteApp() {
       // there. The poll that follows is what earns the word.
       if (state.connection === 'offline') state.setConnection('reconnecting')
       void state.refreshActivity()
+      if (!state.serverInfo) void state.loadStatus()
+      if (!state.modelsLoaded && !state.modelsLoading) void state.loadModels()
     }
     const onOffline = (): void => {
       const state = useAppStore.getState()

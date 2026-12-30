@@ -77,6 +77,40 @@ function toolAnchor(id: unknown, timestamp?: number): ContextAnchor | undefined 
 
 const SECTION_NAMES = new Set(['preamble', 'rules', 'docs', 'addendum', 'project_context', 'skills', 'model', 'cwd'])
 
+/** Only messages that actually have an inspector row may be opened. Keep
+ * their ordered visible blocks without private tool details, signatures,
+ * redacted blocks or binary data. The preview size limit does not apply here. */
+export function contextMessageRecords(snapshot: SessionContextSnapshot, messages: AgentMessage[]) {
+  const records = new Map<number, Record<string, unknown>>()
+  for (const { messageIndex } of snapshot.entries) {
+    if (messageIndex === undefined || records.has(messageIndex)) continue
+    const message = messages[messageIndex]
+    if (!message || message.excludeFromContext || message.role === 'system') continue
+    const record: Record<string, unknown> = { role: message.role }
+    if (Array.isArray(message.content)) {
+      const blocks: Record<string, unknown>[] = []
+      for (const block of message.content) {
+        if (block?.type === 'text') blocks.push({ type: 'text', text: block.text })
+        if (block?.type === 'thinking' && !block.redacted) blocks.push({ type: 'thinking', thinking: block.thinking })
+        if (block?.type === 'image') blocks.push({ type: 'image', mimeType: block.mimeType })
+        if (block?.type === 'toolCall') {
+          blocks.push({ type: 'toolCall', id: block.id, name: block.name, namespace: block.namespace, arguments: block.arguments })
+        }
+      }
+      record.content = blocks
+    } else if (typeof message.content === 'string') {
+      record.content = message.content
+    }
+    for (const field of ['toolCallId', 'toolName', 'isError', 'command', 'output', 'exitCode', 'cancelled',
+      'truncated', 'fullOutputPath', 'summary', 'tokensBefore', 'fromId', 'customType', 'display', 'api', 'provider',
+      'model', 'thinkingLevel', 'usage', 'stopReason', 'errorMessage', 'timestamp', 'entryId']) {
+      if (message[field] !== undefined) record[field] = message[field]
+    }
+    records.set(messageIndex, record)
+  }
+  return records
+}
+
 export function contextSnapshot(
   messages: AgentMessage[],
   source: SessionContextSnapshot['source'],
@@ -227,6 +261,7 @@ export function contextSnapshot(
         parts.reduce((sum, part) => sum + part.length, 0), anchor)
     } else continue
 
+    for (let j = entryStart; j < entries.length; j++) entries[j]!.messageIndex = i
     const weight = messageWeight - before
     if (!weight) continue
     const number = call?.turn ?? turnNumbers[i]!

@@ -1,4 +1,4 @@
-import { useMemo, useState, type ComponentType, type CSSProperties } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type ComponentType, type CSSProperties } from 'react'
 import {
   Brain,
   FileText,
@@ -19,6 +19,7 @@ import {
   contextBuckets,
   contextCards,
   contextTimeline,
+  timelineSamples,
   type ContextBucket,
   type ContextCard,
   type ContextTimelinePoint
@@ -122,18 +123,31 @@ function UsedContextBlocks({ segments }: { segments: ContextCard[] }) {
 }
 
 /**
- * One bar per turn: the context each prompt added, or how large the context
- * stood after it. The bars are a shape; the peak and the axis carry the numbers
- * a screen reader can read, so no bar needs its own tab stop.
+ * Fit the whole history in the pane. Each bar needs 2px plus a 2px gap.
+ * The axis and accessible turn count always describe the complete series.
  */
 function Timeline({ points, peak }: { points: ContextTimelinePoint[]; peak: number }) {
   const t = useT()
   const [cumulativeMode, setCumulativeMode] = useState(false)
-  const values = points.map((point) => (cumulativeMode ? point.cumulative : point.tokens))
-  const max = Math.max(1, ...values)
-  if (!points.length) return null
+  const plot = useRef<HTMLDivElement>(null)
+  const [capacity, setCapacity] = useState(64)
+  const hasPoints = points.length > 0
+  useLayoutEffect(() => {
+    const element = plot.current
+    if (!element) return
+    // The observer supplies the initial measurement too. Reading clientWidth
+    // here would force layout of the entire inspector before the first paint.
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setCapacity(Math.max(1, Math.floor((entry.contentRect.width + 2) / 4)))
+    })
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [hasPoints])
+  if (!hasPoints) return null
+  const samples = timelineSamples(points, capacity, cumulativeMode)
   const last = points[points.length - 1]!
   const first = points[0]!
+  const max = Math.max(1, cumulativeMode ? last.cumulative : peak)
   return (
     <figure className="ctx-timeline">
       <figcaption>
@@ -149,16 +163,17 @@ function Timeline({ points, peak }: { points: ContextTimelinePoint[]; peak: numb
         </span>
       </figcaption>
       <div
+        ref={plot}
         className="ctx-timeline__plot"
         role="img"
         aria-label={`${points.length} ${t('turns')} · ${t('Peak')} +${formatTokens(peak)}`}
       >
-        {points.map((point, index) => (
+        {samples.map((point) => (
           <span
             className="ctx-timeline__bar"
-            key={`${point.number}:${index}`}
-            style={{ height: `${Math.max(3, (values[index]! / max) * 100)}%` }}
-            title={`#${point.number} · ${point.label}`}
+            key={point.number}
+            style={{ height: `${Math.max(3, ((cumulativeMode ? point.cumulative : point.tokens) / max) * 100)}%` }}
+            title={`#${point.number} · ${cumulativeMode ? '~' + formatTokens(point.cumulative) : point.label}`}
           />
         ))}
       </div>

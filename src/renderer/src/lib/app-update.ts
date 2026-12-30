@@ -384,23 +384,61 @@ export function restoreDownloadedAppUpdate(): Promise<void> {
 export function noteAppUpdateCheck(result: VersionCheckResult): void {
   // One check answers both questions, so the CLI slot is refreshed with it.
   notePiCliUpdate(result.piCli)
-  publishAppUpdateCheck(result)
+  publishAppStatus(result.app, result.piCli, result)
+  // Keep the automatic-check clocks aligned with manual checks that actually
+  // answered, so the 5-minute ticker does not immediately re-query what the
+  // user just checked.
+  if (!result.app.error) noteAppUpdateChecked()
+  if (!result.piCli.error && result.piCli.latest !== undefined) notePiCliUpdateChecked()
 }
 
-/** The app-release half on its own; a restore has no live CLI answer to publish. */function publishAppUpdateCheck(result: VersionCheckResult): void {
+/**
+ * Remember an app-release reading that arrived without a CLI one.
+ *
+ * The automatic check asks GitHub only (`checkAppUpdate` on the bridge): the CLI
+ * half of a full check spawns the bundled agent to read its version, and that
+ * question has a slower schedule of its own. Everything the reading decides — the
+ * sidebar button, the stored snapshot, whether a downloaded installer still
+ * belongs to the release on offer — is the same either way, so it goes through
+ * the same door; only the CLI slot is left alone, and the About page keeps the
+ * reading it was last given.
+ */
+export function noteAppReleaseStatus(status: VersionItemStatus): void {
+  publishAppStatus(status)
+}
+
+/**
+ * Publish an app-release answer.
+ *
+ * `app` is the reading; `piCli` is the CLI half a full check answered beside it;
+ * `whole` is that check's own pair, kept as it arrived so a subscriber comparing
+ * `lastAppUpdateCheck()` by identity still sees the object the check returned.
+ */
+function publishAppStatus(
+  app: VersionItemStatus,
+  piCli?: VersionItemStatus,
+  whole?: VersionCheckResult
+): void {
   // A failed check must not replace the last good reading either — the About
   // page reads the same persisted result as the sidebar badge.
-  if (!result.app.error) {
-    lastCheck = result
+  if (!app.error) {
+    lastCheck = whole ?? {
+      app,
+      // A pair is what the About page shows: the CLI half this reading carried,
+      // else the slot the CLI's own schedule fills — the same reading the page's
+      // CLI row draws — and only then the pair already in hand. A made-up
+      // version would claim a reading no check ever took.
+      piCli: piCli ?? piCliReading ?? lastCheck?.piCli ?? { current: app.current, hasUpdate: false }
+    }
     for (const listener of checkListeners) listener(lastCheck)
   }
-  const next = result.app.hasUpdate && result.app.latest
+  const next = app.hasUpdate && app.latest
     ? {
-        current: result.app.current,
-        latest: result.app.latest,
-        ...(result.app.installerBytes ? { bytes: result.app.installerBytes } : {})
+        current: app.current,
+        latest: app.latest,
+        ...(app.installerBytes ? { bytes: app.installerBytes } : {})
       }
-    : result.app.error
+    : app.error
       ? available
       : null
   // A downloaded installer belongs to one release. A check that *reached the
@@ -410,7 +448,7 @@ export function noteAppUpdateCheck(result: VersionCheckResult): void {
   // are still on disk, still verified, and the main process only prunes them
   // after a check that succeeded.
   if (
-    !result.app.error &&
+    !app.error &&
     install &&
     install.stage !== 'installing' &&
     (!next || next.latest !== install.version)
@@ -467,7 +505,7 @@ export async function restorePersistedAppUpdate(): Promise<void> {
   // has not answered for itself: the pair the check reported is a fact, the
   // fallback above is not a CLI reading at all.
   if (state.piCli && !piCliReading) notePiCliUpdate(state.piCli)
-  publishAppUpdateCheck(result)
+  publishAppStatus(result.app, state.piCli)
 }
 
 /**
@@ -527,37 +565,196 @@ export function dismissAppUpdateResult(): void {
  * ------------------------------------------------------------------ */
 
 /**
- * The wall clock of the last attempt each automatic check made.
+ * How long one successful app-release check covers the next one.
+ *
+ * This was twelve hours, shared with the launch gate, and that is what made the
+ * automatic check invisible: a launch nine hours after a morning check asked
+ * nothing, so a release published in between was only ever found through the
+ * manual entry points. An hour is short enough that a reader who leaves the app
+ * open — or reopens it after lunch — hears about a release the same day, and long
+ * enough that a relaunch inside it still costs no request at all.
+ *
+ * The check itself is one HEAD against GitHub's `/releases/latest` redirect: no
+ * API quota and no download (see `checkAppVersion`). The expensive step, fetching
+ * the installer, is armed by what this finds and runs once per release.
+ */
+export const APP_UPDATE_RECHECK_MS = 60 * 60 * 1000
+
+/**
+ * How long one successful Pi CLI reading covers the next one.
+ *
+ * The CLI is the agent this app drives rather than the app itself: a check reads
+ * up to two registry documents, it is checked whatever the reader chose about app
+ * updates, and its version moves with `npm`. Twelve hours is the span the app
+ * release used to share; asking the registry hourly for an agent that ships daily
+ * would spend the check on a question nothing changed.
+ */
+export const PI_CLI_UPDATE_RECHECK_MS = 12 * 60 * 60 * 1000
+
+/**
+ * How often the running app asks whether a check is due.
+ *
+ * A tick, not the check interval. The effects that own these schedules are torn
+ * down and rebuilt whenever a run starts or stops — a check never races a running
+ * conversation — so a long `setInterval` restarted on every rebuild is a timer
+ * that never fires. The tick costs a timer; the gate inside it decides what
+ * reaches the network.
+ */
+export const UPDATE_CHECK_TICK_MS = 5 * 60 * 1000
+
+/**
+ * When a failed attempt lets its gate open again.
+ *
+ * A check that answered nothing — an offline launch, a GitHub hiccup — must not
+ * close the gate for a whole recheck window. Ten minutes comes back by itself and
+ * is still too slow to hammer a network that is down.
+ */
+export const UPDATE_CHECK_RETRY_MS = 10 * 60 * 1000
+
+/**
+ * The wall clock each automatic check last answered at.
  *
  * `App.tsx` kept these in a component ref, which starts at zero on every launch:
  * both checks — a GitHub release read and up to two registry fetches, measured
  * at **0.5–1.2 s each** on this machine — therefore ran on every start, even one
  * minutes after the last. They live here now and are seeded from the stamps the
- * main process keeps, so a launch inside the 12-hour interval schedules nothing —
- * the interval now spans launches instead of restarting with each one. A manual
- * check (Help → Check for updates, the About page) never consults them.
+ * main process keeps (`restoreUpdateCheckStamps`), so the schedule spans launches
+ * instead of restarting with each one. A manual check (Help → Check for updates,
+ * the About page) never consults them.
  */
 let lastAppCheckAt = 0
 let lastPiCliCheckAt = 0
 
-/** When the app-release check last asked, in `Date.now()` milliseconds. */
+/** When a failed attempt lets its gate open again; 0 means nothing is waiting. */
+let appCheckRetryAt = 0
+let piCliCheckRetryAt = 0
+
+/** When the app-release check last answered, in `Date.now()` milliseconds. */
 export function appUpdateCheckedAt(): number {
   return lastAppCheckAt
 }
 
-/** When the Pi CLI check last asked. */
+/** When the Pi CLI check last answered. */
 export function piCliUpdateCheckedAt(): number {
   return lastPiCliCheckAt
 }
 
-/** Note that the app-release check is asking now. */
+/** Note that the app-release check answered now. */
 export function noteAppUpdateChecked(at = Date.now()): void {
   lastAppCheckAt = at
+  appCheckRetryAt = 0
 }
 
-/** Note that the Pi CLI check is asking now. */
+/** Note that the Pi CLI check answered now. */
 export function notePiCliUpdateChecked(at = Date.now()): void {
   lastPiCliCheckAt = at
+  piCliCheckRetryAt = 0
+}
+
+/**
+ * Whether the app-release check is due.
+ *
+ * The one rule both the launch timer and the ticker ask: a reading younger than
+ * `APP_UPDATE_RECHECK_MS` covers a launch, and an attempt that failed reopens the
+ * gate after `UPDATE_CHECK_RETRY_MS` instead of a full window.
+ */
+export function appUpdateCheckDue(now = Date.now()): boolean {
+  if (appCheckRetryAt && now < appCheckRetryAt) return false
+  return now - lastAppCheckAt >= APP_UPDATE_RECHECK_MS
+}
+
+/** The same rule for the bundled CLI's slower schedule. */
+export function piCliUpdateCheckDue(now = Date.now()): boolean {
+  if (piCliCheckRetryAt && now < piCliCheckRetryAt) return false
+  return now - lastPiCliCheckAt >= PI_CLI_UPDATE_RECHECK_MS
+}
+
+/** Note that an app-release attempt answered nothing: the gate opens again soon. */
+export function noteAppUpdateCheckFailed(at = Date.now()): void {
+  appCheckRetryAt = at + UPDATE_CHECK_RETRY_MS
+}
+
+/** Note that a CLI attempt answered nothing: its gate opens again soon too. */
+export function notePiCliUpdateCheckFailed(at = Date.now()): void {
+  piCliCheckRetryAt = at + UPDATE_CHECK_RETRY_MS
+}
+
+/**
+ * In-flight automatic checks live at module scope so `App.tsx` effect rebuilds
+ * across streaming or setting changes cannot launch overlapping network checks.
+ */
+let appAutoCheckInFlight: Promise<VersionItemStatus | null> | null = null
+let piCliAutoCheckInFlight: Promise<VersionItemStatus | null> | null = null
+
+/**
+ * Run the automatic GitHub-only app-release check if it is due and not already
+ * in flight (automatically or via a manual check).
+ */
+export function runAutomaticAppUpdateCheck(now = Date.now()): Promise<VersionItemStatus | null> {
+  if (appAutoCheckInFlight) return appAutoCheckInFlight
+  if (checking || !appUpdateCheckDue(now)) return Promise.resolve(null)
+  const promise = (async (): Promise<VersionItemStatus | null> => {
+    try {
+      // GitHub only: a full check also spawns the bundled CLI to read its
+      // version, and that question has its own, slower schedule below.
+      const status = await window.pi.app.checkAppUpdate()
+      noteAppReleaseStatus(status)
+      if (status.error) noteAppUpdateCheckFailed()
+      else noteAppUpdateChecked()
+      return status
+    } catch {
+      // A transient failure reopens the gate in minutes, not a whole window.
+      noteAppUpdateCheckFailed()
+      return null
+    }
+  })()
+  appAutoCheckInFlight = promise
+  void promise.finally(() => {
+    if (appAutoCheckInFlight === promise) appAutoCheckInFlight = null
+  })
+  return promise
+}
+
+/**
+ * Run the automatic Pi CLI check (and optional background upgrade) if due and
+ * not already in flight.
+ */
+export function runAutomaticPiCliUpdateCheck(
+  options: {
+    autoUpgrade?: () => boolean
+    onUpgraded?: (version: string) => void
+    now?: number
+  } = {}
+): Promise<VersionItemStatus | null> {
+  if (piCliAutoCheckInFlight) return piCliAutoCheckInFlight
+  if (checking || !piCliUpdateCheckDue(options.now ?? Date.now())) return Promise.resolve(null)
+  const promise = (async (): Promise<VersionItemStatus | null> => {
+    try {
+      const status = await window.pi.app.checkPiCliUpdate()
+      notePiCliUpdate(status)
+      if (status.error) {
+        notePiCliUpdateCheckFailed()
+        return status
+      }
+      notePiCliUpdateChecked()
+      if (!status.hasUpdate || !options.autoUpgrade?.()) return status
+      const upgraded = await window.pi.app.upgradePiCli()
+      if (!upgraded.success) return status
+      const version = upgraded.version ?? status.latest ?? status.current
+      notePiCliUpdate({ current: version, hasUpdate: false })
+      options.onUpgraded?.(version)
+      return status
+    } catch {
+      // A failed read reopens the CLI gate in a few minutes.
+      notePiCliUpdateCheckFailed()
+      return null
+    }
+  })()
+  piCliAutoCheckInFlight = promise
+  void promise.finally(() => {
+    if (piCliAutoCheckInFlight === promise) piCliAutoCheckInFlight = null
+  })
+  return promise
 }
 
 /**

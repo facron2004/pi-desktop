@@ -581,3 +581,49 @@ test('a run with no id is live outside the queued window, and never on the wrong
   assert.equal(runWorksInTurn({ phase: 'working', runId: 'run-1' }, turn), true)
   assert.equal(runWorksInTurn({ phase: 'working', runId: 'run-2' }, turn), false)
 })
+
+test('buildTurns incremental cache steps back when a turn opener becomes steering or is removed', () => {
+  // 1. A turn-starting user item at turnIndex > 0 promoted to `steering: true`
+  // must fold into the preceding turn instead of staying a separate turn.
+  const u1 = user('u1-inc-steer')
+  const a1 = assistant('a1-inc-steer')
+  const u2 = user('u2-inc-steer')
+  const a2 = assistant('a2-inc-steer')
+  const beforePromote: ThreadItem[] = [u1, a1, u2, a2]
+  const initialTurns = buildTurns(beforePromote)
+  assert.equal(initialTurns.length, 2)
+
+  const promotedItems: ThreadItem[] = [u1, a1, { ...u2, steering: true }, a2]
+  const afterPromote = buildTurns(promotedItems)
+  assert.equal(afterPromote.length, 1, 'promoted steering item must fold into the preceding turn')
+  assert.equal(afterPromote[0].user?.id, u1.id)
+  assert.deepEqual(afterPromote[0].steers.map((s) => s.id), [u2.id])
+  assert.deepEqual(afterPromote[0].assistants.map((a) => a.id), [a1.id, a2.id])
+
+  // 2. Removing a turn-starting pending/opening prompt while leaving a following
+  // assistant item must fold that assistant into the preceding turn instead of
+  // creating a detached synthetic `turn-<id>` turn.
+  const u1b = user('u1-inc-drop')
+  const a1b = assistant('a1-inc-drop')
+  const u2b: UserItem = { ...user('u2-inc-drop'), opening: true, pending: true }
+  const a2b = assistant('a2-inc-drop')
+  const withOpening: ThreadItem[] = [u1b, a1b, u2b, a2b]
+  assert.equal(buildTurns(withOpening).length, 2)
+
+  const afterClearOpening: ThreadItem[] = [u1b, a1b, a2b]
+  const mergedTurns = buildTurns(afterClearOpening)
+  assert.equal(mergedTurns.length, 1, 'removing an opening prompt must merge trailing items into the preceding turn')
+  assert.equal(mergedTurns[0].user?.id, u1b.id)
+  assert.deepEqual(mergedTurns[0].assistants.map((a) => a.id), [a1b.id, a2b.id])
+
+  // 3. Removing a trailing turn opener with no items after it cleanly drops
+  // that turn while keeping the untouched preceding turn by reference.
+  const u1c = user('u1-inc-trunc')
+  const a1c = assistant('a1-inc-trunc')
+  const u2c: UserItem = { ...user('u2-inc-trunc'), pending: true }
+  const beforeTrunc = buildTurns([u1c, a1c, u2c])
+  assert.equal(beforeTrunc.length, 2)
+  const afterTrunc = buildTurns([u1c, a1c])
+  assert.equal(afterTrunc.length, 1)
+  assert.equal(afterTrunc[0], beforeTrunc[0])
+})

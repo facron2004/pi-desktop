@@ -252,6 +252,20 @@ export function ImageViewer({
     setPanning(false)
   }, [])
 
+  const activeSourceRef = useRef(activeSource)
+  activeSourceRef.current = activeSource
+  useEffect(() => {
+    const node = stageRef.current
+    if (!node) return
+    const onWheel = (event: WheelEvent) => {
+      if (!activeSourceRef.current || (!event.ctrlKey && !event.metaKey)) return
+      event.preventDefault()
+      stepZoom(event.deltaY < 0 ? 1 : -1)
+    }
+    node.addEventListener('wheel', onWheel, { passive: false })
+    return () => node.removeEventListener('wheel', onWheel)
+  }, [stepZoom])
+
   return (
     <div className="image-viewer">
       <div
@@ -292,11 +306,6 @@ export function ImageViewer({
           if (!activeSource) return
           if (event.target !== stageRef.current && event.target !== imgRef.current) return
           setZoom((current) => (current === 'fit' ? 1 : 'fit'))
-        }}
-        onWheel={(event) => {
-          if (!activeSource || (!event.ctrlKey && !event.metaKey)) return
-          event.preventDefault()
-          stepZoom(event.deltaY < 0 ? 1 : -1)
         }}
         onKeyDown={(event) => {
           const isMac = useAppStore.getState().info?.platform === 'darwin'
@@ -559,24 +568,43 @@ export function ImageViewer({
 export function useProjectPictures() {
   const [limit, setLimit] = useState(60)
   const workspace = useAppStore((state) => state.workspace)
+  // Wait for `settings.activeWorkspaceId` to catch up to `workspace.id` after
+  // a cross-project session switch so `fs:listImages` scans the new folder.
+  const workspaceSynced = useAppStore((state) => {
+    if (!state.workspace?.path) return true
+    if (!state.workspace?.id) return false
+    if (state.settings.activeWorkspaceId === state.workspace.id) return true
+    if (state.settings.activeWorkspaceId === null) return false
+    const persisted = state.settings.workspaces.find((w) => w.id === state.settings.activeWorkspaceId)
+    return !persisted && state.settings.workspaces[0]?.id === state.workspace.id
+  })
   const [images, setImages] = useState<ProjectImage[] | undefined>(undefined)
   const [scanTruncated, setScanTruncated] = useState(false)
   const [active, setActive] = useState<string | null>(null)
   const [scanError, setScanError] = useState(false)
   const [scanToken, setScanToken] = useState(0)
+  const lastScanRef = useRef<{ path?: string; token: number }>({
+    path: workspace?.path,
+    token: scanToken
+  })
 
   // The main process finds every picture in one walk; asking once per
   // extension made the page walk the whole project nine times.
   useEffect(() => {
     let cancelled = false
+    const scanChanged =
+      lastScanRef.current.path !== workspace?.path || lastScanRef.current.token !== scanToken
+    lastScanRef.current = { path: workspace?.path, token: scanToken }
     setImages(undefined)
     setScanTruncated(false)
     setScanError(false)
-    setActive(null)
+    if (scanChanged) setActive(null)
     if (!workspace?.path) {
       setImages([])
+      setActive(null)
       return
     }
+    if (!workspaceSynced) return
     void window.pi.fs
       .listImages()
       .then((result) => {
@@ -603,7 +631,7 @@ export function useProjectPictures() {
     return () => {
       cancelled = true
     }
-  }, [workspace?.path, scanToken])
+  }, [workspace?.path, workspaceSynced, scanToken])
 
   return { images, scanTruncated, scanError, setScanToken, active, setActive, limit, setLimit }
 }

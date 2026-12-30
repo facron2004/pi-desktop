@@ -118,11 +118,15 @@ export function FileTree({ root, onOpen }: FileTreeProps) {
   const [openIndex, setOpenIndex] = useState<TreeMode | null>(null)
   const [indexChosen, setIndexChosen] = useState(false)
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(readTreeExpanded(root)))
+  const expandedRef = useRef(expanded)
+  const expandedRootRef = useRef(root)
+  if (expandedRootRef.current === root) expandedRef.current = expanded
   const [collapsedChanges, setCollapsedChanges] = useState<Set<string>>(() => new Set())
   const [children, setChildren] = useState<Map<string, FileListResult>>(new Map())
   const childrenRef = useRef(children)
   childrenRef.current = children
   const [loading, setLoading] = useState<Set<string>>(new Set())
+  const rootVersion = useRef(0)
   const [failedDirs, setFailedDirs] = useState<Set<string>>(new Set())
   // Why a folder could not be listed. The retry row prints this instead of the
   // generic line, so a link that leaves the project says what it is rather
@@ -167,6 +171,7 @@ export function FileTree({ root, onOpen }: FileTreeProps) {
   const load = useCallback(
     async (dir: string, force = false) => {
       if (!force && childrenRef.current.has(dir)) return
+      const version = rootVersion.current
       setLoading((current) => new Set(current).add(dir))
       setFailedDirs((current) => {
         if (!current.has(dir)) return current
@@ -182,16 +187,18 @@ export function FileTree({ root, onOpen }: FileTreeProps) {
       })
       try {
         const result = await window.pi.fs.list(dir)
-        if (activeRoot.current === root) setChildren((current) => new Map(current).set(dir, result))
+        if (activeRoot.current === root && rootVersion.current === version) {
+          setChildren((current) => new Map(current).set(dir, result))
+        }
       } catch (error) {
         // The folder may disappear or fail to read; surface a retry row that
         // says why (a link leaving the project, for one).
-        if (activeRoot.current === root) {
+        if (activeRoot.current === root && rootVersion.current === version) {
           setFailedDirs((current) => new Set(current).add(dir))
           setFailedNotes((current) => new Map(current).set(dir, errorText(error)))
         }
       } finally {
-        if (activeRoot.current === root) {
+        if (activeRoot.current === root && rootVersion.current === version) {
           setLoading((current) => {
             const next = new Set(current)
             next.delete(dir)
@@ -204,12 +211,18 @@ export function FileTree({ root, onOpen }: FileTreeProps) {
   )
 
   useEffect(() => {
+    rootVersion.current += 1
+    const restored = new Set(readTreeExpanded(root))
+    expandedRootRef.current = root
+    expandedRef.current = restored
+    childrenRef.current = new Map()
     setChildren(new Map())
+    setLoading(new Set())
     setFailedDirs(new Set())
     setFailedNotes(new Map())
     // A project switch reads the new root's own record; the page itself may
     // have been unmounted in between, and the reader expects their folders back.
-    setExpanded(new Set(readTreeExpanded(root)))
+    setExpanded(restored)
     setCollapsedChanges(new Set())
     setMatches(null)
     setQuery('')
@@ -224,8 +237,13 @@ export function FileTree({ root, onOpen }: FileTreeProps) {
     if (!root || !workspaceSynced) return
     // Wait until `settings.activeWorkspaceId` matches `workspace.id` so a
     // cross-project switch never caches an empty listing from the old root.
-    void load(root, true)
-    setExpanded((current) => new Set(current).add(root))
+    // Load the root and every restored open folder so previously expanded
+    // directories populate their children after remounting or switching projects.
+    const dirs = new Set<string>([root, ...expandedRef.current])
+    for (const dir of dirs) {
+      void load(dir, true)
+    }
+    setExpanded((current) => (current.has(root) ? current : new Set(current).add(root)))
   }, [root, workspaceSynced, load])
 
   // The open folders are a reading position, not conversation state: keep them

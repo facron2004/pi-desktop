@@ -81,14 +81,14 @@ export const CwdWaitDetail = memo(function CwdWaitDetail({
   // after translation and the Chinese and English halves cannot drift apart.
   const operationTemplate = t('Waiting for another operation in {folder}')
   const text = cwdWait.externalHolder
-    ? t('Waiting on another window in {folder}').replace('{folder}', folder)
+    ? t('Waiting on another window in {folder}').replace('{folder}', () => folder)
     : isOperationHolder
-      ? operationTemplate.replace('{folder}', folder)
+      ? operationTemplate.replace('{folder}', () => folder)
       : holderTitle
         ? t('Waiting on {session} in {folder}')
-            .replace('{session}', holderTitle)
-            .replace('{folder}', folder)
-        : t('Waiting for another conversation in {folder}').replace('{folder}', folder)
+            .replace('{session}', () => holderTitle)
+            .replace('{folder}', () => folder)
+        : t('Waiting for another conversation in {folder}').replace('{folder}', () => folder)
 
   return (
     <>
@@ -98,7 +98,7 @@ export const CwdWaitDetail = memo(function CwdWaitDetail({
         {holderElapsed > 0 ? (
           <span className="run-status__holder-time">
             {' · '}
-            {t('Running for {time}').replace('{time}', formatDuration(holderElapsed))}
+            {t('Running for {time}').replace('{time}', () => formatDuration(holderElapsed))}
           </span>
         ) : null}
       </span>

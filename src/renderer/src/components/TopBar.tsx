@@ -245,8 +245,25 @@ export const ModelPicker = memo(function ModelPicker({
   const [recency, setRecency] = useState(readModelRecency)
   const [highlighted, setHighlighted] = useState(0)
   const listRef = useRef<HTMLDivElement>(null)
+  const containerRef = useRef<HTMLDivElement>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const t = useT()
+
+  const closeModelList = useCallback(() => {
+    setShowModels(false)
+    // Returning from the model list unmounts the focused search input or Back
+    // button; move focus into the EffortSlider panel so it does not drop to
+    // document.body and close the Popover on the next Tab.
+    requestAnimationFrame(() => {
+      const container = containerRef.current
+      if (!container || !container.isConnected) return
+      const target =
+        container.querySelector<HTMLElement>(
+          'button:not([disabled]):not([tabindex="-1"]), input:not([disabled]):not([tabindex="-1"]), [tabindex="0"]'
+        ) ?? container
+      target.focus()
+    })
+  }, [])
 
   const levelLabel = (level: string) => t(level.charAt(0).toUpperCase() + level.slice(1))
   const modelLabel = currentModel?.name || currentModel?.id || t('Select model')
@@ -496,12 +513,19 @@ export const ModelPicker = memo(function ModelPicker({
     >
       {(close) => (
         <div
+          ref={containerRef}
           className="model-picker-container"
           role="dialog"
           aria-label={`${t('Model')} · ${t('Reasoning effort')}`}
           aria-busy={updating}
+          tabIndex={-1}
           onKeyDown={(event) => {
-            if (!showModels || event.key !== 'Escape' || event.nativeEvent.isComposing) return
+            if (
+              !showModels ||
+              event.key !== 'Escape' ||
+              event.nativeEvent.isComposing ||
+              event.nativeEvent.keyCode === 229
+            ) return
             event.preventDefault()
             event.stopPropagation()
             if (modelQuery) {
@@ -510,7 +534,7 @@ export const ModelPicker = memo(function ModelPicker({
               searchInputRef.current?.focus()
               return
             }
-            setShowModels(false)
+            closeModelList()
           }}
         >
           {showModels ? (
@@ -520,7 +544,7 @@ export const ModelPicker = memo(function ModelPicker({
                   type="button"
                   className="model-picker__back"
                   aria-label={t('Back')}
-                  onClick={() => setShowModels(false)}
+                  onClick={closeModelList}
                 >
                   <ChevronLeft size={15} />
                 </button>
@@ -552,7 +576,7 @@ export const ModelPicker = memo(function ModelPicker({
                       setHighlighted(0)
                     }}
                     onKeyDown={(event) => {
-                      if (event.nativeEvent.isComposing) return
+                      if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
                       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
                         event.preventDefault()
                         if (displayModels.length === 0) return

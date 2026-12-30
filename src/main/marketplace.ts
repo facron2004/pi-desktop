@@ -6,14 +6,17 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   renameSync,
   statSync,
   unlinkSync,
-  writeFileSync
+  writeFileSync,
+  type Stats
 } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { app } from 'electron'
 import { isValidNpmPackageName, marketplaceEntryKeys } from '@shared/marketplace'
 import type {
@@ -29,7 +32,13 @@ import { MARKETPLACE_SNAPSHOT } from '@shared/marketplace-data'
 import { findLocalPackage } from './local-packages'
 import { runPiCli } from './pi/cli'
 import { properLockfile } from './proper-lockfile'
-import { openWorkspaceFile, resolveWorkspacePath } from './workspace-files'
+import {
+  isBlockedWindowsExternalPath,
+  isPathWithin,
+  openWorkspaceFile,
+  resolveWorkspacePath,
+  withoutWindowsNamespacePrefix
+} from './workspace-files'
 
 /** Cache file under the Electron userData directory holding the last refresh. */
 export const MARKETPLACE_CACHE_FILE = 'marketplace-cache.json'
@@ -447,15 +456,16 @@ function addMarketplaceEntryKeys(keys: Set<string>, entry: MarketplaceEntry): vo
  * renderer can recognize a package by its npm name, install source or repo.
  */
 export async function listInstalledMarketplaceIds(
-  options: { cwd?: string; userDataDir?: string } = {}
+  options: { cwd?: string; userDataDir?: string; trustProject?: boolean } = {}
 ): Promise<string[]> {
   const agentDir = agentDirectory()
   const installedSources: string[] = []
   const userSettings = readSettingsDocument(path.join(agentDir, 'settings.json'))
   installedSources.push(...packageSources(userSettings))
-  const cwd = options.cwd && options.cwd.trim() ? path.resolve(options.cwd.trim()) : undefined
-  if (cwd) {
-    const projectSettings = await readWorkspaceSettingsDocument(cwd, '.pi/settings.json')
+  const projectBoundary =
+    options.trustProject === true ? resolveProjectBoundarySync(options.cwd) : null
+  if (projectBoundary) {
+    const projectSettings = await readWorkspaceSettingsDocument(projectBoundary.lexicalRoot, '.pi/settings.json')
     installedSources.push(...packageSources(projectSettings?.document ?? null))
   }
 
@@ -772,22 +782,173 @@ const MAX_PACKAGE_SKILLS = 30
 const MAX_PACKAGE_EXTENSIONS = 20
 const MAX_SKILL_DESCRIPTION = 500
 
-function readBoundedText(file: string, maxBytes: number): string | null {
+interface ProjectPathBoundary {
+  lexicalRoot: string
+  realRoot: string
+}
+
+/**
+ * Reject raw path strings that must never reach the filesystem: null bytes,
+ * UNC/network shares (`\\server\share`, `//server/share`), or Windows NT/device
+ * namespace prefixes (`\\?\`, `\??\`, `\\.\`).
+ */
+export function isUnsafeMarketplacePathInput(candidate: string): boolean {
+  const trimmed = candidate.trim()
+  if (!trimmed || trimmed.includes('\0')) return true
+  if (/^(?:\\\\|\/\/)/.test(trimmed)) return true
+  if (/^\\\?\?\\/.test(trimmed)) return true
+  return withoutWindowsNamespacePrefix(trimmed) !== trimmed
+}
+
+/**
+ * Reject resolved local paths that name a Windows device, alternate data stream,
+ * or non-drive/UNC target before any `stat`/`realpath` call can reach them.
+ */
+export function isUnsafeResolvedMarketplacePath(resolved: string): boolean {
+  if (!resolved || resolved.includes('\0')) return true
+  const plain = withoutWindowsNamespacePrefix(resolved)
+  if (/^(?:\\\\|\/\/)/.test(plain)) return true
+  if (process.platform === 'win32' && isBlockedWindowsExternalPath(plain)) return true
+  return false
+}
+
+function resolveProjectBoundarySync(cwd: string | undefined): ProjectPathBoundary | null {
+  if (!cwd || !cwd.trim()) return null
+  const trimmed = cwd.trim()
+  if (isUnsafeMarketplacePathInput(trimmed)) return null
+  const lexicalRoot = path.resolve(trimmed)
+  if (isUnsafeResolvedMarketplacePath(lexicalRoot)) return null
   try {
-    const info = statSync(file)
-    if (!info.isFile() || info.size > maxBytes) return null
-    return readFileSync(file, 'utf8').replace(/^\uFEFF/, '')
+    const realRoot = (realpathSync.native ?? realpathSync)(lexicalRoot)
+    if (isUnsafeResolvedMarketplacePath(realRoot)) return null
+    if (!lstatSync(realRoot).isDirectory()) return null
+    return { lexicalRoot, realRoot }
   } catch {
     return null
   }
 }
 
-function isDirectory(target: string): boolean {
-  try {
-    return statSync(target).isDirectory()
-  } catch {
-    return false
+/**
+ * Resolve a local marketplace path while rejecting UNC/device paths and, when a
+ * project boundary is supplied, enforcing step-by-step `lstat` + `realpathSync`
+ * + `isPathWithin(realRoot, realTarget)` before touching any target bytes.
+ */
+function resolveContainedMarketplacePathSync(
+  candidate: string,
+  expectedKind: 'dir' | 'file' | 'any',
+  boundary?: ProjectPathBoundary
+): string | null {
+  if (!candidate || isUnsafeMarketplacePathInput(candidate)) return null
+  const lexical = path.resolve(candidate)
+  if (isUnsafeResolvedMarketplacePath(lexical)) return null
+
+  if (boundary) {
+    const withinReal = isPathWithin(boundary.realRoot, lexical)
+    const withinLexical = isPathWithin(boundary.lexicalRoot, lexical)
+    if (!withinReal && !withinLexical) return null
+
+    // Inspect each path component from the verified root downward via `lstat`
+    // before calling `realpathSync`, so a symlink/junction pointing at a UNC
+    // share or outside directory is refused before the OS traverses it.
+    const walkBase = withinReal ? boundary.realRoot : boundary.lexicalRoot
+    const rel = path.relative(walkBase, lexical)
+    const segments = rel ? rel.split(/[\\/]+/).filter(Boolean) : []
+    let cursor = walkBase
+    for (const segment of segments) {
+      cursor = path.join(cursor, segment)
+      let stepStat: Stats
+      try {
+        stepStat = lstatSync(cursor)
+      } catch {
+        return null
+      }
+      if (stepStat.isSymbolicLink()) {
+        let linkTarget: string
+        try {
+          linkTarget = withoutWindowsNamespacePrefix(readlinkSync(cursor))
+        } catch {
+          return null
+        }
+        if (!linkTarget || isUnsafeMarketplacePathInput(linkTarget)) return null
+        const resolvedLink = path.isAbsolute(linkTarget)
+          ? path.resolve(linkTarget)
+          : path.resolve(path.dirname(cursor), linkTarget)
+        if (isUnsafeResolvedMarketplacePath(resolvedLink)) return null
+        if (!isPathWithin(boundary.realRoot, resolvedLink) && !isPathWithin(boundary.lexicalRoot, resolvedLink)) {
+          return null
+        }
+      }
+    }
+
+    let realTarget: string
+    let finalStat: Stats
+    try {
+      realTarget = (realpathSync.native ?? realpathSync)(lexical)
+      if (isUnsafeResolvedMarketplacePath(realTarget)) return null
+      if (!isPathWithin(boundary.realRoot, realTarget)) return null
+      finalStat = lstatSync(realTarget)
+    } catch {
+      return null
+    }
+    if (expectedKind === 'dir' && !finalStat.isDirectory()) return null
+    if (expectedKind === 'file' && !finalStat.isFile()) return null
+    if (expectedKind === 'any' && !finalStat.isDirectory() && !finalStat.isFile()) return null
+    return realTarget
   }
+
+  let linkStat: Stats
+  try {
+    linkStat = lstatSync(lexical)
+  } catch {
+    return null
+  }
+  if (linkStat.isSymbolicLink()) {
+    let linkTarget: string
+    try {
+      linkTarget = withoutWindowsNamespacePrefix(readlinkSync(lexical))
+    } catch {
+      return null
+    }
+    if (!linkTarget || isUnsafeMarketplacePathInput(linkTarget)) return null
+    const resolvedLink = path.isAbsolute(linkTarget)
+      ? path.resolve(linkTarget)
+      : path.resolve(path.dirname(lexical), linkTarget)
+    if (isUnsafeResolvedMarketplacePath(resolvedLink)) return null
+  }
+
+  let realTarget: string
+  let finalStat: Stats
+  try {
+    realTarget = (realpathSync.native ?? realpathSync)(lexical)
+    if (isUnsafeResolvedMarketplacePath(realTarget)) return null
+    finalStat = lstatSync(realTarget)
+  } catch {
+    return null
+  }
+  if (expectedKind === 'dir' && !finalStat.isDirectory()) return null
+  if (expectedKind === 'file' && !finalStat.isFile()) return null
+  if (expectedKind === 'any' && !finalStat.isDirectory() && !finalStat.isFile()) return null
+  return linkStat.isSymbolicLink() ? realTarget : lexical
+}
+
+function readBoundedText(
+  file: string,
+  maxBytes: number,
+  boundary?: ProjectPathBoundary
+): string | null {
+  const safeFile = resolveContainedMarketplacePathSync(file, 'file', boundary)
+  if (!safeFile) return null
+  try {
+    const info = lstatSync(safeFile)
+    if (!info.isFile() || info.size > maxBytes) return null
+    return readFileSync(safeFile, 'utf8').replace(/^\uFEFF/, '')
+  } catch {
+    return null
+  }
+}
+
+function isDirectory(target: string, boundary?: ProjectPathBoundary): boolean {
+  return resolveContainedMarketplacePathSync(target, 'dir', boundary) !== null
 }
 
 function stringList(value: unknown): string[] {
@@ -796,28 +957,58 @@ function stringList(value: unknown): string[] {
   return value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
 }
 
+function parseFileSourcePath(
+  value: string,
+  scope: ManagedPackage['scope'],
+  boundary?: ProjectPathBoundary
+): string | null {
+  const trimmed = value.trim()
+  const lower = trimmed.toLowerCase()
+  if (!lower.startsWith('file:')) return null
+  const local = trimmed.slice('file:'.length).trim()
+  if (!local) return null
+  if (lower.startsWith('file://')) {
+    let parsed: string
+    try {
+      parsed = fileURLToPath(trimmed)
+    } catch {
+      return null
+    }
+    return isUnsafeMarketplacePathInput(parsed) ? null : parsed
+  }
+  if (isUnsafeMarketplacePathInput(local)) return null
+  if (path.isAbsolute(local)) return local
+  if (scope === 'project' && boundary) return path.resolve(boundary.lexicalRoot, local)
+  return null
+}
+
 /**
  * Where a managed package's own directory lives.
  *
  * Pi keeps the user store under the agent directory (`npm`, `git`, `skills`);
- * a project declares its own packages under `<project>/.pi` and may share the
- * user store, so both are tried. A source that cannot be resolved simply has
- * no metadata; the declaration is still shown.
+ * a trusted project's own packages are confined strictly inside `<project>`
+ * (`<project>/.pi` or a verified contained path) so a project's settings can
+ * never probe outside directories, symlinks, devices or Windows UNC shares.
  */
 function resolveManagedPackageDirectory(
   source: string,
   scope: ManagedPackage['scope'],
-  cwd: string | undefined
+  projectBoundary: ProjectPathBoundary | null
 ): string | null {
+  const value = source.trim()
+  if (!value) return null
+  if (scope === 'project' && !projectBoundary) return null
+
+  const boundary = scope === 'project' ? projectBoundary ?? undefined : undefined
   const candidates: string[] = []
   const pushWithin = (root: string, target: string) => {
     if (isPathWithin(root, target)) candidates.push(target)
   }
-  const roots: string[] = []
-  if (scope === 'project' && cwd) roots.push(path.join(cwd, '.pi'))
-  roots.push(agentDirectory())
+  const roots: string[] =
+    scope === 'project'
+      ? [path.join(projectBoundary!.lexicalRoot, '.pi')]
+      : [agentDirectory()]
 
-  const value = source.trim()
   const lower = value.toLowerCase()
   const npmName = npmNameFromSource(value)
   const normalized = normaliseInstalledSource(value)
@@ -835,14 +1026,18 @@ function resolveManagedPackageDirectory(
       if (repo) pushWithin(root, path.join(root, 'skills', repo))
       if (parts.length > 1) pushWithin(root, path.join(root, 'skills', ...parts))
     }
-  } else if (path.isAbsolute(value)) {
-    candidates.push(value)
   } else if (lower.startsWith('file:')) {
-    const local = value.slice('file:'.length).trim()
-    if (path.isAbsolute(local)) candidates.push(local)
+    const parsed = parseFileSourcePath(value, scope, boundary)
+    if (parsed) candidates.push(parsed)
+  } else if (!isUnsafeMarketplacePathInput(value) && path.isAbsolute(value)) {
+    candidates.push(value)
   }
 
-  return candidates.find(isDirectory) ?? null
+  for (const candidate of candidates) {
+    const verified = resolveContainedMarketplacePathSync(candidate, 'dir', boundary)
+    if (verified) return verified
+  }
+  return null
 }
 
 interface PackageManifest {
@@ -856,8 +1051,11 @@ interface PackageManifest {
   extensions: string[]
 }
 
-function readPackageManifest(dir: string): PackageManifest | null {
-  const raw = readBoundedText(path.join(dir, 'package.json'), PACKAGE_MANIFEST_MAX_BYTES)
+function readPackageManifest(
+  dir: string,
+  boundary?: ProjectPathBoundary
+): PackageManifest | null {
+  const raw = readBoundedText(path.join(dir, 'package.json'), PACKAGE_MANIFEST_MAX_BYTES, boundary)
   if (!raw) return null
   let parsed: unknown
   try {
@@ -896,8 +1094,12 @@ function readPackageManifest(dir: string): PackageManifest | null {
  * full YAML parser is not worth a dependency for `name` and `description`.
  * Folded (`>`) and literal (`|`) descriptions are joined into one line.
  */
-function readSkillDocument(file: string, fallbackName: string): ManagedPackageSkill | null {
-  const raw = readBoundedText(file, SKILL_FILE_MAX_BYTES)
+function readSkillDocument(
+  file: string,
+  fallbackName: string,
+  boundary?: ProjectPathBoundary
+): ManagedPackageSkill | null {
+  const raw = readBoundedText(file, SKILL_FILE_MAX_BYTES, boundary)
   if (!raw) return null
   let name = fallbackName
   let description = ''
@@ -944,30 +1146,39 @@ function collectSkillDocuments(
   dir: string,
   entry: string,
   files: string[],
-  seen: Set<string>
+  seen: Set<string>,
+  boundary?: ProjectPathBoundary
 ): void {
   if (files.length >= MAX_PACKAGE_SKILLS) return
   const clean = entry.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '')
   if (!clean || clean.startsWith('/') || clean.startsWith('..')) return
 
+  const recordSkill = (candidate: string): boolean => {
+    const safeFile = resolveContainedMarketplacePathSync(candidate, 'file', boundary)
+    if (!safeFile || seen.has(safeFile)) return false
+    seen.add(safeFile)
+    files.push(safeFile)
+    return true
+  }
+
   if (clean.includes('*')) {
     const slash = clean.lastIndexOf('/')
     const parent = slash >= 0 ? clean.slice(0, slash) : ''
     const parentDir = parent ? path.join(dir, ...parent.split('/')) : dir
-    if (!isPathWithin(dir, parentDir) || !isDirectory(parentDir)) return
-    let children: string[]
+    const safeParent = isPathWithin(dir, parentDir)
+      ? resolveContainedMarketplacePathSync(parentDir, 'dir', boundary)
+      : null
+    if (!safeParent) return
+    let children
     try {
-      children = readdirSync(parentDir)
+      children = readdirSync(safeParent, { withFileTypes: true })
     } catch {
       return
     }
-    for (const child of children.sort((a, b) => a.localeCompare(b))) {
+    for (const child of children.sort((a, b) => a.name.localeCompare(b.name))) {
       if (files.length >= MAX_PACKAGE_SKILLS) return
-      const candidate = path.join(parentDir, child, 'SKILL.md')
-      if (existsSync(candidate) && !seen.has(candidate)) {
-        seen.add(candidate)
-        files.push(candidate)
-      }
+      if (!child.isDirectory() || child.isSymbolicLink()) continue
+      recordSkill(path.join(safeParent, child.name, 'SKILL.md'))
     }
     return
   }
@@ -977,55 +1188,57 @@ function collectSkillDocuments(
   const direct = path.basename(target).toLowerCase() === 'skill.md'
     ? target
     : path.join(target, 'SKILL.md')
-  if (existsSync(direct) && !seen.has(direct)) {
-    seen.add(direct)
-    files.push(direct)
-    return
-  }
-  if (!isDirectory(target)) return
-  let children: string[]
+  if (recordSkill(direct)) return
+  const safeTarget = resolveContainedMarketplacePathSync(target, 'dir', boundary)
+  if (!safeTarget) return
+  let children
   try {
-    children = readdirSync(target)
+    children = readdirSync(safeTarget, { withFileTypes: true })
   } catch {
     return
   }
-  for (const child of children.sort((a, b) => a.localeCompare(b))) {
+  for (const child of children.sort((a, b) => a.name.localeCompare(b.name))) {
     if (files.length >= MAX_PACKAGE_SKILLS) return
-    const candidate = path.join(target, child, 'SKILL.md')
-    if (existsSync(candidate) && !seen.has(candidate)) {
-      seen.add(candidate)
-      files.push(candidate)
-    }
+    if (!child.isDirectory() || child.isSymbolicLink()) continue
+    recordSkill(path.join(safeTarget, child.name, 'SKILL.md'))
   }
 }
 
-function readPackageSkills(dir: string, manifest: PackageManifest | null): ManagedPackageSkill[] {
+function readPackageSkills(
+  dir: string,
+  manifest: PackageManifest | null,
+  boundary?: ProjectPathBoundary
+): ManagedPackageSkill[] {
   const entries = manifest?.skills.length
     ? manifest.skills
-    : isDirectory(path.join(dir, 'skills'))
+    : isDirectory(path.join(dir, 'skills'), boundary)
       ? ['./skills']
       : ['*']
   const files: string[] = []
   const seen = new Set<string>()
-  const rootSkill = path.join(dir, 'SKILL.md')
-  if (existsSync(rootSkill)) {
+  const rootSkill = resolveContainedMarketplacePathSync(path.join(dir, 'SKILL.md'), 'file', boundary)
+  if (rootSkill) {
     seen.add(rootSkill)
     files.push(rootSkill)
   }
-  for (const entry of entries) collectSkillDocuments(dir, entry, files, seen)
+  for (const entry of entries) collectSkillDocuments(dir, entry, files, seen, boundary)
   const skills: ManagedPackageSkill[] = []
   for (const file of files.slice(0, MAX_PACKAGE_SKILLS)) {
-    const skill = readSkillDocument(file, path.basename(path.dirname(file)))
+    const skill = readSkillDocument(file, path.basename(path.dirname(file)), boundary)
     if (skill) skills.push(skill)
   }
   return skills.sort((a, b) => a.name.localeCompare(b.name))
 }
 
-function enrichManagedPackage(row: ManagedPackage, cwd: string | undefined): void {
-  const dir = resolveManagedPackageDirectory(row.source, row.scope, cwd)
+function enrichManagedPackage(
+  row: ManagedPackage,
+  projectBoundary: ProjectPathBoundary | null
+): void {
+  const dir = resolveManagedPackageDirectory(row.source, row.scope, projectBoundary)
   if (!dir) return
+  const boundary = row.scope === 'project' ? projectBoundary ?? undefined : undefined
   row.path = dir
-  const manifest = readPackageManifest(dir)
+  const manifest = readPackageManifest(dir, boundary)
   if (manifest) {
     if (manifest.version) row.version = manifest.version
     if (manifest.description) row.description = manifest.description
@@ -1034,7 +1247,7 @@ function enrichManagedPackage(row: ManagedPackage, cwd: string | undefined): voi
     if (manifest.author) row.author = manifest.author
     if (manifest.extensions.length) row.extensions = manifest.extensions.slice(0, MAX_PACKAGE_EXTENSIONS)
   }
-  const skills = readPackageSkills(dir, manifest)
+  const skills = readPackageSkills(dir, manifest, boundary)
   if (skills.length) row.skills = skills
 }
 
@@ -1058,34 +1271,40 @@ const LOCAL_SKILL_DEPTH = 4
  * files and extension subfolders beside it. Matching that shape is what makes
  * the management list agree with what Pi actually starts with.
  */
-function localExtensionEntries(root: string): LocalResourceEntry[] {
-  if (!isDirectory(root)) return []
+function localExtensionEntries(
+  root: string,
+  boundary?: ProjectPathBoundary
+): LocalResourceEntry[] {
+  const safeRoot = resolveContainedMarketplacePathSync(root, 'dir', boundary)
+  if (!safeRoot) return []
   const folderEntry = (dir: string): LocalResourceEntry | null => {
-    const manifest = readPackageManifest(dir)
+    const safeDir = resolveContainedMarketplacePathSync(dir, 'dir', boundary)
+    if (!safeDir) return null
+    const manifest = readPackageManifest(safeDir, boundary)
     if (manifest?.extensions.length) {
       return {
-        path: dir,
-        name: manifest.name ?? path.basename(dir),
+        path: safeDir,
+        name: manifest.name ?? path.basename(safeDir),
         ...(manifest.description ? { description: manifest.description } : {})
       }
     }
     for (const index of ['index.ts', 'index.js']) {
-      const file = path.join(dir, index)
-      if (existsSync(file)) {
+      const file = resolveContainedMarketplacePathSync(path.join(safeDir, index), 'file', boundary)
+      if (file) {
         return {
           path: file,
-          name: path.basename(dir),
+          name: path.basename(safeDir),
           ...(manifest?.description ? { description: manifest.description } : {})
         }
       }
     }
     return null
   }
-  const asPackage = folderEntry(root)
+  const asPackage = folderEntry(safeRoot)
   if (asPackage) return [asPackage]
   let children
   try {
-    children = readdirSync(root, { withFileTypes: true })
+    children = readdirSync(safeRoot, { withFileTypes: true })
   } catch {
     return []
   }
@@ -1093,9 +1312,12 @@ function localExtensionEntries(root: string): LocalResourceEntry[] {
   for (const child of children.sort((a, b) => a.name.localeCompare(b.name))) {
     if (entries.length >= MAX_LOCAL_RESOURCES) break
     if (child.name.startsWith('.') || child.name === 'node_modules' || child.isSymbolicLink()) continue
-    const full = path.join(root, child.name)
+    const full = path.join(safeRoot, child.name)
     if (child.isFile() && (child.name.endsWith('.ts') || child.name.endsWith('.js'))) {
-      entries.push({ path: full, name: path.basename(child.name, path.extname(child.name)) })
+      const safeFile = resolveContainedMarketplacePathSync(full, 'file', boundary)
+      if (safeFile) {
+        entries.push({ path: safeFile, name: path.basename(child.name, path.extname(child.name)) })
+      }
     } else if (child.isDirectory()) {
       const entry = folderEntry(full)
       if (entry) entries.push(entry)
@@ -1110,17 +1332,24 @@ function localExtensionEntries(root: string): LocalResourceEntry[] {
  * A folder holding `SKILL.md` is one skill and Pi does not scan inside it; the
  * walk stops there and otherwise descends into visible subfolders.
  */
-function localSkillEntries(root: string, depth = 0): LocalResourceEntry[] {
-  if (depth > LOCAL_SKILL_DEPTH || !isDirectory(root)) return []
+function localSkillEntries(
+  root: string,
+  depth = 0,
+  boundary?: ProjectPathBoundary
+): LocalResourceEntry[] {
+  if (depth > LOCAL_SKILL_DEPTH) return []
+  const safeRoot = resolveContainedMarketplacePathSync(root, 'dir', boundary)
+  if (!safeRoot) return []
   let children
   try {
-    children = readdirSync(root, { withFileTypes: true })
+    children = readdirSync(safeRoot, { withFileTypes: true })
   } catch {
     return []
   }
-  if (children.some((child) => child.isFile() && child.name === 'SKILL.md')) {
-    const file = path.join(root, 'SKILL.md')
-    const skill = readSkillDocument(file, path.basename(root))
+  if (children.some((child) => child.isFile() && !child.isSymbolicLink() && child.name === 'SKILL.md')) {
+    const file = resolveContainedMarketplacePathSync(path.join(safeRoot, 'SKILL.md'), 'file', boundary)
+    if (!file) return []
+    const skill = readSkillDocument(file, path.basename(safeRoot), boundary)
     return skill
       ? [
           {
@@ -1136,21 +1365,27 @@ function localSkillEntries(root: string, depth = 0): LocalResourceEntry[] {
     if (entries.length >= MAX_LOCAL_RESOURCES) break
     if (!child.isDirectory() || child.isSymbolicLink()) continue
     if (child.name.startsWith('.') || child.name === 'node_modules') continue
-    entries.push(...localSkillEntries(path.join(root, child.name), depth + 1))
+    entries.push(...localSkillEntries(path.join(safeRoot, child.name), depth + 1, boundary))
   }
   return entries
 }
 
 /** One `extensions`/`skills` settings entry, resolved against its base folder. */
-function localSettingsPath(value: string, baseDir: string): string | null {
+function localSettingsPath(
+  value: string,
+  baseDir: string,
+  allowTilde: boolean
+): string | null {
   let text = value.trim()
-  if (!text) return null
+  if (!text || isUnsafeMarketplacePathInput(text)) return null
   if (text.startsWith('~')) {
+    if (!allowTilde) return null
     text = path.join(os.homedir(), text.slice(1).replace(/^[/\\]+/, ''))
   }
   // A glob is a selection rule, not a resource this list can name.
   if (!text || /[*?[\]]/.test(text)) return null
-  return path.isAbsolute(text) ? path.resolve(text) : path.resolve(baseDir, text)
+  const resolved = path.isAbsolute(text) ? path.resolve(text) : path.resolve(baseDir, text)
+  return isUnsafeResolvedMarketplacePath(resolved) ? null : resolved
 }
 
 /**
@@ -1164,29 +1399,46 @@ function localSettingsPath(value: string, baseDir: string): string | null {
 function localSettingsResources(
   document: Record<string, unknown> | null,
   resource: 'extensions' | 'skills',
-  baseDir: string
+  baseDir: string,
+  boundary?: ProjectPathBoundary
 ): LocalResourceEntry[] {
   const entries: LocalResourceEntry[] = []
   for (const raw of stringList(document?.[resource])) {
     const value = raw.trim()
     if (!value || value.startsWith('!') || value.startsWith('-')) continue
-    const resolved = localSettingsPath(value.startsWith('+') ? value.slice(1) : value, baseDir)
+    const resolved = localSettingsPath(
+      value.startsWith('+') ? value.slice(1) : value,
+      baseDir,
+      !boundary
+    )
     if (!resolved) continue
-    if (isDirectory(resolved)) {
-      entries.push(...(resource === 'extensions' ? localExtensionEntries(resolved) : localSkillEntries(resolved)))
+    const safeTarget = resolveContainedMarketplacePathSync(resolved, 'any', boundary)
+    if (!safeTarget) continue
+    let info: Stats
+    try {
+      info = lstatSync(safeTarget)
+    } catch {
       continue
     }
-    if (!existsSync(resolved)) continue
+    if (info.isDirectory()) {
+      entries.push(
+        ...(resource === 'extensions'
+          ? localExtensionEntries(safeTarget, boundary)
+          : localSkillEntries(safeTarget, 0, boundary))
+      )
+      continue
+    }
+    if (!info.isFile()) continue
     if (resource === 'extensions') {
-      if (!/\.(ts|js|mjs|cjs)$/i.test(resolved)) continue
-      entries.push({ path: resolved, name: path.basename(resolved, path.extname(resolved)) })
+      if (!/\.(ts|js|mjs|cjs)$/i.test(safeTarget)) continue
+      entries.push({ path: safeTarget, name: path.basename(safeTarget, path.extname(safeTarget)) })
       continue
     }
-    if (path.basename(resolved).toLowerCase() !== 'skill.md') continue
-    const skill = readSkillDocument(resolved, path.basename(path.dirname(resolved)))
+    if (path.basename(safeTarget).toLowerCase() !== 'skill.md') continue
+    const skill = readSkillDocument(safeTarget, path.basename(path.dirname(safeTarget)), boundary)
     if (skill) {
       entries.push({
-        path: resolved,
+        path: safeTarget,
         name: skill.name,
         ...(skill.description ? { description: skill.description } : {})
       })
@@ -1198,14 +1450,14 @@ function localSettingsResources(
 /**
  * Resources Pi loads from local folders rather than from a `packages`
  * declaration: the agent directory's `extensions/` and `skills/`, the shared
- * `~/.agents/skills`, the open project's `.pi/` and `.agents/skills`, and the
- * `extensions`/`skills` settings arrays.
+ * `~/.agents/skills`, the open project's `.pi/` and `.agents/skills` (only
+ * when the project is trusted), and the `extensions`/`skills` settings arrays.
  *
  * A path already shown through a registered package (`covered`) is skipped:
  * one resource should not appear twice because its package also declares it.
  */
 function collectLocalManagedResources(
-  cwd: string | undefined,
+  projectBoundary: ProjectPathBoundary | null,
   covered: string[],
   userSettings: Record<string, unknown> | null,
   projectSettings: Record<string, unknown> | null
@@ -1229,13 +1481,13 @@ function collectLocalManagedResources(
   push('user', 'skills', localSkillEntries(path.join(os.homedir(), '.agents', 'skills')))
   push('user', 'extensions', localSettingsResources(userSettings, 'extensions', agentDir))
   push('user', 'skills', localSettingsResources(userSettings, 'skills', agentDir))
-  if (cwd) {
-    const projectPi = path.join(cwd, '.pi')
-    push('project', 'extensions', localExtensionEntries(path.join(projectPi, 'extensions')))
-    push('project', 'skills', localSkillEntries(path.join(projectPi, 'skills')))
-    push('project', 'skills', localSkillEntries(path.join(cwd, '.agents', 'skills')))
-    push('project', 'extensions', localSettingsResources(projectSettings, 'extensions', projectPi))
-    push('project', 'skills', localSettingsResources(projectSettings, 'skills', projectPi))
+  if (projectBoundary) {
+    const projectPi = path.join(projectBoundary.lexicalRoot, '.pi')
+    push('project', 'extensions', localExtensionEntries(path.join(projectPi, 'extensions'), projectBoundary))
+    push('project', 'skills', localSkillEntries(path.join(projectPi, 'skills'), 0, projectBoundary))
+    push('project', 'skills', localSkillEntries(path.join(projectBoundary.lexicalRoot, '.agents', 'skills'), 0, projectBoundary))
+    push('project', 'extensions', localSettingsResources(projectSettings, 'extensions', projectPi, projectBoundary))
+    push('project', 'skills', localSettingsResources(projectSettings, 'skills', projectPi, projectBoundary))
   }
 
   // The same skill can sit in both `~/.pi/agent/skills` and `~/.agents/skills`;
@@ -1245,11 +1497,14 @@ function collectLocalManagedResources(
   for (const { scope, resource, entry } of discovered) {
     if (rows.length >= MAX_LOCAL_RESOURCES) break
     const file = path.resolve(entry.path)
+    const boundary = scope === 'project' ? projectBoundary ?? undefined : undefined
+    if (boundary && !isPathWithin(boundary.realRoot, file)) continue
     const key = `${resource}:${entry.name.trim().toLowerCase()}`
     if (seen.has(key)) continue
     if (covered.some((dir) => isPathWithin(dir, file))) continue
     seen.add(key)
-    const directory = isDirectory(file) ? file : path.dirname(file)
+    const directory = isDirectory(file, boundary) ? file : path.dirname(file)
+    if (boundary && !isPathWithin(boundary.realRoot, directory)) continue
     rows.push({
       // There is no settings entry behind this row, so the id says so; the
       // management actions that rewrite settings refuse it by design.
@@ -1268,21 +1523,22 @@ function collectLocalManagedResources(
 }
 
 /**
- * Packages configured in Pi's user settings and the open project's settings,
- * shaped for the management view. One row per (scope, source).
+ * Packages configured in Pi's user settings and (when trusted) the open
+ * project's settings, shaped for the management view. One row per (scope, source).
  */
 export async function listManagedPackages(
-  options: { cwd?: string } = {}
+  options: { cwd?: string; trustProject?: boolean } = {}
 ): Promise<ManagedPackage[]> {
-  const cwd = options.cwd && options.cwd.trim() ? path.resolve(options.cwd.trim()) : undefined
-  managedWorkspacePath = cwd
+  const projectBoundary =
+    options.trustProject === true ? resolveProjectBoundarySync(options.cwd) : null
+  managedWorkspacePath = projectBoundary?.lexicalRoot
 
   const rows: ManagedPackage[] = []
   const seen = new Set<string>()
   const userFile = packageSettingsFile('user')
   const userSettings = userFile ? readSettingsDocument(userFile) : null
-  const projectSettings = cwd
-    ? await readWorkspaceSettingsDocument(cwd, '.pi/settings.json')
+  const projectSettings = projectBoundary
+    ? await readWorkspaceSettingsDocument(projectBoundary.lexicalRoot, '.pi/settings.json')
     : null
   const scopes: Array<{ scope: PackageScope; document: Record<string, unknown> | null }> = [
     { scope: 'user', document: userSettings },
@@ -1309,14 +1565,19 @@ export async function listManagedPackages(
   // The settings entry is the declaration; the package's own folder is what
   // the detail sheet reads. A package that cannot be found keeps its row and
   // the declaration, with no metadata.
-  for (const row of rows) enrichManagedPackage(row, cwd)
+  for (const row of rows) enrichManagedPackage(row, projectBoundary)
   // Pi also loads whatever sits in its local extensions/skills folders. Those
   // have no `packages` declaration, so nothing above would ever list them.
   const covered = rows
     .map((row) => row.path)
     .filter((dir): dir is string => typeof dir === 'string' && dir.length > 0)
   rows.push(
-    ...collectLocalManagedResources(cwd, covered, userSettings, projectSettings?.document ?? null)
+    ...collectLocalManagedResources(
+      projectBoundary,
+      covered,
+      userSettings,
+      projectSettings?.document ?? null
+    )
   )
   return rows
 }
@@ -1329,11 +1590,15 @@ export async function listManagedPackages(
 export async function setPackageEnabled(
   id: string,
   enabled: boolean,
-  cwd?: string
+  cwd?: string,
+  trustProject = true
 ): Promise<MarketplaceActionResult> {
   if (typeof enabled !== 'boolean') return { ok: false, output: 'Invalid package action.' }
   const parsed = parseManagedPackageId(id)
   if (!parsed) return { ok: false, output: 'Invalid package id.' }
+  if (parsed.scope === 'project' && !trustProject) {
+    return { ok: false, output: 'The project workspace is not available.' }
+  }
   const workspaceRoot = parsed.scope === 'project' ? workspaceForPackageAction(cwd) : undefined
   const file = packageSettingsFile(parsed.scope, workspaceRoot)
   if (!file) return { ok: false, output: 'The project workspace is not available.' }
@@ -1394,10 +1659,14 @@ export async function setPackageEnabled(
  *  consulted: settings are the source of truth for what loads. */
 export async function removePackage(
   id: string,
-  cwd?: string
+  cwd?: string,
+  trustProject = true
 ): Promise<MarketplaceActionResult> {
   const parsed = parseManagedPackageId(id)
   if (!parsed) return { ok: false, output: 'Invalid package id.' }
+  if (parsed.scope === 'project' && !trustProject) {
+    return { ok: false, output: 'The project workspace is not available.' }
+  }
   const workspaceRoot = parsed.scope === 'project' ? workspaceForPackageAction(cwd) : undefined
   const file = packageSettingsFile(parsed.scope, workspaceRoot)
   if (!file) return { ok: false, output: 'The project workspace is not available.' }
@@ -1792,15 +2061,6 @@ function agentDirectory(): string {
   return configured && configured.trim()
     ? path.resolve(configured.trim())
     : path.join(os.homedir(), '.pi', 'agent')
-}
-
-function isPathWithin(root: string, target: string): boolean {
-  const relative = path.relative(root, target)
-  return relative === '' || (
-    relative !== '..' &&
-    !relative.startsWith(`..${path.sep}`) &&
-    !path.isAbsolute(relative)
-  )
 }
 
 /** Resolve a skills collection destination without following a repository

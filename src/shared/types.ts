@@ -545,6 +545,8 @@ export type ContextAnchor =
 /** Read-only text for the context inspector. No raw payloads or image bytes. */
 export interface ContextEntry {
   anchor?: ContextAnchor
+  /** The original message shared by its text and tool call previews. */
+  messageIndex?: number
   group: 'system' | 'tools' | 'messages'
   category: ContextCategory
   name?: string
@@ -578,6 +580,7 @@ export interface ContextTurn {
 }
 
 export interface SessionContextSnapshot {
+  snapshotId?: string
   source: 'live' | 'saved' | 'empty'
   partial: boolean
   historyPartial: boolean
@@ -2173,6 +2176,17 @@ export interface ImportResult {
   files: string[]
 }
 
+export interface SessionContextOptions {
+  /**
+   * Retain message records in the main process so rows can expand their full
+   * sanitized JSON (`contextMessageJson`). Defaults to `true` for the Session
+   * context inspector; summary-only callers such as the Context Ring popover
+   * pass `false` so they skip building records and never disturb an active
+   * inspector's `snapshotId`.
+   */
+  retainRecords?: boolean
+}
+
 export interface PiDesktopBridge {
   modelCatalog: {
     /** Supported effort levels for a configured Pi model, without starting a conversation. */
@@ -2228,6 +2242,18 @@ export interface PiDesktopBridge {
     emojiFont(): Promise<Uint8Array | null>
     /** Check for updates for the application and Pi CLI. */
     checkUpdate(): Promise<VersionCheckResult>
+    /**
+     * The application release on its own.
+     *
+     * The automatic schedule asks this one, because it runs about once an hour:
+     * it is a single GitHub read, while `checkUpdate` also spawns the bundled CLI
+     * to read its version and reads the registry for it. The CLI is checked on
+     * its own, slower schedule (`checkPiCliUpdate`), so a frequent check for the
+     * app release must not pay for the agent as well. The manual entries — Help →
+     * Check for updates, the About page — still use `checkUpdate`, which answers
+     * both questions at once.
+     */
+    checkAppUpdate(): Promise<VersionItemStatus>
     /**
      * The bundled Pi CLI's version on its own.
      *
@@ -2403,7 +2429,9 @@ export interface PiDesktopBridge {
     remove(file: string): Promise<boolean>
     /** Active-branch messages and whether disk history was bounded. Does not start Pi. */
     hydrate(file: string, scope?: 'branch' | 'side'): Promise<SessionHydrationResult>
-    context(sessionKey: string): Promise<SessionContextSnapshot>
+    context(sessionKey: string, options?: SessionContextOptions): Promise<SessionContextSnapshot>
+    contextMessageJson(snapshotId: string, index: number): Promise<string>
+    releaseContext(snapshotId: string): Promise<void>
     /**
      * Tool rows' full output, for a hydrated conversation whose bridge copy kept
      * previews.

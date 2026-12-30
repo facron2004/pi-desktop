@@ -3,9 +3,11 @@ import { mkdtemp, open, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
+import { ipcMain } from 'electron'
+import { registerIpc, type IpcContext } from '../src/main/ipc'
 import type { AgentMessage } from '../src/shared/types'
-import { contextSnapshot, savedContextMessages } from '../src/main/session-context'
-import { readSavedContext } from '../src/main/sessions'
+import { contextMessageRecords, contextSnapshot, savedContextMessages } from '../src/main/session-context'
+import { clearSessionCache, invalidateSessionCache, readSavedContext, readSavedContextSnapshot } from '../src/main/sessions'
 import { contextShareLabel, contextStats, contextTurnStats, matchesContextFilter, rankedTurnMessages } from '../src/renderer/src/lib/context-stats'
 import { contextDestination } from '../src/renderer/src/lib/context-jump'
 import { itemsFromMessages } from '../src/renderer/src/lib/thread'
@@ -99,6 +101,46 @@ test('the saved context follows the active leaf, checkpoint, retained suffix and
   }
 })
 
+test('only a stable saved file can reuse the last inspector snapshot', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'pi-context-cache-'))
+  const file = path.join(directory, 'session.jsonl')
+  const other = path.join(directory, 'other.jsonl')
+  const record = (text: string) => JSON.stringify({ type: 'message', id: 'a', message: message('user', text) })
+  async function read(target = file) {
+    const handle = await open(target, 'r')
+    try {
+      // Keep the lookup name fixed. Only the verified handle identifies
+      // which bytes are safe to reuse when the named file was replaced.
+      return await readSavedContextSnapshot(file, handle)
+    } finally {
+      await handle.close()
+    }
+  }
+  try {
+    await writeFile(file, record('one'))
+    await writeFile(other, record('two'))
+    const first = await read()
+    assert.equal(await read(), first)
+    assert.equal((await read(other)).entries[0].text, 'two')
+    assert.notEqual(await read(), first, 'only one projection is retained')
+    await writeFile(file, record('longer'))
+    const changed = await read()
+    assert.equal(changed.entries[0].text, 'longer')
+    assert.equal(await read(), changed)
+    invalidateSessionCache(file)
+    assert.notEqual(await read(), changed)
+    await writeFile(file, 'broken\n' + JSON.stringify({
+      type: 'message', id: 'b', parentId: 'missing', message: message('user', 'tail')
+    }))
+    const partial = await read()
+    assert.equal(partial.historyPartial, true)
+    assert.notEqual(await read(), partial)
+  } finally {
+    clearSessionCache()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
 test('only the last compaction participates and deleted messages stay out', () => {
   const messages = savedContextMessages([
     { id: 'a', type: 'custom_message', content: 'removed' },
@@ -136,6 +178,80 @@ test('context entries replay prompt patches and tool removal without leaking sig
   assert.equal(snapshot.entries[4].images, 1)
   assert.match(snapshot.entries[5].text, /test\.ts/)
   assert.doesNotMatch(JSON.stringify(snapshot), /hidden|delete me|gone/)
+})
+
+test('message JSON uses the original ordered blocks and excludes private data and unlisted messages', () => {
+  const long = 'x'.repeat(80_000) + '\u2028end'
+  const messages = [
+    message('system', 'private'),
+    message('user', 'private', { excludeFromContext: true }),
+    message('assistant', '', { model: 'fixture', content: [
+      { type: 'thinking', thinking: 'readable', thinkingSignature: 'private' },
+      { type: 'thinking', thinking: 'private', redacted: true },
+      { type: 'text', text: 'response', textSignature: 'private' },
+      { type: 'toolCall', id: 'a', name: 'read', arguments: { file: 'test' } }
+    ] }),
+    message('toolResult', '', { toolCallId: 'a', details: { private: true }, content: [
+      { type: 'image', mimeType: 'image/png', data: 'private' },
+      { type: 'text', text: long }
+    ] })
+  ]
+  for (const source of ['live', 'saved'] as const) {
+    const snapshot = contextSnapshot(messages, source)
+    const records = contextMessageRecords(snapshot, messages)
+    assert.deepEqual(snapshot.entries.map(e => e.messageIndex), [undefined, 3, 2, 2])
+    assert.deepEqual([...records.keys()], [3, 2])
+    assert.equal(records.get(2)?.model, 'fixture')
+    assert.deepEqual(records.get(2)?.content, [
+      { type: 'thinking', thinking: 'readable' },
+      { type: 'text', text: 'response' },
+      { type: 'toolCall', name: 'read', id: 'a', namespace: undefined, arguments: { file: 'test' } }
+    ])
+    assert.doesNotMatch(JSON.stringify([...records.values()]), /private/)
+    assert.ok(snapshot.entries[1].text.length < long.length)
+    assert.equal(JSON.parse(JSON.stringify(records.get(3))).content[1].text, long)
+  }
+})
+
+test('the JSON disclosure is scoped to one inspector and rejects stale or changed records', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'pi-context-details-'))
+  const file = path.join(directory, 'session.jsonl')
+  const ipc = ipcMain as unknown as {
+    _reset(): void
+    _invoke(channel: string, event: unknown, ...args: unknown[]): Promise<any>
+  }
+  const a = { sender: {} }
+  const b = { sender: {} }
+  const read = (event: object, id: unknown) => ipc._invoke('sessions:contextMessageJson', event, id, 0)
+  ipc._reset()
+  try {
+    registerIpc({
+      settings: { get: () => ({ externalChatFolder: directory }) },
+      supervisor: {
+        has: (key: string) => key === 'live',
+        request: async () => ({ messages: [message('user', 'live text')] })
+      }
+    } as unknown as IpcContext)
+    await writeFile(file, JSON.stringify({ type: 'message', id: 'a', message: message('user', 'saved text') }))
+    const first = await ipc._invoke('sessions:context', a, file)
+    await assert.rejects(read(b, undefined), /Invalid context row/)
+    const second = await ipc._invoke('sessions:context', b, file)
+    assert.notEqual(first.snapshotId, second.snapshotId)
+    await assert.rejects(read(b, first.snapshotId))
+    assert.equal(JSON.parse(await read(a, first.snapshotId)).content, 'saved text')
+    await writeFile(file, JSON.stringify({ type: 'message', id: 'b', message: message('user', 'replacement') }))
+    await assert.rejects(read(b, second.snapshotId), /changed/)
+    const live = await ipc._invoke('sessions:context', a, 'live')
+    await assert.rejects(read(a, first.snapshotId))
+    await ipc._invoke('sessions:releaseContext', a, first.snapshotId)
+    assert.equal(JSON.parse(await read(a, live.snapshotId)).content, 'live text')
+    await ipc._invoke('sessions:releaseContext', a, live.snapshotId)
+    await assert.rejects(read(a, live.snapshotId))
+  } finally {
+    ipc._reset()
+    clearSessionCache()
+    await rm(directory, { recursive: true, force: true })
+  }
 })
 
 test('oversized rows retain their original size while the snapshot prioritizes recent messages', () => {

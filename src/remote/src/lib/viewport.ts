@@ -25,6 +25,10 @@ export function useAppViewportHeight(): void {
     let lastTop = -1
     let lastKeyboardOpen: boolean | null = null
     const apply = (): void => {
+      // Pinch-zoom shrinks `visualViewport.height` in CSS pixels and shifts
+      // `offsetTop` while panning. Updating shell bounds while zoomed collapses
+      // `.m-shell` (`overflow: hidden`) and falsely triggers keyboard-open mode.
+      if (typeof viewport.scale === 'number' && viewport.scale > 1.01) return
       const height = Math.round(viewport.height)
       if (height > 0 && height !== lastHeight) {
         lastHeight = height

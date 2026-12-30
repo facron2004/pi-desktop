@@ -338,7 +338,7 @@
 /* ---- ExtensionDialog Side Chat Origin Pill ----------------------- */
 
 .modal__context-session--side {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 /* ---- Narrow ToolPanel (360px+) Container Queries ----------------- */

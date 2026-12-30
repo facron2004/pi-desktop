@@ -18,6 +18,18 @@ test('fold checks and full search share matches without truncating later results
   assert.equal(hasMatch([chunk], 'none'), false)
 })
 
+test('a cached miss only rules out extensions of the same query over unchanged text', () => {
+  const chunk = { turnId: 't', source: 'Pi' as const, text: 'aab aaab' }
+  assert.equal(hasMatch([chunk], 'xyz'), false)
+  assert.equal(hasMatch([chunk], 'XYZ!'), false)
+  assert.equal(hasMatch([chunk], 'axyz'), false)
+  assert.equal(hasMatch([chunk], 'aa'), true)
+  assert.deepEqual(findMatches([chunk], 'aab').map(hit => hit.index), [0, 5])
+  assert.equal(hasMatch([chunk], 'xyz'), false)
+  chunk.text = 'xyz!'
+  assert.equal(hasMatch([chunk], 'XYZ!'), true)
+})
+
 function readTool(path: string): ToolItem {
   return { kind: 'tool', id: path, toolCallId: path, toolName: 'read', args: { path }, status: 'ok', order: 1, timestamp: 0 }
 }

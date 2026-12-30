@@ -152,10 +152,11 @@ export const ToolPanel = memo(function ToolPanel({
 }) {
   const t = useT()
   const shortcutBindings = useAppStore((state) => state.settings.shortcutBindings)
+  const platform = useAppStore((state) => state.info?.platform)
   /** A tab names the chord that reopens its page. */
   const tabTitle = (view: Exclude<ToolPanelView, 'start'> | null, text: string) => {
     const id = view ? PAGE_SHORTCUT[view] : undefined
-    return id ? withChordHint(text, id, shortcutBindings) : text
+    return id ? withChordHint(text, id, shortcutBindings, platform) : text
   }
   const panelRef = useRef<HTMLElement>(null)
   // The overlay keeps the focus trap but not Escape: a find box inside the
@@ -366,12 +367,37 @@ export const ToolPanel = memo(function ToolPanel({
 
   // A maximized panel covers the conversation, so it has to answer to the
   // keyboard as well: Escape leaves the maximized state and gives the reading
-  // surface back. Anything that owns Escape (a dialog, a menu, the lightbox)
-  // keeps it — the panel only steps in when nothing else is open.
+  // surface back. Anything that owns Escape (a dialog, a menu, the lightbox,
+  // an editable control, or Side Chat's own search/live run) keeps it — the
+  // panel only steps in when nothing else is open.
   useEffect(() => {
     if (!maximized || concealed) return
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (
+        event.key !== 'Escape' ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.keyCode === 229
+      ) return
+      const target = event.target
+      if (
+        target instanceof HTMLElement &&
+        (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))
+      ) return
+      // Side Chat's own conversation search and live-run Escape stop handlers
+      // sit on the window too (mounted after ToolPanel); leave Escape to them
+      // while focus is in Side Chat and either is active.
+      const inSidePanel = Boolean(
+        document.activeElement?.closest('[data-conversation-surface="side"]')
+      )
+      if (inSidePanel) {
+        if (panelRef.current?.querySelector('[data-conversation-surface="side"] .thread-search')) {
+          return
+        }
+        const state = useAppStore.getState()
+        const sideThread = state.sideSessionKey ? state.threads[state.sideSessionKey] : undefined
+        if (sideThread?.isStreaming) return
+      }
       if (document.querySelector('.modal-layer, .popover, .tool-tab-menu, .lightbox-layer, .mermaid-layer, .search-dialog-layer')) return
       // Leaving the maximized state consumes the key: the composer stops a run
       // on any Escape that nobody marked, and both listeners sit on the window.
@@ -390,7 +416,12 @@ export const ToolPanel = memo(function ToolPanel({
   useEffect(() => {
     if (!overlay || maximized || concealed) return
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (
+        event.key !== 'Escape' ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.keyCode === 229
+      ) return
       const target = event.target
       if (
         target instanceof HTMLElement &&

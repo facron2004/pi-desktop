@@ -122,6 +122,39 @@ test('an interjection Pi still holds is not subtracted yet', () => {
   assert.equal(sessionMetrics(items, undefined, {}).turnCount, 1)
 })
 
+test('a prompt delivered as a steer is still the round it opened', () => {
+  // A Side Chat prompt goes out with `streamingBehavior: 'steer'`, and the store
+  // paints its bubble before Pi answers. When nothing is on screen above it
+  // there is no turn to fold into: the prompt IS the turn. Counting it nowhere
+  // read "0 rounds" beside a turn that had just run forty tool calls, and the
+  // fallback subtracted the same prompt from Pi's own total a second time.
+  const only: ThreadItem[] = [interjection('first'), assistant('a1', 50)]
+  assert.equal(sessionMetrics(only, stats({ userMessages: 1 }), {}).turnCount, 1)
+  // Pi's reading has not arrived yet: the transcript is the only source.
+  assert.equal(sessionMetrics(only, undefined, {}).turnCount, 1)
+  // And a real interjection above a turn still is not a second round.
+  assert.equal(
+    sessionMetrics([user('u1'), assistant('a1', 50), interjection('steer')], stats({ userMessages: 2 }), {})
+      .turnCount,
+    1
+  )
+})
+
+test('a complete transcript with an answer never reads zero rounds', () => {
+  // The prompt's own item can be missing — an old session whose first record
+  // never reached the renderer, a conversation met mid-run. A finished answer
+  // is proof that a round ran, so the line must not say none did.
+  assert.equal(sessionMetrics([assistant('a1', 50)], undefined, {}).turnCount, 1)
+  // A bounded tail is the one transcript that cannot see its own turns, and
+  // there Pi's file-wide count is the answer.
+  assert.equal(
+    sessionMetrics([assistant('a1', 50)], stats({ userMessages: 3 }), {}, undefined, {
+      historyTruncated: true
+    }).turnCount,
+    3
+  )
+})
+
 test('token totals and the hit rate come from the transcript', () => {
   const metrics = sessionMetrics(
     [user('u1'), assistant('a1', 50), assistant('a2', 50)],

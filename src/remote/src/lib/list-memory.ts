@@ -21,3 +21,7 @@ export function readListMemory(key: string): ListMemory {
 export function rememberList(key: string, value: ListMemory): void {
   memory.set(key, value)
 }
+
+export function clearListMemory(): void {
+  memory.clear()
+}

@@ -909,6 +909,11 @@ test('stopping restores an image-only directory prompt to its owner even if Pi c
   ])
   assert.deepEqual(state.threads[key].queue.steering, ['Still in Pi'])
   assert.equal(state.threads[key].error, 'Pi could not clear its queue')
+  assert.equal(state.threads[key].run.phase, 'aborting')
+
+  // Abort succeeded without killing Pi; once Pi settles the aborted run, the
+  // recalled draft and image can be submitted cleanly.
+  emit({ ownerId: key, event: { type: 'agent_settled', aborted: true } })
 
   await state.selectSession(session(key))
   const draft = useAppStore.getState().drafts[key]
@@ -3345,4 +3350,413 @@ test('opening an original session recovers missing creations without attributing
   bridge.sessions.hydrate = async () => ({ messages: messages as never[], historyTruncated: false })
   await useAppStore.getState().selectSession(session('fork.jsonl'))
   assert.equal(useAppStore.getState().createdPullRequests['fork.jsonl'], undefined)
+})
+
+test('PR attribution survives agent_start and archiveSession and is cleared only by deleteSession', async () => {
+  useAppStore.setState({ scheduleGitRefresh: () => {} })
+  const file = 'pr-persist.jsonl'
+  const meta = session(file)
+  useAppStore.setState((state) => ({ sessions: [...state.sessions, meta] }))
+  await useAppStore.getState().selectSession(meta)
+  emit({ ownerId: file, event: { type: 'agent_start' } })
+  emit({ ownerId: file, event: { type: 'tool_execution_start', toolCallId: 'pr-1', toolName: 'bash', args: { command: 'gh pr create' } } })
+  emit({
+    ownerId: file,
+    event: {
+      type: 'tool_execution_end',
+      toolCallId: 'pr-1',
+      toolName: 'bash',
+      isError: false,
+      result: { content: [{ type: 'text', text: 'https://github.com/o/r/pull/4101\n' }] }
+    }
+  })
+  assert.deepEqual(useAppStore.getState().createdPullRequests[file], [
+    { number: 4101, url: 'https://github.com/o/r/pull/4101' }
+  ])
+
+  // Starting a follow-up turn calls forgetSessionNotice; PR attribution must remain intact.
+  useAppStore.getState().rememberSessionNotice(file, 'completed')
+  emit({ ownerId: file, event: { type: 'agent_start' } })
+  assert.equal(useAppStore.getState().sessionNotices[file], undefined)
+  assert.deepEqual(useAppStore.getState().createdPullRequests[file], [
+    { number: 4101, url: 'https://github.com/o/r/pull/4101' }
+  ])
+
+  // Archiving is restorable and must also keep PR attribution.
+  await useAppStore.getState().archiveSession(file)
+  assert.deepEqual(useAppStore.getState().createdPullRequests[file], [
+    { number: 4101, url: 'https://github.com/o/r/pull/4101' }
+  ])
+
+  // Permanent deletion removes the PR attribution.
+  await useAppStore.getState().deleteSession(file)
+  assert.equal(useAppStore.getState().createdPullRequests[file], undefined)
+})
+
+test('sendSidePrompt decides showInterjection from Side Chat run.settled, not Main Chat run.settled', async () => {
+  const b = bridge as Record<string, unknown>
+  const prevSideChat = b.sideChat
+  const mainKey = 'main-side-steer.jsonl'
+  const sideKey = 'draft:side:steer-check'
+  try {
+    b.sideChat = {
+      resolve: async (parentSessionKey: string) => ({
+        parentSessionKey,
+        activeSideKey: sideKey,
+        hasPersistedHistory: false,
+        parentRunning: false,
+        parentTurnCount: 0,
+        sessionChangedFiles: []
+      }),
+      stagePrompt: async () => {},
+      clear: async (parentSessionKey: string) => ({
+        parentSessionKey,
+        activeSideKey: 'draft:side:cleared',
+        hasPersistedHistory: false,
+        parentRunning: false,
+        parentTurnCount: 0,
+        sessionChangedFiles: []
+      }),
+      stopForParent: async () => {}
+    }
+
+    await useAppStore.getState().selectSession(session(mainKey))
+    await useAppStore.getState().ensureSideChatForActiveMain()
+
+    // Case (a): Main idle (settled: true), Side running (settled: false) -> steer shows optimistic steering bubble.
+    emit({ ownerId: sideKey, event: { type: 'agent_start' } })
+    assert.equal(useAppStore.getState().run.settled, true)
+    assert.equal(useAppStore.getState().threads[sideKey]?.run.settled, false)
+
+    const holdA = Promise.withResolvers<unknown>()
+    const askedA = Promise.withResolvers<void>()
+    bridge.runtime.request = async (command, ...args) => {
+      if (command === 'prompt') {
+        askedA.resolve()
+        return holdA.promise
+      }
+      return originalRequest(command, ...args)
+    }
+    const sendA = useAppStore.getState().sendSidePrompt('Side steer while main idle', { kind: 'steer', sideSessionKey: sideKey })
+    await askedA.promise
+    const sideUsersA = useAppStore.getState().threads[sideKey].items.filter((item) => item.kind === 'user')
+    assert.equal(sideUsersA.length, 1, 'steering in running Side Chat must show an optimistic bubble even when Main is idle')
+    assert.equal(sideUsersA[0]?.steering, true)
+    assert.equal(sideUsersA[0]?.pending, true)
+    holdA.resolve({ disposition: 'queued' })
+    assert.equal(await sendA, true)
+
+    // Settle Side Chat; start Main Chat.
+    emit({ ownerId: sideKey, event: { type: 'agent_settled', aborted: false } })
+    emit({ ownerId: mainKey, event: { type: 'agent_start' } })
+    assert.equal(useAppStore.getState().run.settled, false)
+    assert.equal(useAppStore.getState().threads[sideKey]?.run.settled, true)
+
+    // Case (b): Main running (settled: false), Side idle (settled: true) -> steer kind must NOT insert a steering bubble.
+    const holdB = Promise.withResolvers<unknown>()
+    const askedB = Promise.withResolvers<void>()
+    bridge.runtime.request = async (command, ...args) => {
+      if (command === 'prompt') {
+        askedB.resolve()
+        return holdB.promise
+      }
+      return originalRequest(command, ...args)
+    }
+    const beforeCount = useAppStore.getState().threads[sideKey].items.length
+    const sendB = useAppStore.getState().sendSidePrompt('Fresh side prompt while main running', { kind: 'steer', sideSessionKey: sideKey })
+    await askedB.promise
+    assert.equal(
+      useAppStore.getState().threads[sideKey].items.length,
+      beforeCount,
+      'idle Side Chat must not erroneously inject a steering bubble because Main Chat is running'
+    )
+    holdB.resolve({ disposition: 'started' })
+    assert.equal(await sendB, true)
+  } finally {
+    if (prevSideChat === undefined) delete b.sideChat
+    else b.sideChat = prevSideChat
+  }
+})
+
+test('stopSession surfaces clear_queue error/failure without killing live Pi when abort succeeds', async () => {
+  const key = 'stop-keep-alive.jsonl'
+  await useAppStore.getState().selectSession(session(key))
+  const runtimeStops: string[] = []
+  bridge.runtime.stop = async (target?: string) => {
+    if (target) runtimeStops.push(target)
+  }
+
+  // Case 1: clear_queue rejects, abort succeeds -> error surfaced, runtime.stop NOT called.
+  emit({ ownerId: key, event: { type: 'agent_start' } })
+  bridge.runtime.request = async (command, ...args) => {
+    if (command === 'clear_queue') throw new Error('clear_queue timed out')
+    if (command === 'abort') return {}
+    return originalRequest(command, ...args)
+  }
+  await useAppStore.getState().stopSession(key)
+  assert.deepEqual(runtimeStops, [], 'runtime.stop must not kill a live Pi after abort succeeds')
+  assert.equal(useAppStore.getState().threads[key]?.error, 'clear_queue timed out')
+  assert.equal(useAppStore.getState().threads[key]?.run.phase, 'aborting')
+
+  // Case 2: clear_queue returns queueError, abort succeeds -> error surfaced, runtime.stop NOT called.
+  emit({ ownerId: key, event: { type: 'agent_settled', aborted: true } })
+  emit({ ownerId: key, event: { type: 'agent_start' } })
+  bridge.runtime.request = async (command, ...args) => {
+    if (command === 'clear_queue') return { steering: [], followUp: [], queueError: 'queue busy' }
+    if (command === 'abort') return {}
+    return originalRequest(command, ...args)
+  }
+  await useAppStore.getState().stopSession(key)
+  assert.deepEqual(runtimeStops, [], 'runtime.stop must not kill a live Pi when clear_queue reports queueError after abort succeeds')
+  assert.equal(useAppStore.getState().threads[key]?.error, 'queue busy')
+
+  // Case 3: abort itself rejects -> fallback runtime.stop IS called.
+  emit({ ownerId: key, event: { type: 'agent_settled', aborted: true } })
+  emit({ ownerId: key, event: { type: 'agent_start' } })
+  bridge.runtime.request = async (command, ...args) => {
+    if (command === 'clear_queue') return { steering: [], followUp: [] }
+    if (command === 'abort') throw new Error('abort RPC failed')
+    return originalRequest(command, ...args)
+  }
+  await useAppStore.getState().stopSession(key)
+  assert.deepEqual(runtimeStops, [key], 'abort RPC failure still falls back to runtime.stop')
+})
+
+test('respondUi preserves sibling queued dialogs when draft rekeys while IPC is in flight', async () => {
+  await useAppStore.getState().newChat()
+  const draftKey = useAppStore.getState().draftId!
+  const fileKey = 'rekeyed-ui-dialogs.jsonl'
+
+  emit({ ownerId: draftKey, event: { type: 'agent_start' } })
+  emit({ ownerId: draftKey, event: { type: 'extension_ui_request', id: 'dlg-1', method: 'confirm', title: 'First' } })
+  emit({ ownerId: draftKey, event: { type: 'extension_ui_request', id: 'dlg-2', method: 'input', title: 'Second' } })
+  assert.equal(useAppStore.getState().uiRequests.length, 2)
+
+  const gate = Promise.withResolvers<void>()
+  customRespondUi = () => gate.promise
+
+  const responding = useAppStore.getState().respondUi({ confirmed: true }, { sessionKey: draftKey, requestId: 'dlg-1' })
+  rekey({ from: draftKey, to: fileKey })
+  gate.resolve()
+  await responding
+
+  const thread = useAppStore.getState().threads[fileKey]
+  assert.ok(thread, 'rekeyed thread exists')
+  assert.deepEqual(thread.uiRequests.map((entry) => entry.id), ['dlg-2'])
+  assert.equal(thread.uiRequest?.id, 'dlg-2')
+  assert.equal(thread.run.phase, 'waiting_approval')
+})
+
+test('rewindToMessageEdit preserves toolOutputsTruncated for earlier turns', async () => {
+  const file = 'rewind-truncated.jsonl'
+  const hydratedMessages = [
+    { role: 'user', entryId: 'entry-u1', content: [{ type: 'text', text: 'turn 1' }], timestamp: 1 },
+    { role: 'assistant', content: [{ type: 'toolCall', id: 'call-trunc', name: 'bash', arguments: { command: 'cat big' } }], timestamp: 2 },
+    { role: 'toolResult', toolCallId: 'call-trunc', toolName: 'bash', content: [{ type: 'text', text: 'preview...' }], isError: false, timestamp: 3 },
+    { role: 'user', entryId: 'entry-u2', content: [{ type: 'text', text: 'turn 2' }], timestamp: 4 },
+    { role: 'assistant', content: [{ type: 'text', text: 'answer 2' }], timestamp: 5 }
+  ]
+  const truncatedMeta = [{ toolCallId: 'call-trunc', chars: 50_000, details: true }]
+
+  bridge.sessions.hydrate = async () => ({
+    messages: hydratedMessages as never[],
+    historyTruncated: false,
+    toolOutputsTruncated: truncatedMeta
+  })
+  bridge.runtime.request = async (command, payload, timeout, trace, key) => {
+    if (command === 'get_commands') return { commands: [{ name: 'desktop-rewind' }] }
+    if (command === 'prompt' && String(payload?.message).startsWith('/desktop-rewind')) {
+      return { disposition: 'handled' }
+    }
+    if (command === 'get_messages') return { messages: hydratedMessages.slice(0, 3) }
+    return originalRequest(command, payload, timeout, trace, key)
+  }
+
+  await useAppStore.getState().selectSession(session(file))
+  await useAppStore.getState().editMessageFrom('entry-u2')
+  assert.equal(useAppStore.getState().error, undefined)
+
+  const toolItem = useAppStore.getState().items.find((item) => item.kind === 'tool' && item.toolCallId === 'call-trunc')
+  assert.ok(toolItem && toolItem.kind === 'tool')
+  assert.equal(toolItem.resultTruncated, true)
+  assert.equal(toolItem.resultChars, 50_000)
+  assert.equal(toolItem.detailsTruncated, true)
+})
+
+test('requestPromptPrediction checks submittingDrafts by composer clientKey before and after suggest', async () => {
+  const b = bridge as Record<string, unknown>
+  const prevPredictions = b.predictions
+  const key = 'predict-submit-guard.jsonl'
+  let suggestCalls = 0
+  let suggestGate = Promise.withResolvers<string | null>()
+  try {
+    b.predictions = {
+      suggest: async () => {
+        suggestCalls += 1
+        return suggestGate.promise
+      }
+    }
+    await useAppStore.getState().selectSession(session(key))
+    useAppStore.setState((state) => ({ settings: { ...state.settings, promptPrediction: true } }))
+
+    // Start a prompt submission so submittingDrafts[thread.clientKey] is active.
+    const submitGate = Promise.withResolvers<unknown>()
+    const promptStarted = Promise.withResolvers<void>()
+    bridge.runtime.request = async (command, ...args) => {
+      if (command === 'prompt') {
+        promptStarted.resolve()
+        return submitGate.promise
+      }
+      return originalRequest(command, ...args)
+    }
+    const emptyDraft = { text: '', images: [] }
+    const submitting = useAppStore.getState().submitComposerDraft(key, { draft: emptyDraft, text: 'hello', kind: 'steer' })
+    await promptStarted.promise
+
+    // Pre-await guard must skip calling predictions.suggest while clientKey is submitting.
+    await useAppStore.getState().requestPromptPrediction(key)
+    assert.equal(suggestCalls, 0, 'requestPromptPrediction must skip while composer clientKey is submitting')
+
+    submitGate.resolve({ disposition: 'started' })
+    await submitting
+
+    // Post-await guard: submission begins while suggest is in flight -> result must be discarded.
+    suggestGate = Promise.withResolvers<string | null>()
+    const predictInFlight = useAppStore.getState().requestPromptPrediction(key)
+    assert.equal(suggestCalls, 1)
+
+    const submitGate2 = Promise.withResolvers<unknown>()
+    const promptStarted2 = Promise.withResolvers<void>()
+    bridge.runtime.request = async (command, ...args) => {
+      if (command === 'prompt') {
+        promptStarted2.resolve()
+        return submitGate2.promise
+      }
+      return originalRequest(command, ...args)
+    }
+    const submitting2 = useAppStore.getState().submitComposerDraft(key, { draft: emptyDraft, text: 'next', kind: 'steer' })
+    await promptStarted2.promise
+
+    suggestGate.resolve('Suggested follow-up')
+    await predictInFlight
+    assert.equal(useAppStore.getState().promptPrediction, undefined, 'post-await guard must discard prediction when submittingDrafts[clientKey] is active')
+
+    submitGate2.resolve({ disposition: 'started' })
+    await submitting2
+  } finally {
+    if (prevPredictions === undefined) delete b.predictions
+    else b.predictions = prevPredictions
+  }
+})
+
+test('reattached reload runs mark echoed user steers as steering without minting a new runId', async () => {
+  const file = 'reattached-steer.jsonl'
+  bridge.sessions.hydrate = async () => ({
+    messages: [
+      { role: 'user', content: [{ type: 'text', text: 'initial task' }], timestamp: 1 },
+      { role: 'assistant', content: [{ type: 'text', text: 'in progress' }], timestamp: 2 }
+    ] as never[],
+    historyTruncated: false
+  })
+  await useAppStore.getState().selectSession(session(file))
+  const attachedRun = { phase: 'working' as const, turns: 0, settled: false, attached: true as const }
+  useAppStore.setState((state) => ({
+    isStreaming: true,
+    run: attachedRun,
+    threads: {
+      ...state.threads,
+      [file]: { ...state.threads[file], isStreaming: true, run: attachedRun }
+    }
+  }))
+
+  // Pi echoes a steer while the reloaded window is attached to the run (no optimistic pending bubble).
+  emit({
+    ownerId: file,
+    event: {
+      type: 'message_start',
+      message: { role: 'user', content: [{ type: 'text', text: 'adjust course' }], timestamp: 3 }
+    }
+  })
+
+  const state = useAppStore.getState()
+  const users = state.items.filter((item) => item.kind === 'user')
+  assert.equal(users.length, 2)
+  assert.equal(users[1]?.text, 'adjust course')
+  assert.equal(users[1]?.steering, true, 'echoed steer on a reattached run must carry steering: true')
+  assert.equal(state.run.runId, undefined, 'reattached run must not mint a fresh runId on steer echo')
+  assert.equal(state.run.attached, true)
+})
+
+test('clearActiveSideChat clears timed dialog timers and setThinkingLevel rolls back sideThinkingOverrides on failure', async () => {
+  const b = bridge as Record<string, unknown>
+  const prevSideChat = b.sideChat
+  const mainKey = 'main-side-p2.jsonl'
+  const sideKey = 'draft:side:p2-a'
+  const nextSideKey = 'draft:side:p2-b'
+  try {
+    b.sideChat = {
+      resolve: async (parentSessionKey: string) => ({
+        parentSessionKey,
+        activeSideKey: sideKey,
+        hasPersistedHistory: false,
+        parentRunning: false,
+        parentTurnCount: 0,
+        sessionChangedFiles: []
+      }),
+      stagePrompt: async () => {},
+      clear: async (parentSessionKey: string) => ({
+        parentSessionKey,
+        activeSideKey: nextSideKey,
+        hasPersistedHistory: false,
+        parentRunning: false,
+        parentTurnCount: 0,
+        sessionChangedFiles: []
+      }),
+      stopForParent: async () => {}
+    }
+
+    await useAppStore.getState().selectSession(session(mainKey))
+    await useAppStore.getState().ensureSideChatForActiveMain()
+
+    // 1. setThinkingLevel rolls back sideThinkingOverrides when RPC fails (both unset and prior override).
+    bridge.runtime.request = async (command, ...args) => {
+      if (command === 'set_thinking_level') throw new Error('thinking RPC rejected')
+      return originalRequest(command, ...args)
+    }
+    const okUnset = await useAppStore.getState().setThinkingLevel('high', { sessionKey: sideKey })
+    assert.equal(okUnset, false)
+    assert.equal(useAppStore.getState().sideThinkingOverrides[sideKey], undefined)
+
+    useAppStore.setState((state) => ({
+      sideThinkingOverrides: { ...state.sideThinkingOverrides, [sideKey]: 'low' }
+    }))
+    const okRestore = await useAppStore.getState().setThinkingLevel('high', { sessionKey: sideKey })
+    assert.equal(okRestore, false)
+    assert.equal(useAppStore.getState().sideThinkingOverrides[sideKey], 'low')
+
+    // 2. clearActiveSideChat calls clearThreadExtensionUiMeta so a timed dialog on the old side thread
+    // does not leave a stray timer or dialog behind.
+    emit({
+      ownerId: sideKey,
+      event: {
+        type: 'extension_ui_request',
+        id: 'side-timed-dlg',
+        method: 'confirm',
+        title: 'Timed side confirm',
+        timeout: 40
+      }
+    })
+    assert.equal(useAppStore.getState().threads[sideKey]?.uiRequests.length, 1)
+    const cleared = await useAppStore.getState().clearActiveSideChat()
+    assert.equal(cleared, nextSideKey)
+    assert.equal(useAppStore.getState().threads[sideKey], undefined)
+    assert.deepEqual(useAppStore.getState().threads[nextSideKey]?.uiRequests, [])
+
+    const { readFileSync } = await import('node:fs')
+    const storeSource = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/store/useAppStore.ts'), 'utf8')
+    assert.match(storeSource, /if \(prevKey && prevKey !== nextKey\) \{\s*clearThreadExtensionUiMeta\(threads\[prevKey\]\)/)
+  } finally {
+    if (prevSideChat === undefined) delete b.sideChat
+    else b.sideChat = prevSideChat
+  }
 })

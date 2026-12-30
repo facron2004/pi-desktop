@@ -523,3 +523,88 @@ test('streaming markdown does not prematurely split a loose list on a partial ne
   const stable = split.blocks.join('')
   assert.ok(!stable.includes('first list item') || stable.includes('2. second item'))
 })
+
+test('inline triple-backtick code spans never invert fenced code block state in scanStreamingMarkdown', () => {
+  const inlineCodeLine = '```inline``` text explaining the snippet.\n\n'
+  const realCodeBlock = `\`\`\`\n${'const x = 1\n\n'.repeat(55)}\`\`\`\n\n`
+  const doc = paragraph('Intro') + inlineCodeLine + realCodeBlock + paragraph('Outro')
+
+  const assertFencesIntact = (split: StreamingMarkdownSplit, label: string) => {
+    assert.equal(joined(split), doc, label)
+    assert.ok(split.blocks.length > 0, `${label}: expected committed blocks`)
+    for (const block of split.blocks) {
+      // Count real fence lines (excluding inline backtick spans whose info string has a backtick).
+      const realFenceLines = block
+        .split('\n')
+        .filter((line) => {
+          const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+          return Boolean(m && !(m[1][0] === '`' && m[2].includes('`')))
+        })
+      assert.equal(realFenceLines.length % 2, 0, `${label}: real code block was split across chunk boundary`)
+    }
+  }
+
+  assertFencesIntact(splitStreamingMarkdown(doc), 'whole-document split')
+
+  let incremental: StreamingMarkdownSplit = { blocks: [], tail: '' }
+  for (let offset = 0; offset < doc.length; offset += 29) {
+    incremental = appendStreamingMarkdown(incremental, doc.slice(offset, offset + 29))
+  }
+  assertFencesIntact(incremental, 'incremental append')
+})
+
+test('open-table fast path rejects block starts and non-pipe prose across fresh, multi-line, and live extension paths', () => {
+  clearTailCaches()
+  const base = '| a | b |\n| --- | --- |\n| 1 | 2 |\n'
+
+  // Streaming a heading or plain prose right after a table without a blank line
+  // must return null at EVERY delta (including a single `#` or first word).
+  const keyHeading = 'table-after-heading'
+  assert.ok(parseOpenTableTail(base, keyHeading))
+  assert.equal(parseOpenTableTail(`${base}#`, keyHeading), null, 'single # must not parse as a table row')
+  assert.equal(parseOpenTableTail(`${base}##`, keyHeading), null)
+  assert.equal(parseOpenTableTail(`${base}## Next Heading`, keyHeading), null)
+  assert.equal(parseOpenTableTail(`${base}## Next Heading\n`, keyHeading), null)
+
+  const keyProse = 'table-after-prose'
+  assert.ok(parseOpenTableTail(base, keyProse))
+  assert.equal(parseOpenTableTail(`${base}Here`, keyProse), null, 'plain prose without | must not parse as a table row')
+  assert.equal(parseOpenTableTail(`${base}Here is prose`, keyProse), null)
+  assert.equal(parseOpenTableTail(`${base}Here is prose\n`, keyProse), null)
+
+  // Block starts that ALSO contain a pipe must be rejected on both completed and live lines.
+  const blockWithPipeLines = [
+    '## Section A | B',
+    '- item a | b',
+    '> quote a | b',
+    '1. ordered a | b'
+  ]
+  for (const line of blockWithPipeLines) {
+    // Fresh parse (live and completed)
+    assert.equal(parseOpenTableTail(`${base}${line}`, `fresh-live-${line}`), null, `fresh live rejected: ${line}`)
+    assert.equal(parseOpenTableTail(`${base}${line}\n`, `fresh-done-${line}`), null, `fresh done rejected: ${line}`)
+    assert.equal(parseOpenTableTail(`${base}${line}\n| 3 | 4 |\n`, `fresh-mid-${line}`), null, `fresh mid rejected: ${line}`)
+
+    // Incremental extension from a newline-terminated table (tableLinesFrom)
+    const kInc = `inc-${line}`
+    assert.ok(parseOpenTableTail(base, kInc))
+    assert.equal(parseOpenTableTail(`${base}${line}`, kInc), null, `tableLinesFrom live rejected: ${line}`)
+    assert.ok(parseOpenTableTail(base, `${kInc}-done`))
+    assert.equal(parseOpenTableTail(`${base}${line}\n| 3 | 4 |`, `${kInc}-done`), null, `tableLinesFrom complete rejected: ${line}`)
+
+    // Incremental extension from a non-newline-terminated whitespace line (extendOpenTable live & finished)
+    const kSpace = `space-${line}`
+    assert.ok(parseOpenTableTail(`${base} `, kSpace))
+    assert.equal(parseOpenTableTail(`${base} ${line}`, kSpace), null, `extendOpenTable live rejected: ${line}`)
+    assert.ok(parseOpenTableTail(`${base} `, `${kSpace}-done`))
+    assert.equal(parseOpenTableTail(`${base} ${line}\n`, `${kSpace}-done`), null, `extendOpenTable finished rejected: ${line}`)
+  }
+
+  // Whitespace-only live line after a finished row produces live: null on both fresh and extended parses,
+  // and closing it with a newline (blank line) ends the table.
+  const kBlank = 'table-blank-space'
+  const withSpace = parseOpenTableTail(`${base}  `, kBlank)
+  assert.ok(withSpace)
+  assert.equal(withSpace.live, null)
+  assert.equal(parseOpenTableTail(`${base}  \n`, kBlank), null)
+})

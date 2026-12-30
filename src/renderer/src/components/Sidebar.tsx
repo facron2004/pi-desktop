@@ -341,6 +341,7 @@ export const Sidebar = memo(function Sidebar({
   }
   // Tooltips name the reader's own binding, like the corner toggles do.
   const shortcutBindings = useAppStore((state) => state.settings.shortcutBindings)
+  const platform = useAppStore((state) => state.info?.platform)
   const [query, setQuery] = useState('')
   const [conversationSearchWindow, setConversationSearchWindow] = useState({
     needle: '',
@@ -1686,7 +1687,7 @@ export const Sidebar = memo(function Sidebar({
           onClick={onOpenPlugins}
           data-active={deskPage === 'marketplace' || undefined}
           aria-current={deskPage === 'marketplace' ? 'page' : undefined}
-          title={withChordHint(t('Plugins & skills'), 'open-marketplace', shortcutBindings)}
+          title={withChordHint(t('Plugins & skills'), 'open-marketplace', shortcutBindings, platform)}
         >
           <Puzzle size={15} strokeWidth={1.6} />
           <span>{t('Plugins & skills')}</span>
@@ -1700,7 +1701,7 @@ export const Sidebar = memo(function Sidebar({
           onClick={onOpenScheduledTasks}
           data-active={deskPage === 'scheduled' || undefined}
           aria-current={deskPage === 'scheduled' ? 'page' : undefined}
-          title={withChordHint(t('Scheduled tasks'), 'open-scheduled', shortcutBindings)}
+          title={withChordHint(t('Scheduled tasks'), 'open-scheduled', shortcutBindings, platform)}
         >
           <Clock size={15} strokeWidth={1.6} />
           <span>{t('Scheduled tasks')}</span>
@@ -1827,7 +1828,7 @@ export const Sidebar = memo(function Sidebar({
                   className="sidebar__section-action"
                   disabled={!workspace && (statusPhase === 'error' || statusPhase === 'stopped')}
                   aria-label={t('New chat')}
-                  title={withChordHint(t('New chat'), 'new-chat', shortcutBindings)}
+                  title={withChordHint(t('New chat'), 'new-chat', shortcutBindings, platform)}
                   onClick={() => void newChat()}
                 >
                   <Plus size={14} strokeWidth={1.6} />
@@ -2257,6 +2258,7 @@ export const Sidebar = memo(function Sidebar({
                                       role="menuitem"
                                       onClick={() => {
                                         close()
+                                        skipProjectRenameBlur.current = false
                                         setProjectDraft(project.name)
                                         setRenamingProjectId(projectId)
                                       }}
@@ -2419,7 +2421,7 @@ export const Sidebar = memo(function Sidebar({
                 <button
                   className="sidebar__section-action"
                   aria-label={t('New chat')}
-                  title={withChordHint(t('New chat'), 'new-chat', shortcutBindings)}
+                  title={withChordHint(t('New chat'), 'new-chat', shortcutBindings, platform)}
                   onClick={async () => {
                     // This section is the conversations with no project, so its
                     // New chat opens one there. Inheriting the project on screen
@@ -2458,7 +2460,7 @@ export const Sidebar = memo(function Sidebar({
             type="button"
             className="sidebar__foot-btn"
             onClick={onOpenSettings}
-            title={withChordHint(t('Settings'), 'open-settings', shortcutBindings)}
+            title={withChordHint(t('Settings'), 'open-settings', shortcutBindings, platform)}
           >
             <Settings size={15} strokeWidth={1.6} />
             <span>{t('Settings')}</span>
@@ -2595,6 +2597,7 @@ export const Sidebar = memo(function Sidebar({
           aria-label={t('Search projects and conversations')}
           onMouseDown={(event) => event.stopPropagation()}
           onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
             // Escape has to work from a result row or the close button too,
             // not only from the input (which handles its own key first).
             if (event.key === 'Escape') {
@@ -3102,17 +3105,22 @@ const SessionRow = memo(function SessionRow({
             onCommitRename(session.file)
           }}
           onKeyDown={(event) => {
-            if (renamingBusy) return
             if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+            if (event.key === 'Escape') {
+              // This field owns Escape while it is open — even while a rename
+              // request is in flight — so Escape never bubbles to the composer
+              // and aborts a live run.
+              event.preventDefault()
+              if (renamingBusy) return
+              restoreFocusRef.current = true
+              onCancelRename()
+              return
+            }
+            if (renamingBusy) return
             if (event.key === 'Enter') {
               event.preventDefault()
               restoreFocusRef.current = true
               onCommitRename(session.file)
-            }
-            if (event.key === 'Escape') {
-              event.preventDefault()
-              restoreFocusRef.current = true
-              onCancelRename()
             }
           }}
         />

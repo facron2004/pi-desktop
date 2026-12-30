@@ -128,6 +128,14 @@ export const CommandsPanel = memo(function CommandsPanel({
   const sessions = useAppStore((state) => state.sessions)
   const threadsToolsRevision = useAppStore((state) => target ? 0 : state.threadsToolsRevision)
   const activeToolsRevision = useAppStore((state) => target ? 0 : state.activeToolsRevision)
+  const [scope, setScope] = useState<'conversation' | 'loaded'>('conversation')
+  const activeRunSignature = useAppStore((state) => {
+    if (target || scope !== 'conversation') return ''
+    return `${state.run.settled ? 1 : 0}:${state.run.runId ?? ''}:${state.run.outcome ?? ''}`
+  })
+  const threadsMetaVersion = useAppStore((state) =>
+    !target && scope === 'loaded' ? state.threadsMetaVersion : 0
+  )
   const targetProgressRevision = useAppStore((state) => {
     if (!target) return 0
     return target.sessionKey === draftKeyOf(state)
@@ -148,7 +156,6 @@ export const CommandsPanel = memo(function CommandsPanel({
   const stopInlineCommands = useAppStore((state) => state.stopInlineCommands)
   const insertIntoComposer = useAppStore((state) => state.insertIntoComposer)
 
-  const [scope, setScope] = useState<'conversation' | 'loaded'>('conversation')
   const [filter, setFilter] = useState<'all' | TaskState>('all')
   const [limit, setLimit] = useState(50)
   const [copied, setCopied] = useState<'command' | 'output' | null>(null)
@@ -170,7 +177,7 @@ export const CommandsPanel = memo(function CommandsPanel({
   )
 
   // The index is recomputed only when work changed: tool and inline-command
-  // lifecycles bump these revisions, streamed output deltas do not.
+  // lifecycles and run settlement bump these inputs; streamed text deltas do not.
   const allRecords = useMemo(() => {
     if (target) return NO_RECORDS
     const state = useAppStore.getState()
@@ -183,7 +190,15 @@ export const CommandsPanel = memo(function CommandsPanel({
       })
     }
     return taskRecordsAcrossThreads(state.threads)
-  }, [target, scope, activeKey, threadsToolsRevision, activeToolsRevision])
+  }, [
+    target,
+    scope,
+    activeKey,
+    threadsToolsRevision,
+    activeToolsRevision,
+    activeRunSignature,
+    threadsMetaVersion
+  ])
 
   const records = useMemo(
     () => taskIndex(filter === 'all' ? allRecords : allRecords.filter(record => record.state === filter)),

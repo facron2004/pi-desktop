@@ -364,7 +364,7 @@
 }
 
 .scheduled-detail__tab[aria-pressed='true'] {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .scheduled-detail__tab[aria-pressed='true']::after {
@@ -691,7 +691,7 @@
 }
 
 .datetime-field__trigger[data-open='true'] svg {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 /* main.tsx imports App before global.css, so the component sheet lands first.
@@ -796,7 +796,7 @@
 }
 
 .datetime-field__day[data-today='true']:not([data-selected='true']) > span {
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 600;
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
 }
@@ -902,7 +902,7 @@
 }
 
 .datetime-field__list button[data-selected='true'] {
-  color: var(--accent);
+  color: var(--accent-text);
   font-weight: 600;
 }
 
@@ -925,7 +925,7 @@
 }
 
 .datetime-field__now:hover {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .scheduled-tasks__prompt {
@@ -977,7 +977,7 @@
 
 .scheduled-tasks__hint svg {
   flex: 0 0 auto;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 /* ---- responsive --------------------------------------------------- */

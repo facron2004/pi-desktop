@@ -166,6 +166,125 @@ test('Pi hooks record only successful writes and reject overlapping snapshots', 
   assert.equal(await recordUndoAfter(third), undefined)
 })
 
+test('write receipts confirm a complete byte match only for verified successful snapshots', async t => {
+  const repo = await worktree(t)
+  const hooks = new Function('builtinTools',
+    `${TURN_UNDO_HOOKS}\nreturn { recordUndoBefore, recordUndoAfter };`
+  )(() => new Set(['write']))
+  const ctx = { cwd: repo.root }
+  const content = '第一行\r\nsecond\n'
+  const result = async (name: string, disk: string, isError = false) => {
+    const event = {
+      toolName: 'write', toolCallId: name, input: { path: name, content },
+      content: [{ type: 'text', text: 'Successfully wrote to ' + name }],
+      details: { extra: true }, isError
+    }
+    await hooks.recordUndoBefore(event, ctx)
+    await repo.write(name, disk)
+    return hooks.recordUndoAfter(event)
+  }
+  assert.deepEqual(await result('ok.txt', content), {
+    content: [{ type: 'text', text: 'Successfully wrote to ok.txt (read back: exact byte match)' }],
+    details: { extra: true, desktopUndo: repo.edit('ok.txt', null, content) }
+  })
+  assert.equal(await result('different.txt', content.replace('\r\n', '\n')), undefined)
+  assert.equal(await result('failed.txt', content, true), undefined)
+  assert.equal(await result('large.txt', 'x'.repeat(128 * 1024 + 1)), undefined)
+})
+
+test('a later turn must reread an externally changed file before replacing it, preserving undo', async t => {
+  const repo = await worktree(t)
+  const ctx = { cwd: repo.root }
+  const tools = ['read', 'edit', 'write']
+  let active = tools
+  const hooks = new Function('builtinTools', 'pi',
+    `${TURN_UNDO_HOOKS}\nreturn { recordUndoBefore, recordUndoAfter, resetUndoRecording };`
+  )(() => new Set(tools), { getActiveTools: () => active })
+  const write = (id: string, content: string) => ({
+    toolName: 'write', toolCallId: id, input: { path: 'report.txt', content }
+  })
+  const read = (text: string) => ({
+    toolName: 'read', input: { path: './report.txt' }, content: [{ type: 'text', text }]
+  })
+  const first = write('first', 'original')
+  await hooks.recordUndoBefore(first, ctx)
+  await repo.write('report.txt', first.input.content)
+  await hooks.recordUndoAfter(first)
+  await hooks.recordUndoAfter(read(first.input.content))
+  hooks.resetUndoRecording()
+
+  const external = 'original\napproved'
+  await repo.write('report.txt', external)
+  const stale = write('stale', 'updated')
+  const refusal = await hooks.recordUndoBefore(stale, ctx)
+  assert.equal(refusal.block, true)
+  assert.match(refusal.reason, /changed since your last edit/i)
+  await hooks.recordUndoAfter({ ...read(external), isError: true })
+  await hooks.recordUndoAfter({ ...read(external), input: { path: 'other.txt' } })
+  await hooks.recordUndoAfter({ ...read(external), input: { path: 'report.txt', limit: 2 } })
+  assert.equal((await hooks.recordUndoBefore(write('retry', 'updated'), ctx)).block, true)
+  assert.equal(await repo.read('report.txt'), external)
+
+  const edit = { toolName: 'edit', toolCallId: 'edit', input: { path: 'report.txt' } }
+  assert.equal(await hooks.recordUndoBefore(edit, ctx), undefined)
+  await hooks.recordUndoAfter({ ...edit, isError: true })
+  active = ['write']
+  assert.equal(await hooks.recordUndoBefore(stale, ctx), undefined)
+  await hooks.recordUndoAfter({ ...stale, isError: true })
+  active = tools
+  await hooks.recordUndoAfter(read(external))
+  await repo.write('report.txt', 'another update')
+  assert.equal((await hooks.recordUndoBefore(write('late', 'updated'), ctx)).block, true)
+  await repo.write('report.txt', external)
+  await hooks.recordUndoAfter(read(external))
+  const merged = write('merged', 'updated\napproved')
+  assert.equal(await hooks.recordUndoBefore(merged, ctx), undefined)
+  await repo.write('report.txt', merged.input.content)
+  assert.deepEqual(await hooks.recordUndoAfter(merged), {
+    details: { desktopUndo: repo.edit('report.txt', external, merged.input.content) }
+  })
+})
+
+test('a truncated verification read never drops protection over an externally changed file', async t => {
+  const repo = await worktree(t)
+  const ctx = { cwd: repo.root }
+  const tools = ['read', 'edit', 'write']
+  const hooks = new Function('builtinTools', 'pi',
+    `${TURN_UNDO_HOOKS}\nreturn { recordUndoBefore, recordUndoAfter, resetUndoRecording };`
+  )(() => new Set(tools), { getActiveTools: () => tools })
+  const write = (id: string, content: string) => ({
+    toolName: 'write', toolCallId: id, input: { path: 'report.txt', content }
+  })
+  const first = write('first', 'original\n')
+  await hooks.recordUndoBefore(first, ctx)
+  await repo.write('report.txt', first.input.content)
+  assert.ok(await hooks.recordUndoAfter(first))
+  hooks.resetUndoRecording()
+
+  const external = 'original\napproved\n'
+  await repo.write('report.txt', external)
+  // Pi caps a read at 50 KB / 2,000 lines and reports details.truncation. The
+  // returned prefix proves only part of the current file, so it must not
+  // acknowledge the external change and reopen whole-file writes.
+  await hooks.recordUndoAfter({
+    toolName: 'read',
+    input: { path: 'report.txt' },
+    content: [{ type: 'text', text: 'original\n' }],
+    details: { truncation: { truncated: true, truncatedBy: 'bytes' } }
+  })
+  const stale = await hooks.recordUndoBefore(write('stale', 'rewritten'), ctx)
+  assert.equal(stale?.block, true, 'a truncated read disabled the whole-file write guard')
+  assert.equal(await repo.read('report.txt'), external)
+
+  // A complete read of the current file is still what accepts the change.
+  await hooks.recordUndoAfter({
+    toolName: 'read',
+    input: { path: 'report.txt' },
+    content: [{ type: 'text', text: external }]
+  })
+  assert.equal(await hooks.recordUndoBefore(write('merged', 'rewritten'), ctx), undefined)
+})
+
 test('turn-undo read loop handles partial reads up to EOF', () => {
   assert.match(TURN_UNDO_HOOKS, /while\s*\(bytesRead\s*<\s*buffer\.length\)/)
   assert.match(TURN_UNDO_HOOKS, /if\s*\(chunk\.bytesRead\s*===\s*0\)\s*break/)

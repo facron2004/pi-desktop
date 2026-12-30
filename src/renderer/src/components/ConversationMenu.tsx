@@ -398,18 +398,20 @@ function MenuSub({ label, icon, children }: { label: string; icon: ReactNode; ch
     }
     const triggerRect = trigger.getBoundingClientRect()
     const panelRect = panel.getBoundingClientRect()
+    const openedLeft = panelRect.right <= triggerRect.left
     const from = pointer.current ?? {
-      x: triggerRect.right,
+      x: openedLeft ? triggerRect.left : triggerRect.right,
       y: triggerRect.top + triggerRect.height / 2
     }
-    if (from.x >= panelRect.left) {
+    const edgeX = openedLeft ? panelRect.right : panelRect.left
+    if (openedLeft ? from.x <= edgeX : from.x >= edgeX) {
       setBridge(null)
       return
     }
     const points: Point[] = [
       from,
-      { x: panelRect.left, y: panelRect.top },
-      { x: panelRect.left, y: panelRect.bottom }
+      { x: edgeX, y: panelRect.top },
+      { x: edgeX, y: panelRect.bottom }
     ]
     const minX = Math.min(...points.map((point) => point.x))
     const minY = Math.min(...points.map((point) => point.y))

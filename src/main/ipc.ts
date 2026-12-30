@@ -9,13 +9,14 @@ import {
   mintSideDraftKey
 } from '@shared/types'
 import { decodeBoundedTextBuffer } from './text-decode'
-import { contextSnapshot } from './session-context'
+import { contextMessageRecords, contextSnapshot } from './session-context'
 import { randomUUID } from 'node:crypto'
 import { constants, existsSync, mkdirSync, type Dirent, type Stats } from 'node:fs'
 import { lstat, mkdtemp, open, opendir, readlink, realpath, rename, rmdir, stat, unlink, writeFile, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import type {
   AgentMessage,
+  SessionContextOptions,
   SessionContextSnapshot,
   SessionExportResult,
   SessionHydrationResult,
@@ -95,6 +96,7 @@ import {
   clearUpdateState,
   noteUpdateCheckStamp,
   readUpdateCheckStamps,
+  readUpdateState,
   readUpdateStateForVersion,
   writeUpdateState
 } from './update-state'
@@ -220,7 +222,9 @@ import {
   normalizeSessionListAnswer,
   openSessionFile,
   pathsEqual,
+  contextFileStamp,
   readSavedContext,
+  readSavedContextSnapshot,
   readSessionConversation,
   readToolOutputs,
   resolveSessionRoot,
@@ -1838,7 +1842,10 @@ async function exportDestinationVersion(target: string): Promise<string | undefi
  * branch per call when the flag is absent.
  */
 function traceIpcHandlers(): void {
-  if (process.env.PI_DESKTOP_IPC_TRACE !== '1') return
+  if (process.env.PI_DESKTOP_IPC_TRACE !== '1') {
+    ipcMain.handle('dev:traceMark', () => null)
+    return
+  }
   type Handler = (event: unknown, ...args: unknown[]) => unknown
   const original = ipcMain.handle.bind(ipcMain)
   const traced = (channel: string, listener: Handler): void => {
@@ -2265,6 +2272,48 @@ export function registerIpc(context: IpcContext): void {
     return querySystemFonts()
   })
 
+  /**
+   * What an app-release answer means for the stored snapshot and the download.
+   *
+   * Two doors ask for the app release, and both must leave the same state
+   * behind: the full check the manual entries use, and the GitHub-only one the
+   * automatic schedule uses about once an hour (see `APP_UPDATE_RECHECK_MS`).
+   * `piCli` is the half a full check answered; without one the snapshot keeps the
+   * CLI reading it already had instead of dropping what nothing replaced.
+   */
+  const rememberAppRelease = (status: VersionItemStatus, piCli?: VersionItemStatus): void => {
+    if (status.error) return
+    const userDataDir = app.getPath('userData')
+    // An answer this launch: remember when, so the next launch inside the
+    // recheck window asks nothing (see `App.tsx`).
+    noteUpdateCheckStamp(userDataDir, 'app')
+    // A check that reached the network leaves a reading on disk, so a restart on
+    // an offline machine still shows the release it found yesterday. A failed
+    // check writes nothing: the stored reading stays the last good one.
+    if (status.hasUpdate) {
+      persistAppReleaseUpdateState(userDataDir, status, piCli)
+      // The release moved on (or this is the first check after a restart): an
+      // installer for another release is not what the reader will install.
+      if (status.latest && !appDownloadInFlight && !appUpdateInFlight) {
+        pruneDownloadedInstaller(updatesDirectory(), status.latest)
+      }
+      return
+    }
+    // The running version is the newest one, so there is nothing to remember —
+    // and nothing left to install.
+    clearUpdateState(userDataDir)
+    if (!appDownloadInFlight && !appUpdateInFlight) {
+      clearDownloadedInstaller(updatesDirectory())
+      // A check that reached the network is also where a staging folder a killed
+      // download left behind is swept, even with nothing to install.
+      clearStaleDownloads(updatesDirectory())
+    }
+  }
+
+  const rememberPiCliRelease = (piCli: VersionItemStatus): void => {
+    persistPiCliUpdateState(app.getPath('userData'), app.getVersion(), piCli)
+  }
+
   ipcMain.handle('app:checkUpdate', async (): Promise<VersionCheckResult> => {
     const piPath = settings.get().piPath
     const currentAppVersion = app.getVersion()
@@ -2277,46 +2326,9 @@ export function registerIpc(context: IpcContext): void {
       checkAppVersion(currentAppVersion)
     ])
 
-    // Both halves answered something this launch: remember when, so the next
-    // launch inside the recheck window asks nothing (see `App.tsx`).
-    const userDataPath = app.getPath('userData')
-    if (!appStatus.error) noteUpdateCheckStamp(userDataPath, 'app')
+    rememberAppRelease(appStatus, piCliStatus)
     if (!piCliStatus.error && piCliStatus.latest !== undefined) {
-      noteUpdateCheckStamp(userDataPath, 'piCli')
-    }
-
-    // A check that reached the network leaves a reading on disk, so a restart
-    // on an offline machine still shows the release it found yesterday. A
-    // failed check writes nothing: the stored reading stays the last good one.
-    //
-    // The stored snapshot is anchored to the running app version, which is what
-    // lets a later launch decide it still applies; the Pi CLI half rides along
-    // so the About page restores the pair the check actually reported instead
-    // of inventing one.
-    if (!appStatus.error) {
-      const userDataDir = app.getPath('userData')
-      if (appStatus.hasUpdate) {
-        writeUpdateState(userDataDir, {
-          app: appStatus,
-          ...(piCliStatus.error ? {} : { piCli: piCliStatus }),
-          checkedAt: Date.now()
-        })
-        // The release moved on (or this is the first check after a restart):
-        // an installer for another release is not what the reader will install.
-        if (appStatus.latest && !appDownloadInFlight && !appUpdateInFlight) {
-          pruneDownloadedInstaller(updatesDirectory(), appStatus.latest)
-        }
-      } else {
-        // The running version is the newest one, so there is nothing to
-        // remember — and nothing left to install.
-        clearUpdateState(userDataDir)
-        if (!appDownloadInFlight && !appUpdateInFlight) {
-          clearDownloadedInstaller(updatesDirectory())
-          // A check that reached the network is also where a staging folder a
-          // killed download left behind is swept, even with nothing to install.
-          clearStaleDownloads(updatesDirectory())
-        }
-      }
+      noteUpdateCheckStamp(app.getPath('userData'), 'piCli')
     }
 
     return {
@@ -2325,15 +2337,27 @@ export function registerIpc(context: IpcContext): void {
     }
   })
 
-  // The bundled CLI on its own: no GitHub request, no app-release reading and
-  // no write to the stored snapshot. The renderer schedules this one whatever
-  // the reader chose about automatic app updates — the CLI is the agent this
-  // app drives, and its version is checked on its own.
+  // The app release on its own: one GitHub read, no agent spawn. This is what
+  // the automatic schedule asks, so it must stay cheap enough to run hourly.
+  ipcMain.handle('app:checkAppUpdate', async (): Promise<VersionItemStatus> => {
+    const status = await checkAppVersion(app.getVersion())
+    rememberAppRelease(status)
+    return status
+  })
+
+  // The bundled CLI on its own: no GitHub request and no app-release reading.
+  // The renderer schedules this one whatever the reader chose about automatic
+  // app updates — the CLI is the agent this app drives, and its version is
+  // checked on its own. When a snapshot for the running app is already on disk,
+  // refresh its `piCli` half so a later launch does not restore stale CLI state.
   ipcMain.handle('app:checkPiCliUpdate', (): Promise<VersionItemStatus> => {
     return checkPiCliVersion(settings.get().piPath).then((status) => {
       // An answer is worth remembering; a failure is not (the next launch asks).
-      if (!status.error && status.latest !== undefined) {
-        noteUpdateCheckStamp(app.getPath('userData'), 'piCli')
+      if (!status.error) {
+        rememberPiCliRelease(status)
+        if (status.latest !== undefined) {
+          noteUpdateCheckStamp(app.getPath('userData'), 'piCli')
+        }
       }
       return status
     })
@@ -2499,37 +2523,48 @@ export function registerIpc(context: IpcContext): void {
         // unpacked tree also holds packages the app itself loads. The newer
         // CLI therefore lives in the app's data folder and is launched from
         // there; the installer's files are never written to.
+        let result: UpgradeResult
         if (app.isPackaged) {
-          return await installBundledPiCliOverlay(latestPiCliVersion, sendProgress, supervisor)
+          result = await installBundledPiCliOverlay(latestPiCliVersion, sendProgress, supervisor)
+        } else {
+          const cwd = app.getAppPath()
+          const finishCliMaintenance = await beginBundledPiCliMaintenance()
+          let supervisorPrepared = false
+          try {
+            const ready = await supervisor.prepareForCliUpgrade()
+            if (!ready) {
+              return { success: false, error: 'Finish or stop active Pi work before upgrading the CLI.' }
+            }
+            supervisorPrepared = true
+            await runNpmInstall(cwd, `${PI_CLI_PACKAGE_NAME}@${latestPiCliVersion}`, sendProgress)
+            if (resolvePiLaunch(piPath).source !== 'bundled') {
+              throw new Error('The bundled Pi CLI could not be found after installation.')
+            }
+            const installed = await runPiCli(['--version'], { cwd, customPiPath: piPath, allowDuringMaintenance: true })
+            const updatedVersion = installed.stdout.trim()
+            if (installed.code !== 0 || !updatedVersion) {
+              throw new Error('The bundled Pi CLI could not start after installation.')
+            }
+            if (updatedVersion !== latestPiCliVersion) {
+              throw new Error(`Expected Pi CLI ${latestPiCliVersion} after installation, but found ${updatedVersion}.`)
+            }
+            forgetPiLaunchCache()
+            sendProgress({ stage: 'installing', percent: 100 })
+            result = { success: true, version: updatedVersion }
+          } finally {
+            if (supervisorPrepared) supervisor.finishCliUpgrade()
+            finishCliMaintenance()
+          }
         }
-        const cwd = app.getAppPath()
-        const finishCliMaintenance = await beginBundledPiCliMaintenance()
-        let supervisorPrepared = false
-        try {
-          const ready = await supervisor.prepareForCliUpgrade()
-          if (!ready) {
-            return { success: false, error: 'Finish or stop active Pi work before upgrading the CLI.' }
-          }
-          supervisorPrepared = true
-          await runNpmInstall(cwd, `${PI_CLI_PACKAGE_NAME}@${latestPiCliVersion}`, sendProgress)
-          if (resolvePiLaunch(piPath).source !== 'bundled') {
-            throw new Error('The bundled Pi CLI could not be found after installation.')
-          }
-          const installed = await runPiCli(['--version'], { cwd, customPiPath: piPath, allowDuringMaintenance: true })
-          const updatedVersion = installed.stdout.trim()
-          if (installed.code !== 0 || !updatedVersion) {
-            throw new Error('The bundled Pi CLI could not start after installation.')
-          }
-          if (updatedVersion !== latestPiCliVersion) {
-            throw new Error(`Expected Pi CLI ${latestPiCliVersion} after installation, but found ${updatedVersion}.`)
-          }
-          forgetPiLaunchCache()
-          sendProgress({ stage: 'installing', percent: 100 })
-          return { success: true, version: updatedVersion }
-        } finally {
-          if (supervisorPrepared) supervisor.finishCliUpgrade()
-          finishCliMaintenance()
+        if (result.success && result.version) {
+          rememberPiCliRelease({
+            current: result.version,
+            latest: result.version,
+            hasUpdate: false
+          })
+          noteUpdateCheckStamp(app.getPath('userData'), 'piCli')
         }
+        return result
       } catch (err: unknown) {
         return { success: false, error: err instanceof Error ? err.message : String(err) }
       }
@@ -3168,24 +3203,83 @@ export function registerIpc(context: IpcContext): void {
     }
   )
 
-  ipcMain.handle('sessions:context', async (_event, key: string): Promise<SessionContextSnapshot> => {
-    if (typeof key !== 'string' || !key) return contextSnapshot([], 'empty')
-    if (supervisor.has(key)) {
-      const live = await supervisor.request<{ messages: AgentMessage[] }>(
-        key, 'get_messages', {}, 20_000, { sourceAction: 'inspect-context' }
-      ).catch(() => undefined)
-      if (Array.isArray(live?.messages)) return contextSnapshot(live.messages, 'live')
-      if (supervisor.has(key)) throw new Error('Could not read session context')
+  // Each window owns at most one inspector. Never replace a newer read with
+  // an older reply, or attach window-specific state to the shared saved cache.
+  // Summary-only callers (such as the Context Ring popover) pass
+  // `{ retainRecords: false }` so they skip building records and never disturb
+  // an open inspector's `snapshotId`.
+  type Records = ReturnType<typeof contextMessageRecords>
+  const contextReads = new WeakMap<object, string>()
+  const inspections = new WeakMap<object, { id: string; records: () => Promise<Records> }>()
+  ipcMain.handle(
+    'sessions:context',
+    async ({ sender }, key: string, options?: SessionContextOptions): Promise<SessionContextSnapshot> => {
+      const retain = options?.retainRecords !== false
+      const id = retain ? randomUUID() : undefined
+      if (id) contextReads.set(sender, id)
+      function attach(snapshot: SessionContextSnapshot, records: () => Promise<Records>) {
+        if (!id || contextReads.get(sender) !== id) return snapshot
+        inspections.set(sender, { id, records })
+        return { ...snapshot, snapshotId: id }
+      }
+      if (typeof key !== 'string' || !key) return contextSnapshot([], 'empty')
+      if (supervisor.has(key)) {
+        const live = await supervisor.request<{ messages: AgentMessage[] }>(
+          key, 'get_messages', {}, 20_000, { sourceAction: 'inspect-context' }
+        ).catch(() => undefined)
+        if (Array.isArray(live?.messages)) {
+          const snapshot = contextSnapshot(live.messages, 'live')
+          if (!retain) return snapshot
+          const records = contextMessageRecords(snapshot, live.messages)
+          return attach(snapshot, async () => records)
+        }
+        if (supervisor.has(key)) throw new Error('Could not read session context')
+      }
+      if (key.startsWith('draft:')) return contextSnapshot([], 'empty')
+      const opened = await openSessionFile(key, resolveSessionRoots(settings.get().externalChatFolder))
+      if (!opened) throw new Error('Could not read session context')
+      try {
+        const { snapshot, stamp } = await readSavedContextSnapshot(opened.target, opened.handle)
+        if (!retain) return snapshot
+        // Saved previews are cached without their source messages. Fetch the
+        // records on first expansion and refuse a changed file at either end.
+        const load = async () => {
+          const current = await openSessionFile(key, resolveSessionRoots(settings.get().externalChatFolder))
+          if (!current) throw new Error('Session unavailable')
+          try {
+            if (current.target !== opened.target || await contextFileStamp(current.handle) !== stamp) {
+              throw new Error('Session changed')
+            }
+            const saved = await readSavedContext(current.target, current.handle)
+            if (await contextFileStamp(current.handle) !== stamp) throw new Error('Session changed')
+            return contextMessageRecords(snapshot, saved.messages)
+          } finally {
+            await current.handle.close()
+          }
+        }
+        let pending: Promise<Records> | undefined
+        return attach(snapshot, () => pending ??= load().catch(error => {
+          pending = undefined
+          throw error
+        }))
+      } finally {
+        await opened.handle.close()
+      }
     }
-    if (key.startsWith('draft:')) return contextSnapshot([], 'empty')
-    const opened = await openSessionFile(key, resolveSessionRoots(settings.get().externalChatFolder))
-    if (!opened) throw new Error('Could not read session context')
-    try {
-      const saved = await readSavedContext(opened.target, opened.handle)
-      return contextSnapshot(saved.messages, 'saved', saved.partial)
-    } finally {
-      await opened.handle.close()
+  )
+
+  ipcMain.handle('sessions:contextMessageJson', async ({ sender }, id: string, index: number) => {
+    const inspection = inspections.get(sender)
+    if (!inspection || inspection.id !== id || !Number.isSafeInteger(index) || index < 0) {
+      throw new Error('Invalid context row')
     }
+    const record = (await inspection.records()).get(index)
+    if (!record || inspections.get(sender) !== inspection) throw new Error('Message unavailable')
+    return JSON.stringify(record, null, 2)
+  })
+
+  ipcMain.handle('sessions:releaseContext', ({ sender }, id: string) => {
+    if (inspections.get(sender)?.id === id) inspections.delete(sender)
   })
 
   ipcMain.handle('sessions:hydrate', async (event, file: string, scope?: unknown): Promise<SessionHydrationResult> => {
@@ -4453,11 +4547,14 @@ export function registerIpc(context: IpcContext): void {
   // hand the OS the documents the app wrote. The id is resolved through the
   // same scans that drew the card or the managed row, so the renderer never
   // names a path.
-  ipcMain.handle('marketplace:openPackageFolder', (_event, id: unknown) =>
-    openMarketplaceFolder(typeof id === 'string' ? id : '', {
-      cwd: workspaceRoot(context)
+  ipcMain.handle('marketplace:openPackageFolder', (_event, id: unknown) => {
+    const current = settings.get()
+    const root = workspaceRoot(context)
+    return openMarketplaceFolder(typeof id === 'string' ? id : '', {
+      cwd: root,
+      trustProject: effectiveTrust(current, root)
     })
-  )
+  })
   // The finish step a shipped package declares. The id is resolved through the
   // same scan that produced its card, so a renderer cannot name a command.
   ipcMain.handle('marketplace:setupStatus', (_event, id: unknown) => {
@@ -4480,12 +4577,22 @@ export function registerIpc(context: IpcContext): void {
     return fetchNpmPackageDetails(name)
   })
   ipcMain.handle('marketplace:refresh', () => refreshMarketplace())
-  ipcMain.handle('marketplace:installed', () =>
-    listInstalledMarketplaceIds({ cwd: workspaceRoot(context) })
-  )
-  ipcMain.handle('marketplace:managed', () =>
-    listManagedPackages({ cwd: workspaceRoot(context) })
-  )
+  ipcMain.handle('marketplace:installed', () => {
+    const current = settings.get()
+    const root = workspaceRoot(context)
+    return listInstalledMarketplaceIds({
+      cwd: root,
+      trustProject: effectiveTrust(current, root)
+    })
+  })
+  ipcMain.handle('marketplace:managed', () => {
+    const current = settings.get()
+    const root = workspaceRoot(context)
+    return listManagedPackages({
+      cwd: root,
+      trustProject: effectiveTrust(current, root)
+    })
+  })
   ipcMain.handle('marketplace:install', async (event, id: unknown, runId: unknown) => {
     if (typeof id !== 'string' || !id.trim()) {
       return { ok: false, output: 'Invalid marketplace entry id.' }
@@ -4542,8 +4649,10 @@ export function registerIpc(context: IpcContext): void {
     if (typeof id !== 'string' || !id.trim() || typeof enabled !== 'boolean') {
       return { ok: false, output: 'Invalid package action.' }
     }
+    const current = settings.get()
+    const root = workspaceRoot(context)
     try {
-      return await setPackageEnabled(id, enabled, workspaceRoot(context))
+      return await setPackageEnabled(id, enabled, root, effectiveTrust(current, root))
     } finally {
       invalidateSkillCommandsCache()
     }
@@ -4552,8 +4661,10 @@ export function registerIpc(context: IpcContext): void {
     if (typeof id !== 'string' || !id.trim()) {
       return { ok: false, output: 'Invalid package id.' }
     }
+    const current = settings.get()
+    const root = workspaceRoot(context)
     try {
-      return await removePackage(id, workspaceRoot(context))
+      return await removePackage(id, root, effectiveTrust(current, root))
     } finally {
       invalidateSkillCommandsCache()
     }
@@ -4598,8 +4709,14 @@ export function registerIpc(context: IpcContext): void {
   ipcMain.handle('shell:openInExplorer', async (_event, target: unknown) => {
     if (typeof target !== 'string' || !target) return 'Invalid path.'
     for (const workspace of settings.get().workspaces) {
-      const location = await resolveWorkspaceLocation(workspace.path, target)
-      if (location && location.target === location.root) return await shell.openPath(location.target)
+      const candidates = workspace.folders?.length
+        ? [workspace.path, ...workspace.folders]
+        : [workspace.path]
+      for (const folder of candidates) {
+        if (typeof folder !== 'string' || !folder.trim()) continue
+        const location = await resolveWorkspaceLocation(folder, target)
+        if (location && location.target === location.root) return await shell.openPath(location.target)
+      }
     }
     return 'Path is not a registered project folder.'
   })
@@ -4615,6 +4732,46 @@ export function registerIpc(context: IpcContext): void {
     'fs:readImageDataUrl',
     (_event, file: string, maxBytes?: number) => readImageDataUrl(context, file, maxBytes)
   )
+}
+
+/**
+ * Persist an app-release update snapshot while carrying over a stored `piCli`
+ * reading only when the existing snapshot belonged to the same running app
+ * version (`existing.app.current === status.current`).
+ */
+export function persistAppReleaseUpdateState(
+  userDataDir: string,
+  status: VersionItemStatus,
+  piCli?: VersionItemStatus
+): void {
+  const existing = readUpdateState(userDataDir)
+  const carriedCli = existing?.app?.current === status.current ? existing.piCli : undefined
+  const storedCli = piCli && !piCli.error ? piCli : carriedCli
+  writeUpdateState(userDataDir, {
+    app: status,
+    ...(storedCli ? { piCli: storedCli } : {}),
+    checkedAt: Date.now()
+  })
+}
+
+/**
+ * Refresh the `piCli` half of a stored update snapshot when one exists for the
+ * running app version, so a fresh CLI check or completed CLI upgrade never
+ * leaves an obsolete CLI update notice behind on disk.
+ */
+export function persistPiCliUpdateState(
+  userDataDir: string,
+  runningAppVersion: string,
+  piCli: VersionItemStatus
+): void {
+  if (piCli.error) return
+  const existing = readUpdateStateForVersion(userDataDir, runningAppVersion)
+  if (!existing?.app) return
+  writeUpdateState(userDataDir, {
+    ...existing,
+    piCli,
+    checkedAt: Date.now()
+  })
 }
 
 /**

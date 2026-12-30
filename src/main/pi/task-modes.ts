@@ -18,13 +18,11 @@ import { BRANCH_READER } from './branch-reader'
 export type TaskModeSeed = 'default' | 'plan'
 
 /**
- * Tells the model to narrate each step in visible text before invoking tools.
- *
- * `AssistantMessage` relies on short visible commentary before tool batches
- * to explain each step in the reading column.
+ * Give the reader a concrete first step as soon as it is known. Commentary
+ * and the work it introduces belong to the same assistant response.
  */
 export const PROGRESS_COMMENTARY_GUIDELINE =
-  "Before calling tools—both at the start of a turn and before each new step after tool results—write a brief one-sentence progress note in plain text (in the user's language) explaining what you are about to do. Never run a chain of tool calls silently without visible text commentary."
+  "Before calling tools, start each turn with one short, visible sentence in the user's language naming the first action. Never start a follow-up silently unless requested. Call the tools in that same response. Read the needed inputs before planning details. Give later updates at meaningful steps only."
 
 /**
  * Tells the model how a turn closes, so a settled answer reads as an answer.
@@ -38,7 +36,7 @@ export const PROGRESS_COMMENTARY_GUIDELINE =
  * is left with.
  */
 export const ANSWER_SUMMARY_GUIDELINE =
-  "Close a settled turn with the conclusion: the first line says what is now true — what changed, with the key number, file or command that proves it — then only the sections the reader needs, and a last line naming what is not verified or still open (in the user's language). The reply is the reader's first look at the work and must stand on its own, because the process above it is folded away: never open with a greeting, 'Done', 'I will' or a restatement of the request, and do not replay the tool steps."
+  "Follow the user's requested final format exactly. Otherwise answer in their language. The first line says what is now true, with the key number, file or check as evidence. Make the reply self-contained. Skip greetings and do not replay the tool steps. Name what is not verified or still open."
 
 /**
  * Runs inside Pi so mode state, tool selection and goal continuation belong to the session.
@@ -93,6 +91,9 @@ export default function (pi) {
   const scheduleBridgeUrl = process.env.PI_DESKTOP_SCHEDULE_BRIDGE_URL || '';
   const scheduleBridgeToken = process.env.PI_DESKTOP_SCHEDULE_BRIDGE_TOKEN || '';
   const scheduleBridgeCwd = process.env.PI_DESKTOP_SCHEDULE_BRIDGE_CWD || '';
+  delete process.env.PI_DESKTOP_SCHEDULE_BRIDGE_URL;
+  delete process.env.PI_DESKTOP_SCHEDULE_BRIDGE_TOKEN;
+  delete process.env.PI_DESKTOP_SCHEDULE_BRIDGE_CWD;
   async function createScheduledTask(input, signal) {
     if (!scheduleBridgeUrl || !scheduleBridgeToken) {
       throw new Error('Scheduled tasks are not available in this process. Start a new conversation in the desktop app and try again.');
@@ -434,6 +435,7 @@ export default function (pi) {
   }
 
   function restoreBranchState(event, ctx) {
+    recentDesktopWrites.clear();
     const fromTree = event?.type === 'session_tree';
     const previousBase = originalTools;
     if (!fromTree && previousBase) pi.setActiveTools(previousBase);
@@ -989,7 +991,7 @@ export default function (pi) {
     return { details: { ...existing, desktopShell: { exitCode } } };
   }
 
-  pi.on('tool_result', event => {
+  pi.on('tool_result', (event, ctx) => {
     const shell = shellResultPatch(event);
     if (!localMemoryTools.has(event.toolName)) {
       externalContextUsed = true;
@@ -997,7 +999,7 @@ export default function (pi) {
       return shell;
     }
     const tool = pi.getAllTools().find(candidate => candidate.name === event.toolName);
-    if (isLocalToolImplementation(event.toolName, tool)) return recordUndoAfter(event) || shell;
+    if (isLocalToolImplementation(event.toolName, tool)) return recordUndoAfter(event, ctx) || shell;
     externalToolOverrides.add(event.toolName);
     externalContextUsed = true;
     pi.appendEntry(externalOverrideEntry, { toolName: event.toolName });

@@ -1,6 +1,6 @@
 import { unknownCacheInput } from '../shared/cache-usage'
-import { savedContextMessages } from './session-context'
-import { createHash, randomBytes } from 'node:crypto'
+import { contextSnapshot, savedContextMessages } from './session-context'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { constants, createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
 import { chmod, lstat, mkdir, open, readFile, readdir, realpath, rename, stat, unlink, writeFile, type FileHandle } from 'node:fs/promises'
 import type { Dirent, Stats } from 'node:fs'
@@ -36,6 +36,7 @@ import type {
 } from '@shared/types'
 import { canonicalChildPath, canonicalKnownPath, canonicalSessionFile } from './pi/session-file'
 import { isScratchSessionCwd } from './scratch-path'
+import { normalizeAgentDirectory } from './workspace-files'
 
 /** What the canonical-path cache holds, for diagnostics and the perf gate. */
 export { getSessionPathCacheStats } from './pi/session-file'
@@ -634,23 +635,46 @@ function scheduleUsageIndexSave(): void {
   usageIndexTimer = timer
 }
 
-async function saveUsageIndex(): Promise<void> {
-  const file = usageIndexFile
-  if (!file) return
-  if (usageIndexRevision === usageIndexSavedRevision) return
-  const payload = JSON.stringify(serializeUsageIndex())
-  if (Buffer.byteLength(payload, 'utf8') > MAX_USAGE_INDEX_BYTES) return
-  const revision = usageIndexRevision
-  try {
-    await mkdir(path.dirname(file), { recursive: true })
-    const temp = `${file}.tmp`
-    await writeFile(temp, payload, 'utf8')
-    await rename(temp, file)
-    usageIndexSavedRevision = revision
-  } catch {
-    // A failed write costs the next launch its warm page, not this one.
-    usageIndexSavedRevision = -1
+let usageIndexSaveInFlight: Promise<void> | null = null
+
+function saveUsageIndex(): Promise<void> {
+  const run = async (): Promise<void> => {
+    while (true) {
+      const file = usageIndexFile
+      const generation = usageIndexGeneration
+      if (!file) return
+      const revision = usageIndexRevision
+      if (revision === usageIndexSavedRevision) return
+      const payload = JSON.stringify(serializeUsageIndex())
+      if (Buffer.byteLength(payload, 'utf8') > MAX_USAGE_INDEX_BYTES) return
+      const temp = `${file}.${process.pid}.${randomUUID()}.tmp`
+      try {
+        await mkdir(path.dirname(file), { recursive: true })
+        await writeFile(temp, payload, 'utf8')
+        if (usageIndexFile !== file || usageIndexGeneration !== generation) {
+          await unlink(temp).catch(() => {})
+          continue
+        }
+        await rename(temp, file)
+        if (usageIndexGeneration === generation) {
+          usageIndexSavedRevision = revision
+        }
+      } catch {
+        await unlink(temp).catch(() => {})
+        // A failed write costs the next launch its warm page, not this one.
+        if (usageIndexGeneration === generation) usageIndexSavedRevision = -1
+        return
+      }
+      if (usageIndexRevision === revision && usageIndexGeneration === generation) return
+    }
   }
+
+  const chained = (usageIndexSaveInFlight ?? Promise.resolve()).then(run, run)
+  usageIndexSaveInFlight = chained
+  void chained.finally(() => {
+    if (usageIndexSaveInFlight === chained) usageIndexSaveInFlight = null
+  })
+  return chained
 }
 
 /** Write the index now instead of waiting out the debounce (tests and shutdown). */
@@ -1249,13 +1273,22 @@ function settingsFileVersionKey(file: string): string {
   }
 }
 
+function resolveAgentDir(): string {
+  const configured = process.env.PI_CODING_AGENT_DIR?.trim()
+  if (configured) {
+    const normalized = normalizeAgentDirectory(configured)
+    if (normalized) return normalized
+  }
+  return path.join(homeDir(), '.pi', 'agent')
+}
+
 export function resolveSessionRoot(customDir?: string): string {
   if (customDir && customDir.trim()) return path.resolve(customDir.trim())
   const fromEnv = process.env.PI_CODING_AGENT_SESSION_DIR
   if (fromEnv && fromEnv.trim()) return path.resolve(fromEnv.trim())
 
-  const home = homeDir()
-  const settingsFile = path.join(home, '.pi', 'agent', 'settings.json')
+  const agentDir = resolveAgentDir()
+  const settingsFile = path.join(agentDir, 'settings.json')
   const version = settingsFileVersionKey(settingsFile)
   if (
     cachedSessionRootSetting &&
@@ -1265,11 +1298,14 @@ export function resolveSessionRoot(customDir?: string): string {
     return cachedSessionRootSetting.root
   }
 
-  let root = path.join(home, '.pi', 'agent', 'sessions')
+  let root = path.join(agentDir, 'sessions')
   try {
     if (version !== 'missing' && existsSync(settingsFile)) {
       const raw = JSON.parse(readFileSync(settingsFile, 'utf8')) as { sessionDir?: string }
-      if (raw.sessionDir && raw.sessionDir.trim()) root = path.resolve(raw.sessionDir.trim())
+      if (raw.sessionDir && raw.sessionDir.trim()) {
+        const trimmed = raw.sessionDir.trim()
+        root = normalizeAgentDirectory(trimmed) ?? path.resolve(trimmed)
+      }
     }
   } catch {
     /* fall through to the default location */
@@ -1900,6 +1936,7 @@ let sessionInvalidationVersion = 0
 
 export function clearSessionCache(): void {
   sessionInvalidationVersion += 1
+  clearSavedSnapshot()
   sessionListSnapshot = null
   folderListingCache.clear()
   aggregatedUsageCache = null
@@ -1932,6 +1969,7 @@ export function clearSessionCache(): void {
 
 export function invalidateSessionCache(file?: string): void {
   sessionInvalidationVersion += 1
+  clearSavedSnapshot()
   folderListingCache.clear()
   aggregatedUsageCache = null
   searchCandidatesCache = null
@@ -2312,43 +2350,73 @@ function scheduleSessionIndexSnapshotSave(): void {
   sessionIndexSnapshotTimer = timer
 }
 
-async function saveSessionIndexSnapshot(): Promise<void> {
-  const file = sessionIndexSnapshotFile
-  if (!file) return
-  const revision = sessionMetaRevision
-  if (revision === sessionIndexSnapshotSavedRevision) return
-  // The revision moved, but perhaps only because the index's own rows were
-  // admitted back into the cache: the file already says exactly this.
-  if (!sessionIndexDirty) return
-  const entries: SessionIndexEntry[] = []
-  for (const [key, entry] of sessionMetaCache) {
-    const append = sessionAppendStates.get(key)
-    entries.push({
-      key,
-      identity: entry.identity,
-      mtime: entry.mtime,
-      size: entry.size,
-      meta: entry.meta,
-      ...(append ? { append } : {})
-    })
+let sessionIndexSaveInFlight: Promise<void> | null = null
+
+function saveSessionIndexSnapshot(): Promise<void> {
+  const run = async (): Promise<void> => {
+    while (true) {
+      const file = sessionIndexSnapshotFile
+      const generation = sessionIndexSnapshotGeneration
+      if (!file) return
+      const revision = sessionMetaRevision
+      if (revision === sessionIndexSnapshotSavedRevision) return
+      // The revision moved, but perhaps only because the index's own rows were
+      // admitted back into the cache: the file already says exactly this.
+      if (!sessionIndexDirty) return
+      const entries: SessionIndexEntry[] = []
+      for (const [key, entry] of sessionMetaCache) {
+        const append = sessionAppendStates.get(key)
+        entries.push({
+          key,
+          identity: entry.identity,
+          mtime: entry.mtime,
+          size: entry.size,
+          meta: entry.meta,
+          ...(append ? { append } : {})
+        })
+      }
+      if (entries.length === 0) return
+      const payload = JSON.stringify({ version: 1, entries })
+      // The bound the load enforces is bytes; a title full of CJK is three a
+      // character, so the payload is measured the same way it will be read.
+      if (Buffer.byteLength(payload, 'utf8') > MAX_SESSION_INDEX_SNAPSHOT_BYTES) return
+      const temp = `${file}.${process.pid}.${randomUUID()}.tmp`
+      try {
+        await mkdir(path.dirname(file), { recursive: true })
+        await writeFile(temp, payload, 'utf8')
+        if (sessionIndexSnapshotFile !== file || sessionIndexSnapshotGeneration !== generation) {
+          await unlink(temp).catch(() => {})
+          continue
+        }
+        await rename(temp, file)
+        if (sessionIndexSnapshotGeneration === generation) {
+          sessionIndexSnapshotSavedRevision = revision
+          // What is on disk matches what this process knows only if no new
+          // mutations arrived during `writeFile`/`rename`.
+          if (sessionMetaRevision === revision) {
+            sessionIndexDirty = false
+            return
+          }
+        } else {
+          continue
+        }
+      } catch {
+        await unlink(temp).catch(() => {})
+        // A failed write costs the next launch its warm start, not this run.
+        if (sessionIndexSnapshotGeneration === generation) {
+          sessionIndexSnapshotSavedRevision = -1
+        }
+        return
+      }
+    }
   }
-  if (entries.length === 0) return
-  const payload = JSON.stringify({ version: 1, entries })
-  // The bound the load enforces is bytes; a title full of CJK is three a
-  // character, so the payload is measured the same way it will be read.
-  if (Buffer.byteLength(payload, 'utf8') > MAX_SESSION_INDEX_SNAPSHOT_BYTES) return
-  sessionIndexSnapshotSavedRevision = revision
-  try {
-    await mkdir(path.dirname(file), { recursive: true })
-    const temp = `${file}.tmp`
-    await writeFile(temp, payload, 'utf8')
-    await rename(temp, file)
-    // What is on disk now matches what this process knows.
-    sessionIndexDirty = false
-  } catch {
-    // A failed write costs the next launch its warm start, not this run.
-    sessionIndexSnapshotSavedRevision = -1
-  }
+
+  const chained = (sessionIndexSaveInFlight ?? Promise.resolve()).then(run, run)
+  sessionIndexSaveInFlight = chained
+  void chained.finally(() => {
+    if (sessionIndexSaveInFlight === chained) sessionIndexSaveInFlight = null
+  })
+  return chained
 }
 
 /** Write the index now instead of waiting out the debounce (tests and shutdown). */
@@ -2685,11 +2753,54 @@ export async function readSavedContext(file: string, handle: FileHandle) {
   const { size } = await handle.stat()
   const start = Math.max(0, size - MAX_SESSION_BYTES)
   const lines: string[] = []
-  await forEachJsonlLine(file, MAX_SESSION_BYTES, start, start > 0, handle, (line) => {
+  let end = start
+  await forEachJsonlRecord(file, size - start, start, start > 0, handle, (line, _, offset) => {
     lines.push(line)
+    end = offset
   })
   const { branch, historyTruncated } = activeBranchWithDiagnostics(lines, undefined, false)
-  return { messages: savedContextMessages(branch), partial: start > 0 || historyTruncated }
+  return { messages: savedContextMessages(branch), partial: start > 0 || historyTruncated || end !== size }
+}
+
+// Keep only the last bounded inspector projection, never the source messages.
+// The IPC handler still verifies and opens the file for every request.
+let savedSnapshot: {
+  file: string
+  stamp: string
+  value: ReturnType<typeof contextSnapshot>
+  expiry: NodeJS.Timeout
+} | undefined
+
+function clearSavedSnapshot() {
+  if (savedSnapshot) clearTimeout(savedSnapshot.expiry)
+  savedSnapshot = undefined
+}
+
+export async function contextFileStamp(handle: FileHandle) {
+  const s = await handle.stat({ bigint: true })
+  return `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`
+}
+
+export async function readSavedContextSnapshot(
+  file: string,
+  handle: FileHandle
+): Promise<{ snapshot: ReturnType<typeof contextSnapshot>; stamp: string }> {
+  const version = sessionInvalidationVersion
+  const stamp = await contextFileStamp(handle)
+  if (savedSnapshot?.file === file && savedSnapshot.stamp === stamp) {
+    return { snapshot: savedSnapshot.value, stamp }
+  }
+  const saved = await readSavedContext(file, handle)
+  const value = contextSnapshot(saved.messages, 'saved', saved.partial)
+  // A short read, a broken chain or a write during the scan must never
+  // turn a one-off partial result into the next visit's reading.
+  if (!saved.partial && stamp === await contextFileStamp(handle) && version === sessionInvalidationVersion) {
+    clearSavedSnapshot()
+    const expiry = setTimeout(clearSavedSnapshot, 60_000)
+    expiry.unref()
+    savedSnapshot = { file, stamp, value, expiry }
+  }
+  return { snapshot: value, stamp }
 }
 
 function activeBranch(lines: string[], leafId?: string): TreeEntry[] {
@@ -4200,6 +4311,7 @@ async function appendSessionMeta(
   let name = state.name
   let model = state.model
   let timestamp = state.timestamp
+  let preview = cached.meta.preview
 
   for await (const raw of readJsonlLines(file, deltaBytes, state.size, false, handle)) {
     const line = raw.replace(/^\uFEFF/, '').trim()
@@ -4245,6 +4357,10 @@ async function appendSessionMeta(
     if (role === 'user' || role === 'assistant' || role === 'toolResult' || role === 'bashExecution') {
       messageCount += 1
     }
+    if (role === 'user' && !preview) {
+      const text = extractText(message.content).trim()
+      if (text) preview = text.replace(/\s+/g, ' ').slice(0, 120)
+    }
     if (role === 'assistant' && !model && message.model) model = message.model
   }
 
@@ -4262,6 +4378,7 @@ async function appendSessionMeta(
   return {
     ...cached.meta,
     name,
+    preview,
     model,
     updatedAt,
     messageCount

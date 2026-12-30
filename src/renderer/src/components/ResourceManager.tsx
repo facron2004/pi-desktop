@@ -479,7 +479,7 @@ export function CreateResourceDialog({
                   <span className="marketplace-create__progress-title">
                     {mode === 'custom'
                       ? t('Creating…')
-                      : t('Installing {name}…').replace('{name}', installingLabel)}
+                      : t('Installing {name}…').replace('{name}', () => installingLabel)}
                   </span>
                   {mode === 'custom' ? null : (
                     <span
@@ -516,7 +516,7 @@ export function CreateResourceDialog({
 
       {pendingInstall ? (
         <ConfirmDialog
-          title={t('Install {name}?').replace('{name}', pendingInstall.value)}
+          title={t('Install {name}?').replace('{name}', () => pendingInstall.value)}
           body={t(
             'Third-party plugins and skills run with full system permissions. Only install sources you trust.'
           )}
@@ -1107,7 +1107,7 @@ export function ResourceManager({
                             </span>
                           ) : null}
                           {rowErrors[key] ? (
-                            <span className="marketplace-manage__row-error">{rowErrors[key]}</span>
+                            <span className="marketplace-manage__row-error">{t(rowErrors[key])}</span>
                           ) : null}
                         </span>
                         <ChevronRight size={14} className="resource-row__chevron" aria-hidden="true" />
@@ -1211,7 +1211,7 @@ export function ResourceManager({
               <span className="settings-badge">{servers.length}</span>
               {checkedClock ? (
                 <span className="marketplace-manage__checked">
-                  {t('Checked {time}').replace('{time}', checkedClock)}
+                  {t('Checked {time}').replace('{time}', () => checkedClock)}
                 </span>
               ) : null}
               <button
@@ -1302,12 +1302,12 @@ export function ResourceManager({
                             {liveMeta ?? mcpCapabilitySummary(server, t)}
                           </span>
                           {state && state !== 'connected' && state !== 'disabled' && checked?.error ? (
-                            <span className="marketplace-manage__row-error" title={checked.error}>
-                              {shortOutput(checked.error, 220)}
+                            <span className="marketplace-manage__row-error" title={t(checked.error)}>
+                              {shortOutput(t(checked.error), 220)}
                             </span>
                           ) : null}
                           {rowErrors[key] ? (
-                            <span className="marketplace-manage__row-error">{rowErrors[key]}</span>
+                            <span className="marketplace-manage__row-error">{t(rowErrors[key])}</span>
                           ) : null}
                         </span>
                         <ChevronRight size={14} className="resource-row__chevron" aria-hidden="true" />
@@ -1417,7 +1417,7 @@ export function ResourceManager({
         <ConfirmDialog
           title={t('Remove {name}?').replace(
             '{name}',
-            removeTarget.kind === 'package' ? removeTarget.item.name : removeTarget.name
+            () => (removeTarget.kind === 'package' ? removeTarget.item.name : removeTarget.name)
           )}
           body={t('This removes it from the Pi configuration. This cannot be undone.')}
           confirmLabel={busy?.action === 'remove' ? 'Removing…' : 'Remove'}

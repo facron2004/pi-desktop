@@ -42,7 +42,7 @@ function ContextDetail({
     setLoading(true)
     setFailed(false)
     window.pi.sessions
-      .context(sessionKey)
+      .context(sessionKey, { retainRecords: false })
       .then((result) => {
         if (cancelled) return
         // A live snapshot is drawn from Pi's own messages; the statistics the

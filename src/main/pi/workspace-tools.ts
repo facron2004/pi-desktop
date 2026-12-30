@@ -29,6 +29,10 @@ export const WORKSPACE_TOOL_HOOKS = String.raw`
     if (reads.length) {
       add('Group independent read-only checks (' + reads.join(', ') + ') in one tool batch. Use focused paths and ranges. Wait for results before dependent steps or changes.');
     }
+    if (has('read') && (has('edit') || has('write'))) {
+      add('Read named inputs and current targets together in the first batch. Skip listings when paths are known. On follow-ups re-read files before replacing them, preserve unrelated edits and keep earlier requirements unless superseded. Prefer focused edits.');
+      add('After changes finish, batch independent checks. Verify every deliverable, including requirements missing from tests. Run permitted project checks, fix failures and recheck after the last change. An exact byte match confirms the write, never correctness. Avoid redundant reads.');
+    }
     if (has('grep')) add('Use grep to search file contents. Set literal to true for exact text. Use path for the search directory or file and glob for a relative file filter with forward slashes.');
     if (has('find')) add('Use find to locate files by glob pattern. Set pattern to a relative glob such as src/**/*.ts and path to the search directory.');
     if (has('ls')) add('Use ls to list a directory.');

@@ -78,6 +78,11 @@ test('the registry view is grouped by conversation scope and says what it covers
   assert.match(page, /Only the recent part of this conversation was read/)
   assert.match(page, /A command that ran for at least two seconds stays on this list\./)
   assert.match(page, /setLimit\(\(value\) => value \+ 50\)/)
+  // Run settlement must re-evaluate the index so finished/unrecorded shell
+  // tasks do not remain stuck on "Running".
+  assert.match(page, /const activeRunSignature = useAppStore\(/)
+  assert.match(page, /const threadsMetaVersion = useAppStore\(/)
+  assert.match(page, /activeRunSignature,\s*threadsMetaVersion/)
 })
 
 test('a live log follows its output, and the reader can leave and rejoin the tail', () => {

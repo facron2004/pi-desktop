@@ -145,6 +145,7 @@ export class PiRuntime extends EventEmitter {
   private uiDeadlines = new Map<string, ReturnType<typeof setTimeout>>()
   private pendingSubagentEditor?: { token: string; requestId?: string; cancelled: boolean }
   private aborting = false
+  private abortSequence = 0
   /** Bumped on every start and stop so a superseded launch cannot publish status. */
   private generation = 0
   /** Scripts written for one process, removed once that process has exited. */
@@ -189,6 +190,7 @@ export class PiRuntime extends EventEmitter {
     this.clearAllUiDeadlines()
     this.pendingSubagentEditor = undefined
     this.aborting = false
+    this.abortSequence += 1
     // "starting" goes out before the old process is touched. Waiting for it
     // to exit, and publishing "stopped" while we wait, is the flash of
     // "Lost connection" on every project switch.
@@ -425,9 +427,14 @@ export class PiRuntime extends EventEmitter {
     // this one inherit it, so a delegated `generate_image` lands in the same
     // folder as the conversation's own.
     const browserBridge = this.options.getBrowserBridge?.()
-    const scheduleBridge = this.options.getScheduleBridge?.()
+    const scheduleBridge =
+      trace?.sourceAction !== 'scheduled-task' ? this.options.getScheduleBridge?.() : undefined
+    const baseLaunchEnv: NodeJS.ProcessEnv = { ...launch.env }
+    for (const key of Object.keys(baseLaunchEnv)) {
+      if (/^PI_DESKTOP_(?:BROWSER|SCHEDULE)_BRIDGE_/i.test(key)) delete baseLaunchEnv[key]
+    }
     const childEnv = {
-      ...launch.env,
+      ...baseLaunchEnv,
       // Only the app's bundled Pi has a known module layout. Never infer an
       // import path from a project, custom executable or inherited environment.
       PI_DESKTOP_BUNDLED_CLI: launch.source === 'bundled' ? launch.prefixArgs[0] : '',
@@ -696,7 +703,10 @@ export class PiRuntime extends EventEmitter {
     if (!this.client || !this.client.running) {
       throw new Error('Pi is not running. Open a workspace to start a session.')
     }
-    if (command === 'abort' || command === 'abort_retry') {
+    const isAbort = command === 'abort' || command === 'abort_retry'
+    let abortSeq: number | undefined
+    if (isAbort) {
+      abortSeq = ++this.abortSequence
       this.aborting = true
       for (const id of this.pendingApprovalIds) {
         this.client.respondUi(id, { confirmed: false }, this.outbound('approval-cancel', trace))
@@ -717,18 +727,23 @@ export class PiRuntime extends EventEmitter {
     delete request.id
     const inlineCommandId = command === 'bash' && typeof payload.id === 'string' &&
       payload.id.startsWith('inline-bash-') ? payload.id : undefined
-    const result = await this.client.request<T>(
-      request,
-      timeoutMs,
-      this.outbound(hint?.sourceAction ?? command, hint, command),
-      inlineCommandId
-    ).catch((error: unknown) => {
-      // The flag exists to auto-reject dialogs while an abort is in flight.
-      // An abort that never reached Pi leaves the run alive, and keeping the
-      // flag would silently reject every later approval for the rest of it.
-      if (command === 'abort' || command === 'abort_retry') this.aborting = false
-      throw error
-    })
+    let result: T
+    try {
+      result = await this.client.request<T>(
+        request,
+        timeoutMs,
+        this.outbound(hint?.sourceAction ?? command, hint, command),
+        inlineCommandId
+      )
+    } finally {
+      // Pi's `abort` awaits `waitForIdle()` before replying and `abort_retry`
+      // is synchronous. When either runs on an idle or already-settled session
+      // no `agent_settled` follows, so clear the flag once this exact abort
+      // resolves instead of silently rejecting later extension dialogs.
+      if (abortSeq !== undefined && this.abortSequence === abortSeq) {
+        this.aborting = false
+      }
+    }
     if (command === 'get_state') this.observe(result)
     if (this.tracing && shouldProbeState(command) && hint?.sourceAction !== 'state-probe' && hint?.sourceAction !== 'shutdown-abort') {
       await this.probeAfter(command)
@@ -744,13 +759,14 @@ export class PiRuntime extends EventEmitter {
     this.clearUiDeadline(id)
     const knownApproval = this.pendingApprovalIds.delete(id)
     const knownDialog = this.pendingUiRequestIds.delete(id)
+    if (!knownApproval && !knownDialog) return false
     if (knownDialog) {
       if (this.pendingSubagentEditor?.requestId === id) this.pendingSubagentEditor = undefined
     }
     this.client?.respondUi(id, response, this.outbound('extension-ui-response'))
     // Reported so a caller can tell "answered Pi" from "Pi had already settled
     // this dialog" (its own timeout, a desktop answer elsewhere).
-    return knownApproval || knownDialog
+    return true
   }
 
   hasPendingUi(id: string): boolean {
@@ -801,6 +817,8 @@ export class PiRuntime extends EventEmitter {
 
   async stop(): Promise<void> {
     const generation = ++this.generation
+    this.aborting = false
+    this.abortSequence += 1
     if (this.client?.running) {
       for (const id of this.pendingApprovalIds) {
         try {

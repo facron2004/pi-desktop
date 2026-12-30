@@ -361,10 +361,11 @@ export function keysFor(id: ShortcutId, bindings?: ShortcutBindings): string[] {
 export function withChordHint(
   label: string,
   id: ShortcutId,
-  bindings?: ShortcutBindings
+  bindings?: ShortcutBindings,
+  platform?: string
 ): string {
   const keys = keysFor(id, bindings)
-  return keys.length ? `${label} (${formatChord(keys)})` : label
+  return keys.length ? `${label} (${formatChord(keys, platform)})` : label
 }
 
 export function matchesShortcut(event: KeyboardEvent, keys: string[]): boolean {

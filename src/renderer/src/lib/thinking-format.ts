@@ -224,6 +224,9 @@ export function createThinkingSplitter(): ThinkingSplitter {
     if (open.contentStart !== null && open.wrapStart < open.contentStart) {
       open.wrapStart = open.contentStart
     }
+    while (open.wrapStart < bound && WHITESPACE_RE.test(text[open.wrapStart])) {
+      open.wrapStart += 1
+    }
     while (bound - open.wrapStart > THINKING_WRAP_MAX_CHARS) {
       const cut = chooseWrapCut(text, open.wrapStart, THINKING_WRAP_MIN_CHARS, THINKING_WRAP_MAX_CHARS)
       const piece = text.slice(open.wrapStart, cut).trim()

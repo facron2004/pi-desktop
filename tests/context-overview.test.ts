@@ -7,6 +7,7 @@ import {
   contextRole,
   contextRoleCounts,
   contextTimeline,
+  timelineSamples,
   type ContextCategoryTokens
 } from '../src/renderer/src/lib/context-overview'
 
@@ -113,6 +114,21 @@ test('the timeline adds one bar per turn and never loses the tail', () => {
   )
   assert.equal(peak, 300, 'the chart labels its highest bar')
   assert.equal(points[1]!.prompt, 'first prompt', 'a bar can say what the turn asked')
+  const newestFirst = [...turns].reverse()
+  assert.deepEqual(contextTimeline(newestFirst, 600).points, points)
+  assert.equal(newestFirst[0].number, 2, 'details retain their newest-first ordering')
+})
+
+test('timeline sampling preserves the largest spike and the end of each cumulative range', () => {
+  const turns = [1, 20, 3, 40, 5, 6, 7].map((weight, number) => ({
+    number, prompt: '', weight, count: 1, messages: []
+  }))
+  const { points } = contextTimeline(turns, 82)
+  assert.equal(timelineSamples(points, 7, false), points)
+  assert.deepEqual(timelineSamples(points, 3, false).map(p => p.number), [1, 3, 6])
+  assert.deepEqual(timelineSamples(points, 3, true).map(p => p.cumulative), [21, 64, 82])
+  assert.equal(timelineSamples(points, 1, false)[0].tokens, 40)
+  assert.equal(timelineSamples(points, 1, true)[0].cumulative, 82)
 })
 
 test('the chips count the rows the list can show', () => {

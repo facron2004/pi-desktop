@@ -211,7 +211,7 @@
   border: none;
   border-radius: var(--r-xs);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
   font-size: var(--text-assist);
   font-weight: 500;
   font-variant-numeric: tabular-nums;

@@ -389,6 +389,9 @@ function invalidateGitReadCache(root: string): void {
     ...inFlightLineCounts.keys(),
     ...inFlightBranches.keys(),
     ...statusFilesCache.keys(),
+    ...branchesCache.keys(),
+    ...graphCache.keys(),
+    ...logCache.keys(),
     ...gitDirCache.keys()
   ])) {
     if (!pathContains(key, readKey)) continue
@@ -398,6 +401,9 @@ function invalidateGitReadCache(root: string): void {
     inFlightLineCounts.delete(readKey)
     inFlightBranches.delete(readKey)
     statusFilesCache.delete(readKey)
+    branchesCache.delete(readKey)
+    graphCache.delete(readKey)
+    logCache.delete(readKey)
     gitDirCache.delete(readKey)
   }
   clearPrefixedFlights(inFlightFileDiff, key)
@@ -812,6 +818,72 @@ async function logSignature(dirs: GitDirs): Promise<string> {
   return parts.join('|')
 }
 
+const MAX_REF_DIR_DEPTH = 16
+const MAX_REF_DIRS = 512
+
+/**
+ * Stat a set of ref root directories and every subdirectory beneath them.
+ *
+ * Creating a slashed branch under an existing prefix (`refs/heads/feat/b`) or
+ * fetching a remote branch (`refs/remotes/origin/next`) only moves the leaf
+ * subdirectory (not top-level `refs/heads` or `refs/remotes`), and on Windows
+ * NTFS two creations in the same clock tick can share an `mtimeMs` with size 0.
+ * Recording each subdirectory's mtime and sorted direct entry names catches
+ * added, deleted and nested refs without following symlinks.
+ */
+async function refTreeSignature(baseDir: string, roots: readonly string[]): Promise<string> {
+  const hash = createHash('sha1')
+  let visited = 0
+  let overflow = false
+
+  const walk = async (relative: string, depth: number): Promise<void> => {
+    if (overflow) return
+    visited += 1
+    if (depth > MAX_REF_DIR_DEPTH || visited > MAX_REF_DIRS) {
+      overflow = true
+      return
+    }
+    const full = path.join(baseDir, relative)
+    let stats
+    try {
+      stats = await lstat(full)
+    } catch {
+      hash.update(`${relative}:missing\0`)
+      return
+    }
+    if (!stats.isDirectory()) {
+      hash.update(`${relative}:${stats.mtimeMs}:${stats.size}\0`)
+      return
+    }
+    let entries
+    try {
+      entries = await readdir(full, { withFileTypes: true })
+    } catch {
+      hash.update(`${relative}:${stats.mtimeMs}:unreadable\0`)
+      return
+    }
+    entries.sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0))
+    const subdirs: string[] = []
+    hash.update(`${relative}:${stats.mtimeMs}:${stats.size}:[`)
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue
+      hash.update(`${entry.name}${entry.isDirectory() ? '/' : ''},`)
+      if (entry.isDirectory()) subdirs.push(`${relative}/${entry.name}`)
+    }
+    hash.update(']\0')
+    for (const subdir of subdirs) {
+      await walk(subdir, depth + 1)
+      if (overflow) return
+    }
+  }
+
+  for (const root of roots) {
+    await walk(root, 0)
+    if (overflow) break
+  }
+  return overflow ? `overflow:${Date.now()}:${Math.random()}` : hash.digest('hex')
+}
+
 /**
  * The state of the directories and files every ref lives in.
  *
@@ -819,11 +891,13 @@ async function logSignature(dirs: GitDirs): Promise<string> {
  * place does not, which is what the per-ref pass below is for.
  */
 async function refsStateSignature(dirs: GitDirs): Promise<string> {
-  const commonPaths = ['packed-refs', 'refs', 'refs/heads', 'refs/tags', 'refs/remotes']
-  return (await Promise.all([
+  const [head, packed, refs, tree] = await Promise.all([
     refState(dirs.gitDir, 'HEAD'),
-    ...commonPaths.map(relative => refState(dirs.commonDir, relative))
-  ])).join('|')
+    refState(dirs.commonDir, 'packed-refs'),
+    refState(dirs.commonDir, 'refs'),
+    refTreeSignature(dirs.commonDir, ['refs/heads', 'refs/tags', 'refs/remotes'])
+  ])
+  return `${head}|${packed}|${refs}|${tree}`
 }
 
 /** The file state of each ref the change graph labels. */
@@ -936,6 +1010,7 @@ export async function readLog(root: string, limit = 20): Promise<GitCommit[]> {
 }
 
 async function readLogWindow(root: string, key: string, count: number): Promise<GitCommit[]> {
+  const startGeneration = gitWriteGenerations.get(key) ?? 0
   const gitDir = await gitDirectoryFor(root)
   const signatureBefore = gitDir ? await logSignature(gitDir) : ''
   if (gitDir) {
@@ -958,7 +1033,11 @@ async function readLogWindow(root: string, key: string, count: number): Promise<
   ])
   if (result.code !== 0 || !result.stdout.trim()) return []
   const value = parseLog(result.stdout, new Map())
-  if (gitDir && (await logSignature(gitDir)) === signatureBefore) {
+  if (
+    gitDir &&
+    (gitWriteGenerations.get(key) ?? 0) === startGeneration &&
+    (await logSignature(gitDir)) === signatureBefore
+  ) {
     rememberHistory(logCache, key, count, value, signatureBefore)
   }
   return value
@@ -1238,6 +1317,7 @@ export async function readChangeGraph(root: string, limit = 50): Promise<GitComm
   if (existingFlight) return existingFlight
 
   const task = (async (): Promise<GitCommit[]> => {
+    const startGeneration = gitWriteGenerations.get(cacheKey) ?? 0
     const gitDir = await gitDirectoryFor(root)
     if (gitDir) {
       const cached = graphCache.get(cacheKey)
@@ -1265,7 +1345,7 @@ export async function readChangeGraph(root: string, limit = 50): Promise<GitComm
     ])
     if (result.code !== 0 || !result.stdout.trim()) return []
     const value = orderParentsAfterChildren(parseLog(result.stdout, refs))
-    if (gitDir) {
+    if (gitDir && (gitWriteGenerations.get(cacheKey) ?? 0) === startGeneration) {
       const stateAfter = await refsStateSignature(gitDir)
       const refsSignature = await refFilesSignature(gitDir, refs)
       // Store only a reading the refs did not move under: the state check catches a
@@ -1472,12 +1552,16 @@ async function readWorktreeFile(
 ): Promise<WorktreeFileRead | null> {
   const target = insideWorkTree(root, relative)
   if (!target) return null
+  if (target === path.resolve(root)) return null
 
   let handle: FileHandle | undefined
   try {
-    const [realRoot, info] = await Promise.all([realpath(root), lstat(target)])
+    const [realRoot, realParent] = await Promise.all([realpath(root), realpath(path.dirname(target))])
+    if (!pathContains(realRoot, realParent)) return null
+    const safeTarget = path.join(realParent, path.basename(target))
+    const info = await lstat(safeTarget)
     if (info.isSymbolicLink()) {
-      const buffer = Buffer.from(await readlink(target), 'utf8')
+      const buffer = Buffer.from(await readlink(safeTarget), 'utf8')
       return {
         buffer: buffer.length <= maxBytes ? buffer : null,
         size: buffer.length,
@@ -1487,7 +1571,7 @@ async function readWorktreeFile(
     if (!info.isFile()) return null
     if (info.nlink > 1) return null
 
-    const realTarget = await realpath(target)
+    const realTarget = await realpath(safeTarget)
     const relation = path.relative(realRoot, realTarget)
     if (relation === '..' || relation.startsWith(`..${path.sep}`) || path.isAbsolute(relation)) return null
 
@@ -1583,8 +1667,7 @@ async function headIndexSignature(dirs: GitDirs): Promise<string> {
 }
 
 /** HEAD's commit, the index and the file: what a worktree diff depends on. */
-async function diffSignature(dirs: GitDirs, root: string, filePath: string): Promise<string> {
-  const target = path.isAbsolute(filePath) ? filePath : path.resolve(root, filePath)
+async function diffSignature(dirs: GitDirs, target: string): Promise<string> {
   const [headIndex, fileState] = await Promise.all([
     headIndexSignature(dirs),
     lstat(target).then(
@@ -1623,9 +1706,9 @@ function writeFileDiffCache(key: string, signature: string, value: GitFileDiff):
 }
 
 export async function readFileDiff(root: string, filePath: string): Promise<GitFileDiff> {
-  if (!root || !filePath) {
+  if (!root || typeof filePath !== 'string' || !filePath) {
     return {
-      path: filePath,
+      path: typeof filePath === 'string' ? filePath : '',
       status: '',
       untracked: false,
       oldText: '',
@@ -1635,11 +1718,24 @@ export async function readFileDiff(root: string, filePath: string): Promise<GitF
       error: 'No file was given.'
     }
   }
+  const target = insideWorkTree(root, filePath)
+  if (!target) {
+    return {
+      path: filePath,
+      status: '',
+      untracked: false,
+      oldText: '',
+      newText: '',
+      binary: false,
+      truncated: false,
+      error: 'The file is outside the project.'
+    }
+  }
   const repoKey = repoCacheKey(root)
   const key = `${repoKey}\u0000${filePath}`
   const startGeneration = gitWriteGenerations.get(repoKey) ?? 0
   const gitDir = await gitDirectoryFor(root)
-  const signature = gitDir ? await diffSignature(gitDir, root, filePath) : ''
+  const signature = gitDir ? await diffSignature(gitDir, target) : ''
   if (gitDir) {
     const cached = readFileDiffCache(key, signature)
     if (cached) return cached
@@ -1653,8 +1749,7 @@ export async function readFileDiff(root: string, filePath: string): Promise<GitF
     const sep = signature.lastIndexOf('|')
     const headIndex = sep > 0 ? signature.slice(0, sep) : ''
     const snapshot = headIndex ? statusFilesCache.get(repoKey) : undefined
-    const target = insideWorkTree(root, filePath)
-    if (snapshot && snapshot.signature === headIndex && target) {
+    if (snapshot && snapshot.signature === headIndex) {
       const relative = path.relative(path.resolve(root), target).split(path.sep).join('/')
       knownEntry = snapshot.filesByPath.get(relative)
     }
@@ -1931,7 +2026,7 @@ export async function readPatch(root: string, filePath?: string): Promise<GitPat
 
 /** Hashes arrive from a dialog; keep whatever runs in git to hex. */
 function isHash(value: string): boolean {
-  return /^[0-9a-f]{4,40}$/i.test(value)
+  return /^[0-9a-f]{4,64}$/i.test(value)
 }
 
 /** Parse `git show --name-status` (rename-aware) by the new path. */
@@ -2634,7 +2729,7 @@ async function branchesSignature(dirs: GitDirs, branches: readonly GitBranch[]):
   const parts = await Promise.all([
     refState(dirs.gitDir, 'HEAD'),
     refState(refsDir, 'packed-refs'),
-    refState(refsDir, 'refs/heads'),
+    refTreeSignature(refsDir, ['refs/heads']),
     refState(refsDir, 'config'),
     refState(refsDir, 'worktrees'),
     ...branches.map((branch) => refState(refsDir, `refs/heads/${branch.name}`))

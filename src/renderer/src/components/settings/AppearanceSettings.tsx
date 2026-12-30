@@ -521,7 +521,7 @@ export function AppearanceSettings({
     a.href = url
     a.download = `pi-theme-${config.themePreset}.json`
     a.click()
-    URL.revokeObjectURL(url)
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
   return (
@@ -756,7 +756,9 @@ export function AppearanceSettings({
               value={effectiveAccent}
               onChange={(hex) => {
                 if (pendingMode || resetting || savingKey) return
-                void updateSettings({ accentColor: hex, themePreset: 'custom' })
+                void updateSettings({ accentColor: hex, themePreset: 'custom' }).catch((error) =>
+                  showToast(t(errorText(error)), 'error')
+                )
               }}
             />
           </div>
@@ -771,7 +773,9 @@ export function AppearanceSettings({
               value={effectiveBg}
               onChange={(hex) => {
                 if (pendingMode || resetting || savingKey) return
-                void updateSettings({ customBg: hex, themePreset: 'custom' })
+                void updateSettings({ customBg: hex, themePreset: 'custom' }).catch((error) =>
+                  showToast(t(errorText(error)), 'error')
+                )
               }}
             />
           </div>
@@ -786,7 +790,9 @@ export function AppearanceSettings({
               value={effectiveFg}
               onChange={(hex) => {
                 if (pendingMode || resetting || savingKey) return
-                void updateSettings({ customFg: hex, themePreset: 'custom' })
+                void updateSettings({ customFg: hex, themePreset: 'custom' }).catch((error) =>
+                  showToast(t(errorText(error)), 'error')
+                )
               }}
             />
           </div>

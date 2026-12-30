@@ -1,4 +1,4 @@
-import { constants, type BigIntStats } from 'node:fs'
+import { constants, realpathSync, type BigIntStats } from 'node:fs'
 import { open, realpath, stat, type FileHandle } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -310,12 +310,77 @@ export function isDeniedStorePath(target: string, extraDeniedFiles: readonly str
   const name = path.basename(target)
   if (!ANY_STORE_NAME.test(name)) return false
   const directory = path.dirname(target)
-  const directoryKey = pathKey(directory)
+  const directoryKeys = new Set<string>([pathKey(directory)])
+  try {
+    directoryKeys.add(pathKey((realpathSync.native ?? realpathSync)(directory)))
+  } catch {
+    /* a missing parent directory simply has no realpath alias */
+  }
+  const realDirCache = new Map<string, string | null>()
+  const realDirectoryKey = (dir: string): string | null => {
+    if (realDirCache.has(dir)) return realDirCache.get(dir) ?? null
+    try {
+      const key = pathKey((realpathSync.native ?? realpathSync)(dir))
+      realDirCache.set(dir, key)
+      return key
+    } catch {
+      realDirCache.set(dir, null)
+      return null
+    }
+  }
   for (const entry of deniedStoreDirectories(extraDeniedFiles)) {
-    if (entry.key === directoryKey && entry.name.test(name)) return true
+    if (!entry.name.test(name)) continue
+    if (directoryKeys.has(entry.key)) return true
+    const realKey = realDirectoryKey(entry.dir)
+    if (realKey && directoryKeys.has(realKey)) return true
   }
   const relative = relativeAgentDirectorySegments()
-  return Boolean(relative && AGENT_STORE_NAME.test(name) && endsWithFolderSegments(directory, relative))
+  if (relative && AGENT_STORE_NAME.test(name)) {
+    for (const key of directoryKeys) {
+      if (endsWithFolderSegments(key, relative)) return true
+    }
+  }
+  return false
+}
+
+async function isDeniedStorePathAsync(
+  target: string,
+  extraDeniedFiles: readonly string[] = []
+): Promise<boolean> {
+  if (!path.isAbsolute(target)) return false
+  const name = path.basename(target)
+  if (!ANY_STORE_NAME.test(name)) return false
+  const directory = path.dirname(target)
+  const directoryKeys = new Set<string>([pathKey(directory)])
+  try {
+    directoryKeys.add(pathKey(await realpath(directory)))
+  } catch {
+    /* a missing parent directory simply has no realpath alias */
+  }
+  const entries = deniedStoreDirectories(extraDeniedFiles).filter((entry) => entry.name.test(name))
+  for (const entry of entries) {
+    if (directoryKeys.has(entry.key)) return true
+  }
+  const uniqueDirs = [...new Set(entries.map((entry) => entry.dir))]
+  const resolvedDirs = await Promise.all(
+    uniqueDirs.map(async (dir) => {
+      try {
+        return pathKey(await realpath(dir))
+      } catch {
+        return null
+      }
+    })
+  )
+  for (const realKey of resolvedDirs) {
+    if (realKey && directoryKeys.has(realKey)) return true
+  }
+  const relative = relativeAgentDirectorySegments()
+  if (relative && AGENT_STORE_NAME.test(name)) {
+    for (const key of directoryKeys) {
+      if (endsWithFolderSegments(key, relative)) return true
+    }
+  }
+  return false
 }
 
 /**
@@ -426,7 +491,7 @@ export async function isDeniedExternalFile(
   opened: BigIntStats,
   extraDeniedFiles: readonly string[] = []
 ): Promise<boolean> {
-  if (isDeniedStorePath(target, extraDeniedFiles)) return true
+  if (await isDeniedStorePathAsync(target, extraDeniedFiles)) return true
   return isDeniedExternalHandle(opened, extraDeniedFiles)
 }
 

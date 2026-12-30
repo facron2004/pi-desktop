@@ -37,8 +37,12 @@ const matchesByChunk = new WeakMap<SearchableChunk, CachedChunkMatches>()
 
 function matchIndexes(chunk: SearchableChunk, needle: string, limit: number): number[] {
   const cached = matchesByChunk.get(chunk)
-  if (cached?.text === chunk.text && cached.needle === needle &&
-      (cached.complete || cached.scannedLimit >= limit)) return cached.indexes
+  if (cached?.text === chunk.text) {
+    if (cached.needle === needle && (cached.complete || cached.scannedLimit >= limit)) return cached.indexes
+    // A complete miss also rules out any longer query containing that word.
+    // Keep the shorter miss so backspacing and retyping can reuse it too.
+    if (cached.complete && !cached.indexes.length && needle.includes(cached.needle)) return cached.indexes
+  }
 
   const text = chunk.text.toLowerCase()
   const indexes: number[] = []

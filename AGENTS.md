@@ -823,11 +823,29 @@ steering message is already handed over. Discarding that queue keeps the
 question up and reads *Discarding…* until Pi drops it; recalling the same
 messages into the editor names that button *Recalling…* for the same wait. `MessageItem` keeps a held interjection
 looking sent (its clock, no "Waiting to send", no dimming).
+**The box empties when the reader's words are on screen, not when Pi answers.**
+`submitComposerDraft` hands `editableComposerDraft` the empty next draft for
+both surfaces — an idle send paints its bubble, a steer paints an interjection —
+and that box is shown only while the exact submitted revision stands in the
+transcript. A Side Chat prompt waits behind the working-folder gate like a main
+one, and the supervisor answers `prompt` only once that folder is free, so the
+box used to hold the words Pi would not receive for minutes while the bubble sat
+right above it. The record is read through `submittingDraftFor`, because the
+first Side Chat prompt is what brings its thread into being: the identity that
+existed at the press is the key it was written under.
 `lib/turns.ts` folds `steering` user items into the turn they interrupted, and
 `lib/session-metrics.ts` counts rounds the same way: `turnCount` skips steering
 items and counts the prompts the transcript shows, so the usage line does not go
 from "1 轮" to "2 轮" because the reader said one extra thing. The turn rail's
-ticks and this count are the same number by construction. Pi's own
+ticks and this count are the same number by construction. **A steering prompt
+with no turn above it is that turn**, not a fold: the first prompt of a Side
+Chat goes out as a `steer` and the store paints its bubble while the runtime is
+still starting, so nothing on screen can hold it — `leadingSteeringCount` counts
+it, and the fallback subtracts only the steers a counted turn actually folds.
+Before that, one prompt was counted twice as "not a round" and the usage line of
+a conversation that had just run forty tool calls read **"0 轮"**. A complete
+transcript that shows a finished answer never reads zero either: the answer is
+proof a round ran, even when no item carries its prompt. Pi's own
 `userMessages` is only the source when the transcript is a bounded tail
 (`historyTruncated`): it walks every entry in the session tree, so an edited-away
 prompt or a fork still counts there — a four-prompt conversation read "6 轮"

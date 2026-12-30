@@ -63,7 +63,7 @@ export function ModelSheet(): React.JSX.Element {
   if (sheet !== 'model') return <></>
 
   const inConversation = route.view === 'conversation'
-  const activeKey = inConversation ? sessionModel ?? selectedModel ?? defaultModel : selectedModel
+  const activeKey = inConversation ? sessionModel ?? defaultModel : selectedModel
   const usingDefault = inConversation
     ? Boolean(defaultModel && activeKey === defaultModel) || !activeKey
     : selectedModel === null
@@ -74,15 +74,9 @@ export function ModelSheet(): React.JSX.Element {
     if (saving) return
     setError('')
     if (inConversation) {
-      const resolved = nextKey ?? defaultModel
-      if (!resolved) {
-        setSelectedModel(null)
-        openSheet(null)
-        return
-      }
       setSaving(true)
       try {
-        await updateSessionModel(route.workspaceId, route.sessionId, { model: resolved })
+        await updateSessionModel(route.workspaceId, route.sessionId, { model: nextKey })
         openSheet(null)
       } catch (cause) {
         setError(cause instanceof Error && cause.message ? cause.message : '无法切换模型。')

@@ -170,6 +170,7 @@ interface PrefixCheckpoint {
   userTimestampCounts: Map<number, number>
   transcriptTurnCount: number
   steeringTurnCount: number
+  leadingSteeringCount: number
   toolItemCount: number
   knownToolTimeMs: number
   timedToolCalls: number
@@ -210,6 +211,15 @@ interface ItemsDigest {
   transcriptTurnCount: number
   /** User messages that were interjections, folded into the turn they hit. */
   steeringTurnCount: number
+  /**
+   * Delivered interjections that stand before any turn of their own.
+   *
+   * A prompt is an interjection because Pi hands it to the run already going,
+   * and on screen it folds into the turn above it. A prompt with no turn above
+   * it — the first message of a conversation — has nothing to fold into, so it
+   * is the turn, and the transcript shows it that way.
+   */
+  leadingSteeringCount: number
   toolItemCount: number
   knownToolTimeMs: number
   timedToolCalls: number
@@ -394,6 +404,7 @@ function summarizeItems(
   }
   let transcriptTurnCount = reusable ? reusable.transcriptTurnCount : 0
   let steeringTurnCount = reusable ? reusable.steeringTurnCount : 0
+  let leadingSteeringCount = reusable ? reusable.leadingSteeringCount : 0
   let toolItemCount = reusable ? reusable.toolItemCount : 0
   let knownToolTimeMs = reusable ? reusable.knownToolTimeMs : 0
   let timedToolCalls = reusable ? reusable.timedToolCalls : 0
@@ -430,7 +441,12 @@ function summarizeItems(
         // Only a delivered interjection is subtracted from Pi's own total: a
         // held one (`pending`) is not in its session yet and is not counted
         // there either. Neither kind is a round of its own.
-        if (!item.pending) steeringTurnCount += 1
+        if (!item.pending) {
+          steeringTurnCount += 1
+          // Nothing above it to fold into: this prompt is the conversation's
+          // first turn, whatever Pi calls the delivery.
+          if (transcriptTurnCount === 0) leadingSteeringCount += 1
+        }
         if (prefixBeforeLastUser?.userTimestampCounts.has(item.timestamp)) {
           tailCollidesWithCompletedTurnTimestamp = true
         }
@@ -471,6 +487,7 @@ function summarizeItems(
           userTimestampCounts: mergedTimestamps,
           transcriptTurnCount,
           steeringTurnCount,
+          leadingSteeringCount,
           toolItemCount,
           knownToolTimeMs,
           timedToolCalls,
@@ -587,6 +604,7 @@ function summarizeItems(
     tailUserTimestampCounts,
     transcriptTurnCount,
     steeringTurnCount,
+    leadingSteeringCount,
     toolItemCount,
     knownToolTimeMs,
     timedToolCalls,
@@ -630,6 +648,7 @@ export function sessionMetrics(
     tailUserTimestampCounts,
     transcriptTurnCount,
     steeringTurnCount,
+    leadingSteeringCount,
     toolItemCount,
     knownToolTimeMs,
     timedToolCalls,
@@ -681,12 +700,28 @@ export function sessionMetrics(
   // An interjection never was another round either way: the transcript folds it
   // into the turn it interrupted, and when Pi's total is the source the
   // delivered ones are subtracted (a held one is not in Pi's session yet).
-  const branchCounts = options.historyTruncated !== true && transcriptTurnCount > 0
+  //
+  // The exception is a delivered interjection with no turn above it: nothing on
+  // screen can fold it, so it is the turn — the first prompt of a conversation
+  // whose delivery Pi labelled `steer` (a Side Chat prompt, a message handed to
+  // a run this window met in flight). Counting it nowhere made the usage line
+  // print "0 rounds" under a turn that had just run forty tool calls, and the
+  // old fallback subtracted it from Pi's own total as well: one prompt, counted
+  // twice as "not a round".
+  const roundsShown = transcriptTurnCount + leadingSteeringCount
+  const foldedSteers = Math.max(0, steeringTurnCount - leadingSteeringCount)
+  const branchCounts = options.historyTruncated !== true && roundsShown > 0
+  // A complete transcript that shows a finished answer had a prompt in front of
+  // it, even when no item carries it (a session whose first record never
+  // reached the renderer). A round already ran; the line must not say none did.
+  const answered = options.historyTruncated !== true && completedAssistantCount > 0
   const turnCount = branchCounts
-    ? transcriptTurnCount
-    : stats?.userMessages !== undefined
-      ? Math.max(0, stats.userMessages - steeringTurnCount)
-      : transcriptTurnCount
+    ? roundsShown
+    : Math.max(
+        stats?.userMessages !== undefined ? stats.userMessages - foldedSteers : 0,
+        roundsShown,
+        answered ? 1 : 0
+      )
   const stepCount = branchCounts ? toolItemCount : stats?.toolCalls ?? toolItemCount
   const toolTimeMs = stepCount === 0 && toolItemCount === 0
     ? 0

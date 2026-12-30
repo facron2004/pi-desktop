@@ -103,8 +103,10 @@ export function canonicalSessionFile(file: string): string {
   }
 
   canonicalMisses += 1
-  const canonical = canonicalPath(absolute)
-  rememberBounded(canonicalCache, cacheKey, canonical)
+  const { canonical, cacheableCanonicalFile } = resolveCanonicalPath(absolute)
+  if (cacheableCanonicalFile) {
+    rememberBounded(canonicalCache, cacheKey, canonical)
+  }
   return canonical
 }
 
@@ -155,8 +157,7 @@ export function canonicalChildPath(canonicalDir: string, name: string): string {
  * same case folding. Every cache in this module is keyed by a path in this
  * form, so the two spellings have to agree exactly.
  */
-export function canonicalKnownPath(file: string): string {
-  knownPathCalls += 1
+function formatCanonicalKnownPath(file: string): string {
   const resolved = path.resolve(file)
   const slashNormalized = resolved.replace(/\\/g, '/')
   const normalizedRoot = path.parse(resolved).root.replace(/\\/g, '/')
@@ -170,8 +171,12 @@ export function canonicalKnownPath(file: string): string {
   return process.platform === 'win32' ? normalized.toLowerCase() : normalized
 }
 
-/** Resolve a live filesystem path without caching a possibly stale symlink identity. */
-export function canonicalPath(file: string): string {
+export function canonicalKnownPath(file: string): string {
+  knownPathCalls += 1
+  return formatCanonicalKnownPath(file)
+}
+
+function resolveCanonicalPath(file: string): { canonical: string; cacheableCanonicalFile: boolean } {
   const absolute = path.resolve(file)
   const cacheKey = process.platform === 'win32' ? absolute.toLowerCase() : absolute
   let stat: ReturnType<typeof lstatSync> | undefined
@@ -183,7 +188,9 @@ export function canonicalPath(file: string): string {
   }
   // Never serve cached paths for missing entries, symlinks/junctions, or hard-linked files
   // so replaced symlinks/directories resolve immediately.
+  const isRegularSingleLinkFile = Boolean(stat && stat.isFile() && !stat.isSymbolicLink() && stat.nlink <= 1n)
   const cacheable = Boolean(stat && !stat.isSymbolicLink() && (stat.isDirectory() || stat.nlink <= 1n))
+  const expectedKnown = formatCanonicalKnownPath(absolute)
   if (cacheable && stat) {
     const hit = pathIdentityCache.entries.get(cacheKey)
     if (
@@ -195,20 +202,25 @@ export function canonicalPath(file: string): string {
     ) {
       pathIdentityCache.entries.delete(cacheKey)
       pathIdentityCache.entries.set(cacheKey, hit)
-      return hit.canonical
+      return {
+        canonical: hit.canonical,
+        cacheableCanonicalFile: isRegularSingleLinkFile && hit.canonical === expectedKnown
+      }
     }
   }
 
   let resolved = absolute
+  let resolvedLive = false
   try {
     resolved = realpathSync.native(resolved)
+    resolvedLive = true
   } catch {
     // A draft's file may not exist yet, but its directory can be a junction.
     try { resolved = path.join(realpathSync.native(path.dirname(resolved)), path.basename(resolved)) } catch { /* use the resolved path */ }
   }
   const canonical = canonicalKnownPath(resolved)
 
-  if (cacheable && stat) {
+  if (cacheable && stat && resolvedLive) {
     rememberBounded(pathIdentityCache, cacheKey, {
       dev: stat.dev,
       ino: stat.ino,
@@ -217,5 +229,13 @@ export function canonicalPath(file: string): string {
       canonical
     })
   }
-  return canonical
+  return {
+    canonical,
+    cacheableCanonicalFile: isRegularSingleLinkFile && resolvedLive && canonical === expectedKnown
+  }
+}
+
+/** Resolve a live filesystem path without caching a possibly stale symlink identity. */
+export function canonicalPath(file: string): string {
+  return resolveCanonicalPath(file).canonical
 }

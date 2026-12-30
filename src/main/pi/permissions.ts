@@ -1,4 +1,4 @@
-import { lstatSync, realpathSync, statSync } from 'node:fs'
+import { lstatSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { ASK_USER_TOOL_NAME, SKILL_TOOL_NAME, type ToolApproval } from '@shared/types'
@@ -36,20 +36,313 @@ function huggingFaceCredentialPaths(cwd: string, env: NodeJS.ProcessEnv): string
 
 const AUTO_APPROVE_TOOLS = new Set(['read', 'write', 'edit', 'grep', 'find', 'ls'])
 const DEFAULTABLE_SEARCH_TOOLS = new Set(['grep', 'find', 'ls'])
+const PROTECTED_PATH_SEGMENT =
+  /^(?:\.git|\.pi|\.agents|node_modules|\.ssh|\.aws|\.docker|\.azure|\.kube|\.gnupg|\.env(?:\..*)?|\.envrc|\.npmrc|\.netrc|\.pypirc|\.git-credentials|auth\.json|application_default_credentials\.json|credentials(?:\.(?:json|ya?ml|toml|ini))?|service[-_]account(?:\.[^.]+)?|secrets?(?:\.(?:json|ya?ml|toml|ini))?|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|.*\.(?:pem|key|p12|pfx|jks|keystore))$/i
+const PROTECTED_SAMPLE_SEGMENTS = [
+  '.git', '.pi', '.agents', 'node_modules',
+  '.ssh', '.aws', '.docker', '.azure', '.kube', '.gnupg',
+  '.env', '.env.local', '.env.production', '.envrc',
+  '.npmrc', '.netrc', '.pypirc', '.git-credentials',
+  'auth.json', 'application_default_credentials.json',
+  'credentials', 'credentials.json', 'credentials.yaml', 'credentials.yml', 'credentials.toml', 'credentials.ini',
+  'service-account', 'service-account.json', 'service_account.json', 'service-account.txt',
+  'secret', 'secrets', 'secret.json', 'secrets.json', 'secrets.yaml', 'secrets.yml', 'secrets.toml', 'secrets.ini',
+  'id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519', 'id_rsa_sk', 'id_ed25519_sk',
+  'cert.pem', 'priv.key', 'cert.p12', 'cert.pfx', 'trust.jks', 'app.keystore'
+]
+const MAX_BRACE_EXPANSIONS = 64
+const MAX_GREP_SCAN_ENTRIES = 2000
+const MAX_GREP_SCAN_DEPTH = 16
 
-function hasUnsafeSearchPattern(value: unknown): boolean {
+function isProtectedRelativeParts(rawParts: string[]): boolean {
+  const parts = rawParts.map((part) => part.replace(/[ .]+$/, ''))
+  return (
+    parts.some((part) => PROTECTED_PATH_SEGMENT.test(part)) ||
+    parts.some(
+      (part, index) =>
+        part.toLowerCase() === '.config' && ['gcloud', 'gh'].includes(parts[index + 1]?.toLowerCase() ?? '')
+    ) ||
+    parts.some(
+      (part, index) =>
+        part.toLowerCase() === '.cache' &&
+        parts[index + 1]?.toLowerCase() === 'huggingface' &&
+        ['token', 'stored_tokens'].includes(parts[index + 2]?.toLowerCase() ?? '')
+    )
+  )
+}
+
+function expandBraces(pattern: string, backslashIsEscape: boolean): string[] | null {
+  let patterns = [pattern]
+  for (;;) {
+    const next: string[] = []
+    let expandedAny = false
+    for (const current of patterns) {
+      let open = -1
+      let close = -1
+      for (let i = 0; i < current.length; i += 1) {
+        const ch = current[i]
+        if (backslashIsEscape && ch === '\\') {
+          i += 1
+          continue
+        }
+        if (ch === '{') {
+          open = i
+        } else if (ch === '}') {
+          if (open === -1) return null
+          close = i
+          break
+        }
+      }
+      if (close === -1) {
+        if (open !== -1) return null
+        next.push(current)
+        continue
+      }
+      expandedAny = true
+      const prefix = current.slice(0, open)
+      const suffix = current.slice(close + 1)
+      const body = current.slice(open + 1, close)
+      const alternatives: string[] = []
+      let start = 0
+      for (let i = 0; i < body.length; i += 1) {
+        const ch = body[i]
+        if (backslashIsEscape && ch === '\\') {
+          i += 1
+          continue
+        }
+        if (ch === ',') {
+          alternatives.push(body.slice(start, i))
+          start = i + 1
+        }
+      }
+      alternatives.push(body.slice(start))
+      for (const alt of alternatives) {
+        next.push(prefix + alt + suffix)
+        if (next.length > MAX_BRACE_EXPANSIONS) return null
+      }
+    }
+    patterns = next
+    if (!expandedAny) return patterns
+  }
+}
+
+function escapeRegExpChar(ch: string): string {
+  return ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function globSegmentToRegex(segment: string, backslashIsEscape: boolean): RegExp | null {
+  let source = '^'
+  for (let i = 0; i < segment.length; i += 1) {
+    const ch = segment[i]
+    if (backslashIsEscape && ch === '\\') {
+      if (i + 1 >= segment.length) return null
+      source += escapeRegExpChar(segment[++i])
+      continue
+    }
+    if (ch === '*') {
+      source += '.*'
+      continue
+    }
+    if (ch === '?') {
+      source += '.'
+      continue
+    }
+    if (ch === '[') {
+      let j = i + 1
+      let body = ''
+      if (j < segment.length && (segment[j] === '!' || segment[j] === '^')) {
+        body += '^'
+        j += 1
+      }
+      let closed = false
+      const startContent = j
+      for (; j < segment.length; j += 1) {
+        const c = segment[j]
+        if (backslashIsEscape && c === '\\') {
+          if (j + 1 >= segment.length) return null
+          body += escapeRegExpChar(segment[++j])
+          continue
+        }
+        if (c === ']' && j > startContent) {
+          closed = true
+          break
+        }
+        if (c === '\\' || c === '[' || c === ']') {
+          body += '\\' + c
+        } else {
+          body += c
+        }
+      }
+      if (!closed) return null
+      source += `[${body}]`
+      i = j
+      continue
+    }
+    source += escapeRegExpChar(ch)
+  }
+  source += '$'
+  try {
+    return new RegExp(source, 'i')
+  } catch {
+    return null
+  }
+}
+
+function unescapeGlobSegment(segment: string, backslashIsEscape: boolean): string {
+  if (!backslashIsEscape) return segment
+  let out = ''
+  for (let i = 0; i < segment.length; i += 1) {
+    if (segment[i] === '\\' && i + 1 < segment.length) {
+      out += segment[++i]
+    } else {
+      out += segment[i]
+    }
+  }
+  return out
+}
+
+function patternInterpretationMatchesProtected(raw: string, backslashIsEscape: boolean): boolean {
+  const normalized = (backslashIsEscape ? raw : raw.replaceAll('\\', '/')).replace(/^(?:\.\/)+/, '')
+  const expanded = expandBraces(normalized, backslashIsEscape)
+  if (!expanded) return true
+  for (const pattern of expanded) {
+    const segments = pattern.split('/').filter((seg) => seg.length > 0 && seg !== '.')
+    if (segments.length === 0) continue
+    if (segments.some((seg) => seg === '..')) return true
+    if (segments[segments.length - 1] === '**') return true
+
+    const compiled: (RegExp | null)[] = []
+    for (const seg of segments) {
+      if (seg === '**') {
+        compiled.push(null)
+        continue
+      }
+      const unescaped = unescapeGlobSegment(seg, backslashIsEscape).replace(/[ .]+$/, '')
+      if (PROTECTED_PATH_SEGMENT.test(unescaped)) return true
+      const re = globSegmentToRegex(seg, backslashIsEscape)
+      if (!re) return true
+      if (PROTECTED_SAMPLE_SEGMENTS.some((sample) => re.test(sample))) return true
+      compiled.push(re)
+    }
+
+    // Catch multi-segment protected chains (.config/{gcloud,gh} and .cache/huggingface/{token,stored_tokens}).
+    for (let i = 0; i < compiled.length; i += 1) {
+      const first = compiled[i]
+      if (!first) continue
+      if (first.test('.config')) {
+        for (let j = i + 1; j < compiled.length; j += 1) {
+          const second = compiled[j]
+          if (!second) continue
+          if (second.test('gcloud') || second.test('gh')) return true
+          if (j === i + 1) break
+        }
+      }
+      if (first.test('.cache')) {
+        for (let j = i + 1; j < compiled.length; j += 1) {
+          const second = compiled[j]
+          if (!second) continue
+          if (second.test('huggingface')) {
+            for (let k = j + 1; k < compiled.length; k += 1) {
+              const third = compiled[k]
+              if (!third) continue
+              if (third.test('token') || third.test('stored_tokens')) return true
+              if (k === j + 1) break
+            }
+          }
+          if (j === i + 1) break
+        }
+      }
+    }
+  }
+  return false
+}
+
+function hasUnsafeSearchPattern(value: unknown, allowNegation = false): boolean {
   if (value === undefined) return false
   if (typeof value !== 'string') return true
-  if (/^[@~]|^file:/i.test(value)) return true
-  if (path.isAbsolute(value)) return true
-  if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(value)) return true
+  if (value.includes('\0') || /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/.test(value)) return true
+  const isNegated = allowNegation && value.startsWith('!') && !value.startsWith('!!')
+  const candidate = isNegated ? value.slice(1) : value
+  if (/^[@~]|^file:/i.test(candidate)) return true
+  if (path.isAbsolute(candidate)) return true
+  if (process.platform === 'win32' && (candidate.startsWith('/') || candidate.includes(':'))) return true
+  if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(candidate)) return true
+  if (isNegated) return false
+  if (patternInterpretationMatchesProtected(candidate, true)) return true
+  if (candidate.includes('\\') && patternInterpretationMatchesProtected(candidate, false)) return true
+  return false
+}
+
+/**
+ * Every spelling Pi's `readCandidates()` tries on disk (straight `'` -> curly
+ * `’`, space before `AM.`/`PM.` -> `\u202F`, NFC -> NFD decomposition). Every
+ * candidate must pass containment, hardlink, and protected-path checks.
+ */
+function readCandidateSpellings(raw: string): string[] {
+  const decomposed = raw.normalize('NFD')
+  const amPm = (value: string) => value.replace(/ (AM|PM)\./gi, '\u202F$1.')
+  return [...new Set([
+    raw,
+    amPm(raw),
+    decomposed,
+    amPm(decomposed),
+    raw.replace(/'/g, '\u2019'),
+    decomposed.replace(/'/g, '\u2019'),
+    amPm(raw).replace(/'/g, '\u2019'),
+    amPm(decomposed).replace(/'/g, '\u2019')
+  ])]
+}
+
+/**
+ * Pi's builtin `grep` passes `--hidden` to ripgrep, which searches dotfiles and
+ * `.git/` directly inside the search root. Require confirmation whenever a
+ * directory grep could touch any protected file or directory (or exceeds the
+ * bounded scan cap).
+ */
+function directoryContainsProtectedEntry(
+  realDir: string,
+  configuredHfCredentials: readonly string[],
+  inside: (relative: string) => boolean
+): boolean {
+  const rootPrefix = path.parse(realDir).root
+  const queue: [string, number][] = [[realDir, 0]]
+  let seen = 0
+  while (queue.length > 0) {
+    const [currentDir, depth] = queue.shift()!
+    let entries
+    try {
+      entries = readdirSync(currentDir, { withFileTypes: true })
+    } catch {
+      return true
+    }
+    for (const entry of entries) {
+      seen += 1
+      if (seen > MAX_GREP_SCAN_ENTRIES) return true
+      const fullPath = path.join(currentDir, entry.name)
+      const relFromFsRoot = path.relative(rootPrefix, fullPath)
+      if (isProtectedRelativeParts(relFromFsRoot.split(path.sep))) return true
+      if (
+        configuredHfCredentials.some(
+          (credential) =>
+            inside(path.relative(credential, fullPath)) || inside(path.relative(fullPath, credential))
+        )
+      ) {
+        return true
+      }
+      if (entry.isSymbolicLink()) continue
+      if (entry.isDirectory()) {
+        if (depth >= MAX_GREP_SCAN_DEPTH) return true
+        queue.push([fullPath, depth + 1])
+      }
+    }
+  }
   return false
 }
 
 export function canAutoApprove(approval: ToolApproval, cwd: string, env: NodeJS.ProcessEnv = process.env): boolean {
   if (approval.toolSource !== 'builtin' || !AUTO_APPROVE_TOOLS.has(approval.toolName)) return false
-  if (approval.toolName === 'find' && hasUnsafeSearchPattern(approval.input.pattern)) return false
-  if (approval.toolName === 'grep' && hasUnsafeSearchPattern(approval.input.glob)) return false
+  if (approval.toolName === 'find' && hasUnsafeSearchPattern(approval.input.pattern, false)) return false
+  if (approval.toolName === 'grep' && hasUnsafeSearchPattern(approval.input.glob, true)) return false
   const raw =
     approval.input.path === undefined && DEFAULTABLE_SEARCH_TOOLS.has(approval.toolName)
       ? '.'
@@ -60,33 +353,30 @@ export function canAutoApprove(approval: ToolApproval, cwd: string, env: NodeJS.
   if (process.platform === 'win32' && (raw.startsWith('/') || raw.replace(/^[a-z]:/i, '').includes(':'))) return false
   try {
     const workingDirectory = approval.cwd ?? cwd
-    const target = path.resolve(workingDirectory, raw)
     const sessionRoot = resolveRealPath(cwd)
     const root = resolveRealPath(workingDirectory)
     const inside = (relative: string) => relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
     if (!inside(path.relative(sessionRoot, root))) return false
-    const lexical = path.relative(workingDirectory, target)
-    const realTarget = realPath(target)
-    const resolved = path.relative(root, realTarget)
-    if (!inside(lexical) || !inside(resolved)) return false
     const configuredHfCredentials = huggingFaceCredentialPaths(workingDirectory, env).map(realPath)
-    if (configuredHfCredentials.some((credential) => [target, realTarget].some((candidate) => inside(path.relative(credential, candidate))))) return false
-    const absolute = path.relative(path.parse(root).root, realTarget)
-    const file = statSync(target, { throwIfNoEntry: false })
-    if (file?.isFile() && file.nlink > 1) return false
-    const protectedPath = /^(?:\.git|\.pi|\.agents|node_modules|\.ssh|\.aws|\.docker|\.azure|\.kube|\.gnupg|\.env(?:\..*)?|\.envrc|\.npmrc|\.netrc|\.pypirc|\.git-credentials|auth\.json|application_default_credentials\.json|credentials(?:\.(?:json|ya?ml|toml|ini))?|service[-_]account(?:\.[^.]+)?|secrets?(?:\.(?:json|ya?ml|toml|ini))?|id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?|.*\.(?:pem|key|p12|pfx|jks|keystore))$/i
-    return ![absolute, lexical, resolved].some((relative) => {
-      const parts = relative.split(path.sep).map((part) => part.replace(/[ .]+$/, ''))
-      return parts.some((part) => protectedPath.test(part)) ||
-        parts.some((part, index) =>
-          part.toLowerCase() === '.config' && ['gcloud', 'gh'].includes(parts[index + 1]?.toLowerCase())
-        ) ||
-        parts.some((part, index) =>
-          part.toLowerCase() === '.cache' &&
-          parts[index + 1]?.toLowerCase() === 'huggingface' &&
-          ['token', 'stored_tokens'].includes(parts[index + 2]?.toLowerCase())
-        )
-    })
+    const fsRoot = path.parse(root).root
+    for (const candidateRaw of readCandidateSpellings(raw)) {
+      const target = path.resolve(workingDirectory, candidateRaw)
+      const lexical = path.relative(workingDirectory, target)
+      const realTarget = realPath(target)
+      const resolved = path.relative(root, realTarget)
+      if (!inside(lexical) || !inside(resolved)) return false
+      if (configuredHfCredentials.some((credential) => [target, realTarget].some((candidate) => inside(path.relative(credential, candidate))))) return false
+      const absolute = path.relative(fsRoot, realTarget)
+      const file = statSync(target, { throwIfNoEntry: false })
+      if (file?.isFile() && file.nlink > 1) return false
+      if ([absolute, lexical, resolved].some((relative) => isProtectedRelativeParts(relative.split(path.sep)))) {
+        return false
+      }
+      if (approval.toolName === 'grep' && file?.isDirectory()) {
+        if (directoryContainsProtectedEntry(realTarget, configuredHfCredentials, inside)) return false
+      }
+    }
+    return true
   } catch {
     return false
   }
@@ -153,6 +443,11 @@ export function permissionExtension(
     // "Cannot add property timeout, object is not extensible" — every bash call
     // in the app failed before it ran. So each approved value is made
     // non-writable while the objects and arrays around them accept new items.
+    const lockedOptionalFields = {
+      grep: ['path', 'glob', 'pattern', 'cwd'],
+      find: ['path', 'pattern', 'cwd'],
+      ls: ['path', 'cwd']
+    };
     function protect(value, seen = new WeakSet()) {
       if (!value || typeof value !== 'object' || seen.has(value)) return;
       seen.add(value);
@@ -169,6 +464,30 @@ export function permissionExtension(
           enumerable: descriptor.enumerable,
           configurable: false
         });
+      }
+    }
+    function lockOptionalFields(toolName, input) {
+      const fields = lockedOptionalFields[toolName];
+      if (!fields || !input || typeof input !== 'object' || Array.isArray(input)) return;
+      for (const field of fields) {
+        const descriptor = Object.getOwnPropertyDescriptor(input, field);
+        if (!descriptor) {
+          Object.defineProperty(input, field, {
+            value: undefined,
+            writable: false,
+            enumerable: false,
+            configurable: false
+          });
+        } else if (descriptor.configurable) {
+          Object.defineProperty(input, field, {
+            value: descriptor.value,
+            writable: false,
+            enumerable: descriptor.enumerable,
+            configurable: false
+          });
+        } else if (descriptor.writable || descriptor.set) {
+          throw new Error('Could not lock tool input field: ' + field);
+        }
       }
     }
     function sourcePathOf(name) {
@@ -213,6 +532,7 @@ export function permissionExtension(
             // refused instead of running on a promise that no longer holds.
             try {
               protect(event.input);
+              lockOptionalFields(event.toolName, event.input);
               Object.defineProperty(event, 'input', {
                 value: event.input,
                 writable: false,

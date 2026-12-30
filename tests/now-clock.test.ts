@@ -48,6 +48,11 @@ test('the clock stops when a surface has nothing left to watch', () => {
   assert.match(source, /export function useNow\(intervalMs = 30_000, active = true\)/, 'the clock cannot be stopped')
   assert.match(source, /if \(!active\) \{[\s\S]{0,80}?return/, 'an inactive clock still runs')
   assert.match(source, /\[intervalMs, active\]/, 'the clock ignores the surface coming back')
+  // Reactivation (active: false -> true) must tick immediately instead of
+  // waiting out a full interval; only the initial mount skips the extra tick.
+  assert.match(source, /const mountedRef = useRef\(false\)/)
+  assert.match(source, /const isInitialMount = !mountedRef\.current\s*mountedRef\.current = true/)
+  assert.match(source, /if \(!isInitialMount\) tick\(\)/)
 })
 
 test('every surface that prints a relative time reads the ticking clock', () => {

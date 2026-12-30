@@ -421,10 +421,13 @@ export async function openEventStream(
     })
   } catch (cause) {
     if (signal.aborted) throw cause
-    if (cause instanceof DOMException && cause.name === 'AbortError') {
+    if (
+      connect.signal.aborted ||
+      (cause instanceof DOMException && (cause.name === 'TimeoutError' || cause.name === 'AbortError'))
+    ) {
       throw new ApiError('实时更新没有响应，正在重试。', 0)
     }
-    throw cause
+    throw new ApiError(UNREACHABLE_MESSAGE, 0)
   } finally {
     clearTimeout(timer)
     signal.removeEventListener('abort', forward)

@@ -72,6 +72,13 @@ const MODEL_PATTERN = new RegExp(${JSON.stringify(MODEL_PATTERN.source)});
 const THINKING_PATTERN = new RegExp(${JSON.stringify(THINKING_PATTERN.source)});
 ${childRpcReader}
 ${swarmRpcProjection}
+function stripBridgeEnv(source) {
+  const env = { ...(source || {}) };
+  for (const key of Object.keys(env)) {
+    if (/^PI_DESKTOP_(?:BROWSER|SCHEDULE)_BRIDGE_/i.test(key)) delete env[key];
+  }
+  return env;
+}
 ${swarmGitSource}
 const MAX_SNAPSHOT_OUTPUT_CHARS = 4000;
 const MAX_PROGRESS_TEXT_CHARS = 2000;
@@ -575,12 +582,13 @@ function spawnWorker(worker, ctx, cwd) {
 
   let child;
   try {
-    const childEnv = process.platform !== 'win32' && typeof process.pid === 'number' && process.pid > 1
-      ? { ...(process.env || {}), PI_DESKTOP_WATCH_PARENT_PID: String(process.pid) }
-      : undefined;
+    const childEnv = stripBridgeEnv(process.env);
+    if (process.platform !== 'win32' && typeof process.pid === 'number' && process.pid > 1) {
+      childEnv.PI_DESKTOP_WATCH_PARENT_PID = String(process.pid);
+    }
     child = spawn(invocation.command, invocation.args, {
       cwd,
-      ...(childEnv ? { env: childEnv } : {}),
+      env: childEnv,
       shell: false,
       stdio: ['pipe', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',

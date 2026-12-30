@@ -55,8 +55,32 @@ export function Sheet({ kind, title, description, locked, onClose, children }: S
     }
   }, [])
 
+  const snapBack = (): void => {
+    const card = cardRef.current
+    if (!card) return
+    card.removeAttribute('data-dragging')
+    card.setAttribute('data-snapping', 'true')
+    card.style.transform = ''
+    if (snapTimerRef.current) clearTimeout(snapTimerRef.current)
+    snapTimerRef.current = setTimeout(() => {
+      card.removeAttribute('data-snapping')
+    }, 220)
+  }
+
+  useEffect(() => {
+    if (!locked) return
+    const active = dragRef.current
+    dragRef.current = null
+    if (active?.claimed) snapBack()
+  }, [locked])
+
   const startDrag = (event: ReactTouchEvent, fromBody: boolean): void => {
-    if (locked || event.touches.length !== 1) return
+    if (locked || event.touches.length !== 1) {
+      const active = dragRef.current
+      dragRef.current = null
+      if (active?.claimed) snapBack()
+      return
+    }
     if (event.target instanceof Element && event.target.closest('input, textarea, select')) return
     if (fromBody && (bodyRef.current?.scrollTop ?? 0) > 0) return
     const touch = event.touches[0]
@@ -75,6 +99,7 @@ export function Sheet({ kind, title, description, locked, onClose, children }: S
     const state = dragRef.current
     if (!state || locked || event.touches.length !== 1) {
       dragRef.current = null
+      if (state?.claimed) snapBack()
       return
     }
     const touch = event.touches[0]
@@ -116,12 +141,7 @@ export function Sheet({ kind, title, description, locked, onClose, children }: S
       onClose()
       return
     }
-    card.setAttribute('data-snapping', 'true')
-    card.style.transform = ''
-    if (snapTimerRef.current) clearTimeout(snapTimerRef.current)
-    snapTimerRef.current = setTimeout(() => {
-      card.removeAttribute('data-snapping')
-    }, 220)
+    snapBack()
   }
 
   return (

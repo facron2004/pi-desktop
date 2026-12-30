@@ -57,8 +57,17 @@ export function ConversationDrawer({
   const loadSessions = useAppStore((state) => state.loadSessions)
 
   const [query, setQuery] = useState('')
-  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
-  const seeded = useRef(false)
+  const [collapseState, setCollapseState] = useState<{ seeded: boolean; collapsed: Set<string> }>(() => {
+    if (workspaces.length === 0) return { seeded: false, collapsed: new Set() }
+    const open = new Set(defaultExpandedProjects(activity?.runs ?? [], targetWorkspaceId))
+    return {
+      seeded: true,
+      collapsed: new Set(
+        workspaces.filter((workspace) => !open.has(workspace.id)).map((workspace) => workspace.id)
+      )
+    }
+  })
+  const { seeded, collapsed } = collapseState
 
   useEffect(() => {
     unmountingRef.current = false
@@ -79,11 +88,15 @@ export function ConversationDrawer({
   // flight and the composer's own project are open; everything else waits for
   // a tap. The seed runs once, because folding is the reader's after that.
   useEffect(() => {
-    if (seeded.current || workspaces.length === 0) return
-    seeded.current = true
+    if (seeded || workspaces.length === 0) return
     const open = new Set(defaultExpandedProjects(activity?.runs ?? [], targetWorkspaceId))
-    setCollapsed(new Set(workspaces.filter((workspace) => !open.has(workspace.id)).map((workspace) => workspace.id)))
-  }, [workspaces, activity, targetWorkspaceId])
+    setCollapseState({
+      seeded: true,
+      collapsed: new Set(
+        workspaces.filter((workspace) => !open.has(workspace.id)).map((workspace) => workspace.id)
+      )
+    })
+  }, [seeded, workspaces, activity, targetWorkspaceId])
 
   const needle = query.trim().toLowerCase()
   const searching = needle.length > 0
@@ -104,29 +117,30 @@ export function ConversationDrawer({
   // this effect — the error gate stops the loop; the drawer's Refresh clears
   // the error and re-arms it.
   useEffect(() => {
+    if (!seeded) return
     for (const workspace of workspaces) {
       if (!searching && collapsed.has(workspace.id)) continue
       if (!sessionsTruncated[workspace.id]) continue
       if (sessionsLoading[workspace.id] || sessionsError[workspace.id]) continue
       void loadSessions(workspace.id)
     }
-  }, [searching, workspaces, collapsed, sessionsTruncated, sessionsLoading, sessionsError, loadSessions])
+  }, [seeded, searching, workspaces, collapsed, sessionsTruncated, sessionsLoading, sessionsError, loadSessions])
 
   const toggle = (workspaceId: string): void => {
-    setCollapsed((previous) => {
-      const next = new Set(previous)
+    setCollapseState((previous) => {
+      const next = new Set(previous.collapsed)
       if (next.has(workspaceId)) next.delete(workspaceId)
       else next.add(workspaceId)
-      return next
+      return { seeded: previous.seeded, collapsed: next }
     })
   }
 
   const expand = (workspaceId: string): void => {
-    setCollapsed((previous) => {
-      if (!previous.has(workspaceId)) return previous
-      const next = new Set(previous)
+    setCollapseState((previous) => {
+      if (!previous.collapsed.has(workspaceId)) return previous
+      const next = new Set(previous.collapsed)
       next.delete(workspaceId)
-      return next
+      return { seeded: previous.seeded, collapsed: next }
     })
   }
 
@@ -149,8 +163,25 @@ export function ConversationDrawer({
     onClose()
   }
 
+  const snapBackPanel = (): void => {
+    const panel = panelRef.current
+    if (!panel) return
+    panel.removeAttribute('data-dragging')
+    panel.setAttribute('data-snapping', 'true')
+    panel.style.transform = ''
+    if (snapTimerRef.current) clearTimeout(snapTimerRef.current)
+    snapTimerRef.current = setTimeout(() => {
+      panel.removeAttribute('data-snapping')
+    }, 220)
+  }
+
   const onSwipeStart = (event: ReactTouchEvent<HTMLDivElement>): void => {
-    if (event.touches.length !== 1) return
+    if (event.touches.length !== 1) {
+      const active = swipeRef.current
+      swipeRef.current = null
+      if (active?.claimed) snapBackPanel()
+      return
+    }
     if (event.target instanceof Element && event.target.closest('input, textarea, select')) return
     const touch = event.touches[0]
     if (!touch) return
@@ -167,6 +198,7 @@ export function ConversationDrawer({
     const state = swipeRef.current
     if (!state || event.touches.length !== 1) {
       swipeRef.current = null
+      if (state?.claimed) snapBackPanel()
       return
     }
     const touch = event.touches[0]
@@ -201,12 +233,7 @@ export function ConversationDrawer({
       onClose()
       return
     }
-    panel.setAttribute('data-snapping', 'true')
-    panel.style.transform = ''
-    if (snapTimerRef.current) clearTimeout(snapTimerRef.current)
-    snapTimerRef.current = setTimeout(() => {
-      panel.removeAttribute('data-snapping')
-    }, 220)
+    snapBackPanel()
   }
 
   return (
@@ -336,7 +363,7 @@ export function ConversationDrawer({
                   key={workspace.id}
                   workspace={workspace}
                   sessions={rows}
-                  open={searching || !collapsed.has(workspace.id)}
+                  open={searching || (seeded && !collapsed.has(workspace.id))}
                   searching={searching}
                   target={workspace.id === targetWorkspaceId}
                   runningRuns={runningRuns}

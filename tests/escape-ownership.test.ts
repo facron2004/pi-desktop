@@ -118,3 +118,53 @@ test('every Escape handler marks the key', () => {
     `these handlers react to Escape without marking the key: ${misses.join(', ')}`
   )
 })
+
+test('Escape handlers respect IME composition, editable controls, defaultPrevented, and portaled popovers', () => {
+  const thread = read('src/renderer/src/components/Thread.tsx')
+  assert.match(
+    thread,
+    /if \(event\.key === 'Escape' && searchOpen\) \{\s*if \(event\.isComposing \|\| event\.keyCode === 229 \|\| event\.defaultPrevented\) return/
+  )
+
+  const sidebar = read('src/renderer/src/components/Sidebar.tsx')
+  assert.match(
+    sidebar,
+    /id="conversation-search-dialog"[\s\S]{0,240}?onKeyDown=\{\(event\) => \{\s*if \(event\.nativeEvent\.isComposing \|\| event\.nativeEvent\.keyCode === 229\) return/
+  )
+  assert.match(
+    sidebar,
+    /className="session-item__input"[\s\S]{0,500}?if \(event\.key === 'Escape'\) \{[\s\S]{0,220}?event\.preventDefault\(\)\s*if \(renamingBusy\) return/
+  )
+
+  const toolPanel = read('src/renderer/src/components/ToolPanel.tsx')
+  assert.match(
+    toolPanel,
+    /if \(!maximized \|\| concealed\) return[\s\S]{0,360}?\(target\.isContentEditable \|\| \/\^\(INPUT\|TEXTAREA\|SELECT\)\$\/\.test\(target\.tagName\)\)[\s\S]{0,600}?restorePanel\(\)/
+  )
+
+  const imageCanvas = read('src/renderer/src/components/ImageCanvas.tsx')
+  assert.match(imageCanvas, /const isPortalOrEditableTarget =/)
+  assert.match(imageCanvas, /if \(editor \|\| loading \|\| review \|\| isPortalOrEditableTarget\(event\.target\)\) return/)
+  assert.match(imageCanvas, /if \(editor \|\| review \|\| isPortalOrEditableTarget\(event\.target\)\) return/)
+
+  const canvasNotes = read('src/renderer/src/components/CanvasNotes.tsx')
+  assert.match(
+    canvasNotes,
+    /if \(dialog\.current\?\.querySelector\('\.popover-wrap \[aria-expanded="true"\]'\)\) return/
+  )
+
+  const browser = read('src/renderer/src/components/BrowserView.tsx')
+  assert.match(
+    browser,
+    /ref=\{addressInputRef\}[\s\S]{0,360}?if \(event\.nativeEvent\.isComposing \|\| event\.nativeEvent\.keyCode === 229\) return\s*if \(event\.key !== 'Escape'\) return\s*event\.preventDefault\(\)\s*event\.stopPropagation\(\)/
+  )
+
+  for (const [file, pattern] of [
+    ['src/renderer/src/components/ReviewView.tsx', /ref=\{filterInputRef\}[\s\S]{0,260}?if \(event\.nativeEvent\.isComposing \|\| event\.nativeEvent\.keyCode === 229\) return\s*if \(event\.key === 'Escape'\)/],
+    ['src/renderer/src/components/CommitDetailDialog.tsx', /ref=\{filterInputRef\}[\s\S]{0,320}?if \(event\.nativeEvent\.isComposing \|\| event\.nativeEvent\.keyCode === 229\) return[\s\S]{0,200}?if \(event\.key !== 'Escape' \|\| !filter\) return/],
+    ['src/renderer/src/components/ScheduledTasksDialog.tsx', /ref=\{searchInputRef\}[\s\S]{0,260}?if \(event\.nativeEvent\.isComposing \|\| event\.nativeEvent\.keyCode === 229\) return[\s\S]{0,260}?if \(event\.key !== 'Escape' \|\| !search\) return/],
+    ['src/renderer/src/components/Marketplace.tsx', /ref=\{searchInputRef\}[\s\S]{0,260}?if \(event\.nativeEvent\.isComposing \|\| event\.nativeEvent\.keyCode === 229\) return[\s\S]{0,260}?if \(event\.key !== 'Escape' \|\| !query\) return/]
+  ] as const) {
+    assert.match(read(file), pattern, `${file} is missing an IME guard on Escape`)
+  }
+})

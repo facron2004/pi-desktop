@@ -61,7 +61,12 @@ test('an interjection goes into the conversation instead of a queue card', () =>
   const store = read('src/renderer/src/store/useAppStore.ts')
   assert.match(
     store,
-    /const showInterjection = kind === 'steer' && !view\.run\.settled[\s\S]{0,400}?steering: true/,
+    /function paintsInterjection\(thread: SessionThread \| undefined, kind: QueueKind\): boolean/,
+    'one rule decides what counts as an interjection'
+  )
+  assert.match(
+    store,
+    /const showInterjection = paintsInterjection\(view\.threads\[key\], kind\)[\s\S]{0,400}?steering: true/,
     'an interjection is not put in the conversation as the reader typed it'
   )
   assert.match(

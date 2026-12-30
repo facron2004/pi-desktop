@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { BrowserUseStatus } from '@shared/types'
 import { useT } from '../../lib/i18n'
 import { errorText } from '../../lib/ipc-error'
@@ -37,10 +37,16 @@ export function PluginsSettings() {
   const [savingKey, setSavingKey] = useState<string | null>(null)
   const [browserStatus, setBrowserStatus] = useState<BrowserUseStatus | null>(null)
   const [browserBusy, setBrowserBusy] = useState<'connect' | 'stop' | null>(null)
+  const browserGenRef = useRef(0)
+  const browserMutatingRef = useRef(0)
 
   const refreshBrowserStatus = useCallback(async () => {
+    if (browserMutatingRef.current > 0) return
+    const gen = browserGenRef.current
     try {
-      setBrowserStatus(await window.pi.browserUse.status())
+      const next = await window.pi.browserUse.status()
+      if (browserMutatingRef.current > 0 || browserGenRef.current !== gen) return
+      setBrowserStatus(next)
     } catch {
       /* the status row stays as it was; the tool reports its own failure */
     }
@@ -66,35 +72,59 @@ export function PluginsSettings() {
   // on the General page. Only the pressed row says it is updating.
   const saveToggle = (key: string, patch: Parameters<typeof updateSettings>[0]) => {
     if (savingKey) return
+    const affectsBrowser = key.startsWith('browser')
+    if (affectsBrowser) {
+      browserGenRef.current += 1
+      browserMutatingRef.current += 1
+    }
     setSavingKey(key)
     void updateSettings(patch)
       .then(() => {
-        if (key.startsWith('browser')) void refreshBrowserStatus()
+        if (affectsBrowser) {
+          browserMutatingRef.current = Math.max(0, browserMutatingRef.current - 1)
+          browserGenRef.current += 1
+          void refreshBrowserStatus()
+        }
       })
-      .catch((error) => showToast(t(errorText(error)), 'error'))
+      .catch((error) => {
+        if (affectsBrowser) {
+          browserMutatingRef.current = Math.max(0, browserMutatingRef.current - 1)
+        }
+        showToast(t(errorText(error)), 'error')
+      })
       .finally(() => setSavingKey((current) => (current === key ? null : current)))
   }
 
   const connectBrowser = async () => {
     if (browserBusy) return
+    browserGenRef.current += 1
+    browserMutatingRef.current += 1
     setBrowserBusy('connect')
     try {
-      setBrowserStatus(await window.pi.browserUse.launch())
+      const next = await window.pi.browserUse.launch()
+      browserGenRef.current += 1
+      setBrowserStatus(next)
     } catch (error) {
       showToast(t(errorText(error)), 'error')
     } finally {
+      browserMutatingRef.current = Math.max(0, browserMutatingRef.current - 1)
       setBrowserBusy(null)
     }
   }
 
   const stopBrowser = async () => {
     if (browserBusy) return
+    browserGenRef.current += 1
+    browserMutatingRef.current += 1
     setBrowserBusy('stop')
     try {
-      setBrowserStatus(await window.pi.browserUse.stop())
+      const next = await window.pi.browserUse.stop()
+      browserGenRef.current += 1
+      setBrowserStatus(next)
     } catch (error) {
       showToast(t(errorText(error)), 'error')
     } finally {
+      browserMutatingRef.current = Math.max(0, browserMutatingRef.current - 1)
       setBrowserBusy(null)
     }
   }
@@ -116,7 +146,7 @@ export function PluginsSettings() {
           : browserStatus.browser === 'in-app'
             ? t('In-app browser')
             : 'Chrome'
-      const connected = t('Connected to {browser}').replace('{browser}', browser)
+      const connected = t('Connected to {browser}').replace('{browser}', () => browser)
       const mode =
         browserStatus.browser === 'in-app'
           ? t('Right panel')
@@ -126,7 +156,7 @@ export function PluginsSettings() {
       return `${connected} · ${mode}`
     }
     if (browserStatus.state === 'starting') return t('Connecting…')
-    if (browserStatus.state === 'error') return browserStatus.error || t('Not connected')
+    if (browserStatus.state === 'error') return browserStatus.error ? t(browserStatus.error) : t('Not connected')
     return t('Not running')
   })()
 

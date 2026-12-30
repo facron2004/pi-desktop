@@ -722,7 +722,7 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
     const target = selectedRange
       ? `@${rel}${formatLineRangeSuffix(selectedRange)}`
       : rel
-    insertIntoComposer(t('Take a look at {file} and tell me').replace('{file}', target))
+    insertIntoComposer(t('Take a look at {file} and tell me').replace('{file}', () => target))
   }
 
   const applyJump = useCallback(() => {
@@ -745,7 +745,12 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
    * event keeps the conversation-level search from opening behind it.
    */
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'f') {
+    if (
+      (event.ctrlKey || event.metaKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === 'f'
+    ) {
       event.preventDefault()
       event.stopPropagation()
       // Finding walks the numbered source, so a document reader is switched
@@ -756,6 +761,7 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
       openFind()
       return
     }
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
     // While the file-actions menu is open it owns Escape: leaving the key
     // unmarked lets it reach the popover, which closes the menu and marks it
     // itself. Clearing the find bar or a selection waits for the next press.

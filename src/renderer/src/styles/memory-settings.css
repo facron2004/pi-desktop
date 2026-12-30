@@ -22,7 +22,7 @@
   place-items: center;
   border-radius: var(--r-md);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .memory-learning-card__heading {

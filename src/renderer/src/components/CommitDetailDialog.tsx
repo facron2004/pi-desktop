@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import {
   AlertTriangle,
   ArrowLeft,
@@ -42,6 +43,7 @@ export function CommitDetailDialog({ hash, onClose }: { hash: string; onClose: (
   const language = useAppStore((state) => state.settings.language)
   const showToast = useAppStore((state) => state.showToast)
   const dialogRef = useRef<HTMLDivElement>(null)
+  const filterInputRef = useRef<HTMLInputElement>(null)
   useDialogFocus(dialogRef, onClose)
 
   const [currentHash, setCurrentHash] = useState(hash)
@@ -237,7 +239,7 @@ export function CommitDetailDialog({ hash, onClose }: { hash: string; onClose: (
     [files]
   )
 
-  return (
+  return createPortal(
     <div className="modal-layer" onMouseDown={onClose}>
       <div
         ref={dialogRef}
@@ -394,12 +396,14 @@ export function CommitDetailDialog({ hash, onClose }: { hash: string; onClose: (
                 <div className="commit-detail__filter">
                   <Search size={12} />
                   <input
+                    ref={filterInputRef}
                     value={filter}
                     placeholder={t('Filter files')}
                     aria-label={t('Filter files')}
                     data-escape-clears=""
                     onChange={(event) => setFilter(event.target.value)}
                     onKeyDown={(event) => {
+                      if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
                       // The dialog hook lets this field own Escape while it has
                       // text; the first Escape clears the filter, the next one
                       // closes the dialog like anywhere else.
@@ -411,8 +415,12 @@ export function CommitDetailDialog({ hash, onClose }: { hash: string; onClose: (
                   />
                   {filter ? (
                     <button
+                      type="button"
                       className="icon-btn"
-                      onClick={() => setFilter('')}
+                      onClick={() => {
+                        setFilter('')
+                        requestAnimationFrame(() => filterInputRef.current?.focus())
+                      }}
                       title={t('Clear the filter')}
                       aria-label={t('Clear the filter')}
                     >
@@ -533,7 +541,8 @@ export function CommitDetailDialog({ hash, onClose }: { hash: string; onClose: (
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   )
 }
 

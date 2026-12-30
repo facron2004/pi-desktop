@@ -340,10 +340,18 @@ export function ImageCanvas({ workspace, initialImage, onSent }: {
   const setZoomRatio = (ratio: number) =>
     setView((old) => (Math.abs(old.zoom - ratio) < 0.001 ? old : zoomAt(old, { x: 0, y: 0 }, ratio / old.zoom)))
   const openPicker = () => picker.current?.click()
+  const isPortalOrEditableTarget = (target: EventTarget | null): boolean => {
+    if (!(target instanceof Element)) return false
+    if (target.closest('.popover, input, textarea, select, [contenteditable="true"], [contenteditable=""]')) {
+      return true
+    }
+    return target instanceof HTMLElement && target.isContentEditable
+  }
+
   return (
     <div className="image-canvas" data-dropping={dropping} data-tool={tool}
       onPaste={(event) => {
-        if (editor || loading || review) return
+        if (editor || loading || review || isPortalOrEditableTarget(event.target)) return
         const files = Array.from(event.clipboardData.files)
         const text = event.clipboardData.getData('text/plain')
         if (!files.length && !text.trim()) return
@@ -369,10 +377,13 @@ export function ImageCanvas({ workspace, initialImage, onSent }: {
         void add(path ? [path] : Array.from(event.dataTransfer.files), point)
       }}
       onKeyDown={(event) => {
-        if (editor || review) return
+        if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+        if (editor || review || isPortalOrEditableTarget(event.target)) return
         const mod = event.ctrlKey || event.metaKey
         const key = event.key.toLowerCase()
-        if (key === 'escape' && (drag.current || selection.length || tool !== 'select')) {
+        if (key === 'escape') {
+          if (event.currentTarget.querySelector('.popover-wrap [aria-expanded="true"]')) return
+          if (!(drag.current || selection.length || tool !== 'select')) return
           cancel()
           setTool('select')
           select(null)

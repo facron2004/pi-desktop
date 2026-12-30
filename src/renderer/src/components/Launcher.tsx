@@ -712,14 +712,22 @@ export function LauncherDialog({
   onClose: () => void
 }) {
   const actions = useLauncherActions(shell)
-  return <Launcher actions={actions} onClose={onClose} />
+  return (
+    <Launcher
+      actions={actions}
+      conversationAvailable={shell.conversationAvailable}
+      onClose={onClose}
+    />
+  )
 }
 
 export function Launcher({
   actions,
+  conversationAvailable,
   onClose
 }: {
   actions: LauncherAction[]
+  conversationAvailable?: boolean
   onClose: () => void
 }) {
   const [query, setQuery] = useState('')
@@ -749,12 +757,13 @@ export function Launcher({
   const { visible, groups } = useMemo(() => {
     const tokens = query.toLowerCase().split(/\s+/).filter(Boolean)
     const list: LauncherAction[] = [...actions]
-    if (tokens.length) {
+    if (tokens.length && conversationAvailable !== false) {
       for (const command of piCommands) {
+        const description = command.description ? t(command.description) : undefined
         list.push({
           id: `pi:${command.source}:${command.name}`,
           title: `/${command.name}`,
-          hint: command.description,
+          hint: description,
           group: 'Pi',
           icon: COMMAND_SOURCE[command.source].Icon,
           // A command of Pi is text that goes to the agent, so it is typed
@@ -801,7 +810,7 @@ export function Launcher({
       orderedGroups.push({ name, items })
     }
     return { visible: orderedVisible, groups: orderedGroups }
-  }, [actions, piCommands, query, insertIntoComposer, t])
+  }, [actions, conversationAvailable, piCommands, query, insertIntoComposer, t])
 
   // A new query means a new list, so the highlight goes back to the top.
   useEffect(() => {

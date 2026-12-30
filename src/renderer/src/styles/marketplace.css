@@ -239,7 +239,7 @@
 .marketplace-card__sigil[data-kind='skill'] {
   border-color: var(--accent-line);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 /* The upstream owner avatar fills the frame; a real mark reads better than a
@@ -635,7 +635,7 @@
 .marketplace-create__progress > svg {
   flex: 0 0 auto;
   margin-top: 1px;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .marketplace-create__progress-text {
@@ -1307,7 +1307,7 @@ button.marketplace-card__repo {
 }
 
 button.marketplace-card__repo:hover {
-  color: var(--accent);
+  color: var(--accent-text);
   text-decoration: underline;
 }
 

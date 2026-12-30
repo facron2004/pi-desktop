@@ -1171,11 +1171,11 @@ export function mergeHydratedItems(saved: ThreadItem[], live: ThreadItem[]): Thr
 export function applyEvent(
   items: ThreadItem[],
   event: PiEvent,
-  context?: StreamContext
+  context?: StreamContext & { attachedRun?: boolean }
 ): ThreadItem[] {
   const streamEvent = normalizePiEvent(event, context)
   if (!streamEvent) return items
-  return applyStreamEvent(items, streamEvent)
+  return applyStreamEvent(items, streamEvent, context?.attachedRun ? { attachedRun: true } : undefined)
 }
 
 /** The identity a normalized event stamps on the item it creates. */
@@ -1281,7 +1281,11 @@ function attachSideRefsToRecentUser(
  * `toolCallId`, `text_end`/`message_end` are authoritative, and a partial
  * tool result replaces the previous snapshot instead of extending it.
  */
-export function applyStreamEvent(items: ThreadItem[], event: StreamEvent): ThreadItem[] {
+export function applyStreamEvent(
+  items: ThreadItem[],
+  event: StreamEvent,
+  options?: { attachedRun?: boolean }
+): ThreadItem[] {
   switch (event.type) {
     case 'message.started': {
       const message = event.message
@@ -1300,11 +1304,14 @@ export function applyStreamEvent(items: ThreadItem[], event: StreamEvent): Threa
          * A prompt that arrives on the run already in progress is an
          * interjection: Pi hands it to the working agent between tool calls, so
          * it belongs to the turn above it. A prompt that starts a run is the
-         * only one carrying a run id no earlier item has.
+         * only one carrying a run id no earlier item has; a run adopted after
+         * reload carries no run id of its own (`attachedRun`), so an echoed
+         * prompt on a non-empty thread still folds into the running turn.
          */
         const steering =
-          event.runId !== undefined &&
-          items.some((existing) => (existing as { runId?: string }).runId === event.runId)
+          (event.runId !== undefined &&
+            items.some((existing) => (existing as { runId?: string }).runId === event.runId)) ||
+          (Boolean(options?.attachedRun) && event.runId === undefined && items.length > 0)
         // Pi has taken a prompt that was still waiting: the optimistic bubble
         // becomes the record instead of a second copy appearing beside it.
         const pending = findPendingUser(items, text)
@@ -1602,6 +1609,10 @@ export function applyStreamEvent(items: ThreadItem[], event: StreamEvent): Threa
             ? Math.max(0, Date.now() - existing.startedAt)
             : existing?.durationMs
       )
+      const details = toolDetails(event.result)
+      const resolvedDetails = details ?? existing?.details
+      const exitCode = exitCodeOf(event.result) ?? desktopExitCode(resolvedDetails)
+      const createdExitCode = exitCodeOf(event.result) ?? desktopExitCode(details)
       return patchTool(
         items,
         toolCallId,
@@ -1609,8 +1620,8 @@ export function applyStreamEvent(items: ThreadItem[], event: StreamEvent): Threa
           status: isError ? 'error' : 'ok',
           isError,
           result: result ?? existing?.result,
-          details: toolDetails(event.result) ?? existing?.details,
-          exitCode: exitCodeOf(event.result) ?? existing?.exitCode,
+          details: resolvedDetails,
+          exitCode: exitCode ?? existing?.exitCode,
           durationMs,
           finishedAt: Date.now(),
           progress: undefined
@@ -1621,7 +1632,8 @@ export function applyStreamEvent(items: ThreadItem[], event: StreamEvent): Threa
           status: isError ? 'error' : 'ok',
           isError,
           result,
-          details: toolDetails(event.result),
+          details,
+          exitCode: createdExitCode,
           durationMs,
           finishedAt: Date.now(),
           runId: event.runId,
@@ -1733,7 +1745,8 @@ export function applyStreamEvent(items: ThreadItem[], event: StreamEvent): Threa
 /** Apply a batch of pre-normalized stream events, cloning the item array at most once. */
 export function applyStreamEventBatch(
   items: ThreadItem[],
-  events: readonly StreamEvent[]
+  events: readonly StreamEvent[],
+  attachedRuns?: readonly (boolean | undefined)[]
 ): ThreadItem[] {
   if (events.length === 0) return items
   let next = items.slice()
@@ -1743,8 +1756,10 @@ export function applyStreamEventBatch(
     changed: false
   }
   mutableThreadItemsDrafts.set(next, draft)
-  for (const streamEvent of events) {
-    const updated = applyStreamEvent(next, streamEvent)
+  for (let index = 0; index < events.length; index += 1) {
+    const streamEvent = events[index]
+    const attachedRun = attachedRuns?.[index]
+    const updated = applyStreamEvent(next, streamEvent, attachedRun ? { attachedRun: true } : undefined)
     if (updated === next) continue
     const changedIndex = changedThreadItemsFrom(updated, next)
     draft.firstChangedIndex = Math.min(draft.firstChangedIndex, changedIndex ?? 0)
@@ -1765,27 +1780,34 @@ export function applyStreamEventBatch(
 /** Apply one normalized batch of Pi events, cloning the item array at most once. */
 export function applyEventBatch(
   items: ThreadItem[],
-  events: { event: PiEvent; context?: StreamContext }[]
+  events: { event: PiEvent; context?: StreamContext & { attachedRun?: boolean } }[]
 ): ThreadItem[] {
   if (events.length === 0) return items
   const normalized: StreamEvent[] = []
+  let attachedRuns: (boolean | undefined)[] | undefined
   for (const { event, context } of events) {
     const streamEvent = normalizePiEvent(event, context)
     // Normalize every fragment for sequence and call identity. The projection
     // only uses parsed arguments at toolcall_end. Avoid slicing the entire
     // transcript for each frame of a long write or edit argument.
     if (streamEvent && !(streamEvent.type === 'tool.args' && !streamEvent.complete)) {
+      if (context?.attachedRun) {
+        if (!attachedRuns) attachedRuns = new Array<boolean | undefined>(normalized.length)
+        attachedRuns.push(true)
+      } else if (attachedRuns) {
+        attachedRuns.push(undefined)
+      }
       normalized.push(streamEvent)
     }
   }
-  return applyStreamEventBatch(items, normalized)
+  return applyStreamEventBatch(items, normalized, attachedRuns)
 }
 
 /** Apply a batch of events in order, in one pass. */
 export function applyEvents(
   items: ThreadItem[],
   events: PiEvent[],
-  context?: StreamContext
+  context?: StreamContext & { attachedRun?: boolean }
 ): ThreadItem[] {
   return applyEventBatch(items, events.map((event) => ({ event, context })))
 }

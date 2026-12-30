@@ -16,19 +16,19 @@ import { useEffect, useRef, useState } from 'react'
  */
 export function useNow(intervalMs = 30_000, active = true): number {
   const [now, setNow] = useState(() => Date.now())
-  const wasActive = useRef(false)
+  const mountedRef = useRef(false)
   useEffect(() => {
     // A surface with nothing left to watch stops the clock: the task rail's
     // live elapsed time is a reason to tick, an empty list is not. Coming back
     // to life reads the clock at once instead of waiting out the first
     // interval; a first mount already read it in the state initializer.
+    const isInitialMount = !mountedRef.current
+    mountedRef.current = true
     if (!active) {
-      wasActive.current = false
       return
     }
     const tick = () => setNow(Date.now())
-    if (wasActive.current) tick()
-    wasActive.current = true
+    if (!isInitialMount) tick()
     const timer = window.setInterval(tick, intervalMs)
     const onVisibility = () => {
       if (document.visibilityState === 'visible') tick()

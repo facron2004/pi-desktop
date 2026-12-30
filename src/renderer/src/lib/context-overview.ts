@@ -172,6 +172,9 @@ export function contextTimeline(turns: readonly ContextTurn[], messageTokens: nu
   peak: number
 } {
   const stats = contextTurnStats([...turns], messageTokens)
+  // The details table is newest first. Reverse after apportioning so a
+  // rounding tie awards the same turn its token in both views.
+  if (stats.length && stats[0]!.number > stats[stats.length - 1]!.number) stats.reverse()
   const points: ContextTimelinePoint[] = []
   let cumulative = 0
   for (const turn of stats) {
@@ -187,6 +190,25 @@ export function contextTimeline(turns: readonly ContextTurn[], messageTokens: nu
     })
   }
   return { points, peak: points.reduce((max, point) => Math.max(max, point.tokens), 0) }
+}
+
+/** Each span represents the busiest turn in its range, or the last turn
+ * for the cumulative view. Keep the actual turn number for the tooltip. */
+export function timelineSamples(points: readonly ContextTimelinePoint[], capacity: number, cumulative: boolean) {
+  if (points.length <= capacity) return points
+  const samples: ContextTimelinePoint[] = []
+  for (let i = 0; i < capacity; i++) {
+    const from = Math.floor(i * points.length / capacity)
+    const end = Math.floor((i + 1) * points.length / capacity)
+    let sample = points[end - 1]!
+    if (!cumulative) {
+      for (let j = from; j < end - 1; j++) {
+        if (points[j]!.tokens > sample.tokens) sample = points[j]!
+      }
+    }
+    samples.push(sample)
+  }
+  return samples
 }
 
 export type ContextRole = 'user' | 'assistant' | 'tool' | 'other'

@@ -486,7 +486,7 @@
   .settings-select option::checkmark {
     order: 1;
     margin-left: auto;
-    color: var(--accent);
+    color: var(--accent-text);
   }
 }
 
@@ -831,7 +831,7 @@
 }
 
 .appearance-text-btn--reset:hover {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 /* ------------------------------------------------------------------ *
@@ -1092,7 +1092,7 @@
 
 .settings-picker__check {
   flex: 0 0 auto;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .popover.settings-picker__popover {

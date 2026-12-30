@@ -423,6 +423,7 @@ export function ImChannelSettings() {
       setCreateForm({ botId: '', botSecret: '' })
       return
     }
+    setCreateKind(null)
     // WeChat and Feishu are both bound by scanning: create the waiting channel
     // at once so its QR flow starts while the reader is looking at it.
     setBusy(true)
@@ -479,8 +480,11 @@ export function ImChannelSettings() {
     }
   }
 
-  const saveCredentials = async (status: ImChannelStatus, values: { appId?: string; appSecret?: string; botId?: string; botSecret?: string }) => {
-    if (busy) return
+  const saveCredentials = async (
+    status: ImChannelStatus,
+    values: { appId?: string; appSecret?: string; botId?: string; botSecret?: string }
+  ): Promise<boolean> => {
+    if (busy) return false
     setBusy(true)
     setError('')
     try {
@@ -491,8 +495,10 @@ export function ImChannelSettings() {
           : { ...config, wecom: { ...config.wecom!, botId: values.botId?.trim() ?? config.wecom!.botId, botSecret: values.botSecret?.trim() ?? '' } }
       )
       setChannels(next)
+      return true
     } catch (cause) {
       setError(errorTextOr(cause, t('Could not save the channel')))
+      return false
     } finally {
       setBusy(false)
     }
@@ -554,6 +560,7 @@ export function ImChannelSettings() {
                 data-selected={selected?.id === channel.id || undefined}
                 aria-current={selected?.id === channel.id ? 'true' : undefined}
                 onClick={() => {
+                  setCreateKind(null)
                   setSelectedId(channel.id)
                   setConfirmRemove('')
                   setConfirmRebind(false)
@@ -838,7 +845,7 @@ export function ImChannelSettings() {
                     ) : null}
                   </>
                 ) : (
-                  <ConnectionDetails status={selected} busy={busy} onSave={saveCredentials} />
+                  <ConnectionDetails key={selected.id} status={selected} busy={busy} onSave={saveCredentials} />
                 )}
               </section>
 
@@ -846,7 +853,7 @@ export function ImChannelSettings() {
                 <details className="im-bot-details">
                   <summary>{t('Use an existing Feishu app')}</summary>
                   <div className="im-bot-section">
-                    <ConnectionDetails status={selected} busy={busy} onSave={saveCredentials} />
+                    <ConnectionDetails key={selected.id} status={selected} busy={busy} onSave={saveCredentials} />
                   </div>
                 </details>
               ) : null}
@@ -1089,7 +1096,7 @@ function FeishuBinding({
           <strong>{t('Bound')}</strong>
           <span className="im-bot-row__desc">
             {status.feishu?.appId
-              ? t('App ID: {appId}').replace('{appId}', status.feishu.appId)
+              ? t('App ID: {appId}').replace('{appId}', () => status.feishu?.appId ?? '')
               : t('Messages from this bot are delivered to its conversation.')}
           </span>
         </div>
@@ -1141,7 +1148,7 @@ function ConnectionDetails({
 }: {
   status: ImChannelStatus
   busy: boolean
-  onSave: (status: ImChannelStatus, values: { appId?: string; appSecret?: string; botId?: string; botSecret?: string }) => Promise<void>
+  onSave: (status: ImChannelStatus, values: { appId?: string; appSecret?: string; botId?: string; botSecret?: string }) => Promise<boolean>
 }) {
   const t = useT()
   const [appId, setAppId] = useState(status.feishu?.appId ?? '')
@@ -1196,7 +1203,14 @@ function ConnectionDetails({
           type="button"
           className="btn btn--sm"
           disabled={busy}
-          onClick={() => void onSave(status, { appId, appSecret, botId, botSecret })}
+          onClick={() => {
+            void onSave(status, { appId, appSecret, botId, botSecret }).then((saved) => {
+              if (saved) {
+                setAppSecret('')
+                setBotSecret('')
+              }
+            })
+          }}
         >
           {t('Save')}
         </button>

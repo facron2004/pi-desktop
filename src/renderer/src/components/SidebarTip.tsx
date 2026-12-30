@@ -557,11 +557,14 @@ export function SidebarTip({
     }
 
     place()
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(place) : null
+    observer?.observe(panel)
     // A card that stayed put while its row scrolled away would point at
     // nothing, so it follows the row while visible and dismisses once clipped.
     window.addEventListener('resize', place)
     window.addEventListener('scroll', place, true)
     return () => {
+      observer?.disconnect()
       window.removeEventListener('resize', place)
       window.removeEventListener('scroll', place, true)
     }

@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import {
   AlertTriangle,
   Check,
@@ -696,7 +697,7 @@ function MarketplaceDetailDialog({
     }
   }
 
-  return (
+  return createPortal(
     <div className="modal-layer" onMouseDown={onClose}>
       <div
         ref={dialogRef}
@@ -957,7 +958,8 @@ function MarketplaceDetailDialog({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   )
 }
 
@@ -1087,7 +1089,7 @@ export function Marketplace() {
           showToast(
             'error',
             t('Could not load more packages'),
-            truncateOutput(describeMarketplaceError(errorMessage(cause)))
+            truncateOutput(t(describeMarketplaceError(errorMessage(cause))))
           )
         } else {
           setError(describeMarketplaceError(errorMessage(cause)))
@@ -1095,9 +1097,7 @@ export function Marketplace() {
         }
         return 'error'
       } finally {
-        // Even a discarded append owns the flag it raised; a newer request
-        // never starts its own append before this one settles.
-        if (append) setLoadingMore(false)
+        if (append && seq === requestSeq.current) setLoadingMore(false)
       }
       return 'ok'
     },
@@ -1349,10 +1349,14 @@ export function Marketplace() {
       void openFolder(entry.id)
         .then((result) => {
           if (result.ok) return
-          showToast('error', t('Could not open the package folder'), result.output)
+          showToast(
+            'error',
+            t('Could not open the package folder'),
+            result.output ? t(result.output) : undefined
+          )
         })
         .catch((error: unknown) => {
-          showToast('error', t('Could not open the package folder'), errorText(error))
+          showToast('error', t('Could not open the package folder'), t(errorText(error)))
         })
     },
     [showToast, t]
@@ -1491,7 +1495,7 @@ export function Marketplace() {
       {toast.tone === 'success' ? <Check size={15} /> : <AlertTriangle size={15} />}
       <div className="marketplace-toast__body">
         <strong>{toast.title}</strong>
-        {toast.note ? <span>{toast.note}</span> : null}
+        {toast.note ? <span>{toast.tone === 'error' ? t(toast.note) : toast.note}</span> : null}
       </div>
       {toast.openPath ? (
         <button
@@ -1504,10 +1508,10 @@ export function Marketplace() {
               .openPath(target)
               .then((failure) => {
                 if (!failure) return
-                showToast('error', t('Could not open the created file'), failure)
+                showToast('error', t('Could not open the created file'), t(failure))
               })
               .catch((error: unknown) => {
-                showToast('error', t('Could not open the created file'), errorText(error))
+                showToast('error', t('Could not open the created file'), t(errorText(error)))
               })
           }}
         >
@@ -1560,7 +1564,7 @@ export function Marketplace() {
                     ? t('Refreshing…')
                     : canRefresh
                       ? updatedLabel
-                        ? t('Updated {time}').replace('{time}', updatedLabel)
+                        ? t('Updated {time}').replace('{time}', () => updatedLabel)
                         : t('Refresh')
                       : t('The marketplace is not available in this build.')
                 }
@@ -1634,6 +1638,7 @@ export function Marketplace() {
                 placeholder={searchLabel}
                 onChange={(event) => setQuery(event.target.value)}
                 onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
                   // The native cancel of a controlled search field never reaches
                   // React's state: Escape has to clear it here or the old query
                   // is painted straight back.
@@ -1780,7 +1785,7 @@ export function Marketplace() {
 
       {pendingInstall ? (
         <ConfirmDialog
-          title={t('Install {name}?').replace('{name}', pendingInstall.name)}
+          title={t('Install {name}?').replace('{name}', () => pendingInstall.name)}
           body={t(
             'Third-party plugins and skills run with full system permissions. Only install sources you trust.'
           )}

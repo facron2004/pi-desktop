@@ -291,3 +291,27 @@ test('thinking styles keep the compact paragraph rhythm, gutter rule and ellipsi
   assert.match(blockOf('.thinking__code'), /font-family: var\(--font-mono\);/)
   assert.match(blockOf('.thinking__strong'), /color: var\(--text-secondary\);/)
 })
+
+test('createThinkingSplitter matches splitThinkingParagraphs when punctuation lands right at wrapStart + THINKING_WRAP_MAX_CHARS', () => {
+  // Place punctuation at index 300 (wrapStart + THINKING_WRAP_MAX_CHARS) followed
+  // by leading whitespace before the next chunk, across multiple punctuation types.
+  for (const [label, punct, sep] of [
+    ['period + single space', '.', ' '],
+    ['exclamation + multiple spaces', '!', '   '],
+    ['comma + space', ',', ' '],
+    ['fullwidth comma + newline', '，', '\n ']
+  ] as const) {
+    const first = 'a'.repeat(THINKING_WRAP_MAX_CHARS) + punct
+    const second = 'b'.repeat(THINKING_WRAP_MAX_CHARS) + '!'
+    const third = 'c'.repeat(180) + '.'
+    const text = `${first}${sep}${second} ${third}`
+    const splitter = createThinkingSplitter()
+    for (let budget = 0; budget <= text.length; budget += 1) {
+      assert.deepEqual(
+        splitter.advance([text], budget),
+        splitThinkingParagraphs(text.slice(0, budget)),
+        `${label}: diverged from splitThinkingParagraphs at budget ${budget}`
+      )
+    }
+  }
+})

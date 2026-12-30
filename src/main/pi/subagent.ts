@@ -324,17 +324,31 @@ async function runWithSubagentSlot(defaultCwd, params, task, cwd, signal, onUpda
     if (signal) signal.removeEventListener('abort', abortQueue);
     const remainingTimeout = Math.max(1, params.timeoutMs - Math.ceil(elapsed));
     // A worktree is created only after the task owns a slot, so a cancelled
-    // queue never leaves one behind. The child cwd is the worktree path, still
-    // verified by safeWorkingDirectory against the project root.
+    // queue never leaves one behind. The child cwd is the worktree path (plus
+    // any requested relative subdirectory inside the project), still verified
+    // by safeWorkingDirectory against the project root.
     let worktree = null;
     let childCwd = cwd;
     if (params.worktree) {
+      const validatedCwd = safeWorkingDirectory(defaultCwd, cwd);
+      if (!validatedCwd) {
+        return queuedTaskResult(defaultCwd, params, task, cwd, 'failed',
+          'Subagent working directory must be an existing folder inside the current project.');
+      }
+      const requestedSubdir = path.relative(realpathSync(defaultCwd), validatedCwd);
       const created = await createWorktree(defaultCwd);
       if (created.error) {
         return queuedTaskResult(defaultCwd, params, task, cwd, 'failed', created.error);
       }
       worktree = created;
-      childCwd = path.relative(defaultCwd, created.path);
+      const worktreeSubdir = path.join(created.repoSubdir || '', requestedSubdir);
+      const resolvedInWorktree = safeWorkingDirectory(created.path, worktreeSubdir || undefined);
+      if (!resolvedInWorktree) {
+        await finalizeWorktree(worktree, defaultCwd).catch(() => {});
+        return queuedTaskResult(defaultCwd, params, task, cwd, 'failed',
+          'Subagent working directory does not exist inside the isolated git worktree.');
+      }
+      childCwd = path.relative(defaultCwd, resolvedInWorktree);
     }
     const result = await runSubagent(defaultCwd, { ...params, timeoutMs: remainingTimeout }, task, childCwd, signal, onUpdate, ctx);
     if (worktree) {
@@ -832,7 +846,17 @@ async function createWorktree(defaultCwd) {
   } catch {
     // A missing info/exclude only costs a noisy git status, not isolation.
   }
-  return { name, branch, path: worktreePath };
+  const top = await runGit(['rev-parse', '--show-toplevel'], defaultCwd);
+  let repoSubdir = '';
+  if (top.ok && top.stdout.trim()) {
+    try {
+      const relative = path.relative(realpathSync(top.stdout.trim()), realpathSync(defaultCwd));
+      if (relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)) {
+        repoSubdir = relative;
+      }
+    } catch {}
+  }
+  return { name, branch, path: worktreePath, repoSubdir };
 }
 
 function resolvesInside(root, candidate) {
@@ -1264,12 +1288,16 @@ function runSubagentOnce(defaultCwd, params, task, cwd, signal, onUpdate, ctx) {
     const promptFile = built.promptFile;
     let child;
     try {
-      const childEnv = process.platform !== 'win32' && typeof process.pid === 'number' && process.pid > 1
-        ? { ...process.env, PI_DESKTOP_WATCH_PARENT_PID: String(process.pid) }
-        : undefined;
+      const childEnv = { ...process.env };
+      for (const key of Object.keys(childEnv)) {
+        if (/^PI_DESKTOP_(?:BROWSER|SCHEDULE)_BRIDGE_/i.test(key)) delete childEnv[key];
+      }
+      if (process.platform !== 'win32' && typeof process.pid === 'number' && process.pid > 1) {
+        childEnv.PI_DESKTOP_WATCH_PARENT_PID = String(process.pid);
+      }
       child = spawn(invocation.command, invocation.args, {
         cwd: workingDirectory,
-        ...(childEnv ? { env: childEnv } : {}),
+        env: childEnv,
         shell: false,
         stdio: ['pipe', 'pipe', 'pipe'],
         detached: process.platform !== 'win32',
@@ -1466,7 +1494,15 @@ function runSubagentOnce(defaultCwd, params, task, cwd, signal, onUpdate, ctx) {
                 activeEditorToken = token;
                 try {
                   ctx.ui.setStatus(SUBAGENT_EDITOR_PENDING_STATUS_KEY, token);
-                  value = await ctx.ui.editor(event.title || '', event.prefill || '');
+                  value = await new Promise((resolve, reject) => {
+                    if (uiAbortController.signal.aborted) { resolve(undefined); return; }
+                    const onAbort = () => resolve(undefined);
+                    uiAbortController.signal.addEventListener('abort', onAbort, { once: true });
+                    Promise.resolve(ctx.ui.editor(event.title || '', event.prefill || '')).then(
+                      result => { uiAbortController.signal.removeEventListener('abort', onAbort); resolve(result); },
+                      error => { uiAbortController.signal.removeEventListener('abort', onAbort); reject(error); }
+                    );
+                  });
                 } finally {
                   try { ctx.ui.setStatus(SUBAGENT_EDITOR_PENDING_STATUS_KEY, undefined); } catch {}
                   if (activeEditorToken === token) activeEditorToken = undefined;

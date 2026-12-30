@@ -682,10 +682,11 @@
   margin-top: 4px;
 }
 
-/* The route's chunk did not arrive: a sentence and the one way out. The grid
+/* The route's chunk did not arrive: a sentence and the ways out. The grid
    would centre the two on one line, so the failure stacks them. */
 .m-view-loading--failed {
   grid-template-rows: auto auto;
+  align-content: center;
   gap: 12px;
   padding: 24px;
   color: var(--m-text);
@@ -694,6 +695,13 @@
 
 .m-view-loading--failed p {
   margin: 0;
+}
+
+.m-view-loading__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
 }
 
 .m-view-loading__spin {

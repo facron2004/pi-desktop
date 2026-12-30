@@ -19,9 +19,13 @@ import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { test } from 'node:test'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server.browser'
 import { formatDuration, formatRelative, previewLine, remoteToolStatusLabel, shouldClearSubmittedMessage, toolLabel } from '../src/remote/src/lib/format'
 import { formatRoute, HOME_ROUTE, parentRoute, parseRoute, routeEquals } from '../src/remote/src/lib/route'
-import { ApiError } from '../src/remote/src/lib/api'
+import { ApiError, openEventStream } from '../src/remote/src/lib/api'
+import { clearListMemory, readListMemory, rememberList } from '../src/remote/src/lib/list-memory'
+import { DialogCard } from '../src/remote/src/components/DialogCard'
 import {
   CONNECTION_LABEL,
   connectionTone,
@@ -513,10 +517,11 @@ test('the phone paints a sent message before the wire answers, then lets the ech
   const store = read('src/remote/src/lib/store.ts')
   const stream = read('src/remote/src/lib/use-conversation.ts')
   // The bubble is a draft-side projection of the send, not a second transcript:
-  // it is cleared by Pi's own echo or by the 20-second safety clock.
+  // it is cleared by Pi's own echo or by the 20-second safety clock using the
+  // exact timestamp captured once before patching.
   assert.match(
     store,
-    /pendingUser:\s*\{ text: trimmed, at: Date\.now\(\), \.\.\.\(images\.length \? \{ images \} : \{\}\) \}/
+    /const at = Date\.now\(\)\s*\n\s*get\(\)\.patchConversation\(key, \{\s*\n\s*sending: true,\s*\n\s*error: '',\s*\n\s*pendingUser: \{ text: trimmed, at, \.\.\.\(images\.length \? \{ images \} : \{\}\) \}/
   )
   assert.match(store, /if \(current\?\.at === at\) get\(\)\.patchConversation\(key, \{ pendingUser: null \}\)\s*\}, 20_000\)/)
   assert.match(store, /if \(shouldClearSubmittedMessage\(draft, text, trimmed\)\) get\(\)\.setDraft\(key, ''\)/)
@@ -1156,4 +1161,462 @@ test('remote store avoids reverting desktop models on sendMessage, clears stale 
 
   // Live SSE stream applies remote_session_model immediately.
   assert.match(conv, /event\.type === 'remote_session_model'/)
+})
+
+/* ------------------------------------------------------------------ *
+ * P1 & P2 remote-client regression suite
+ * ------------------------------------------------------------------ */
+
+function createMemoryStorage(): Storage {
+  const data = new Map<string, string>()
+  return {
+    get length() {
+      return data.size
+    },
+    clear() {
+      data.clear()
+    },
+    getItem(key: string) {
+      return data.has(key) ? data.get(key)! : null
+    },
+    key(index: number) {
+      return [...data.keys()][index] ?? null
+    },
+    removeItem(key: string) {
+      data.delete(key)
+    },
+    setItem(key: string, value: string) {
+      data.set(key, String(value))
+    }
+  }
+}
+
+function createFakeWindow(initialHash: string) {
+  let hash = initialHash
+  let historyState: unknown = null
+  let backCalls = 0
+  const replaceCalls: { state: unknown; url: string }[] = []
+  const pushCalls: { state: unknown; url: string }[] = []
+  const fakeWindow = {
+    location: {
+      pathname: '/',
+      search: '',
+      host: '192.168.1.5:7317',
+      protocol: 'http:',
+      get hash() {
+        return hash
+      },
+      set hash(value: string) {
+        hash = value
+      }
+    },
+    history: {
+      get state() {
+        return historyState
+      },
+      replaceState(state: unknown, _title: string, url?: string | URL | null) {
+        historyState = state
+        const next = String(url ?? '')
+        const idx = next.indexOf('#')
+        hash = idx >= 0 ? next.slice(idx) : ''
+        replaceCalls.push({ state, url: next })
+      },
+      pushState(state: unknown, _title: string, url?: string | URL | null) {
+        historyState = state
+        const next = String(url ?? '')
+        const idx = next.indexOf('#')
+        hash = idx >= 0 ? next.slice(idx) : ''
+        pushCalls.push({ state, url: next })
+      },
+      back() {
+        backCalls += 1
+      }
+    }
+  }
+  return {
+    fakeWindow,
+    get backCalls() {
+      return backCalls
+    },
+    replaceCalls,
+    pushCalls
+  }
+}
+
+test('navigate with replace clears history state so standalone PWA back never traps on ProjectView', () => {
+  const savedState = useAppStore.getState()
+  const savedWindow = globalThis.window
+  const savedStorage = globalThis.localStorage
+  const env = createFakeWindow('#/p/w1/s/s1')
+  try {
+    ;(globalThis as unknown as { window: unknown }).window = env.fakeWindow
+    ;(globalThis as unknown as { localStorage: unknown }).localStorage = createMemoryStorage()
+    useAppStore.setState({
+      token: 'tok-back',
+      route: { view: 'conversation', workspaceId: 'w1', sessionId: 's1' },
+      sheet: null
+    })
+
+    // Cold launch has no history.state: Back replaces with ProjectView and
+    // must keep history.state null (no fake piFrom pointing back at ConversationView).
+    useAppStore.getState().goBack()
+    assert.deepEqual(useAppStore.getState().route, { view: 'project', workspaceId: 'w1' })
+    assert.equal(env.backCalls, 0)
+    assert.equal(env.fakeWindow.history.state, null)
+
+    // Second Back from ProjectView replaces with HomeView instead of calling history.back().
+    useAppStore.getState().goBack()
+    assert.deepEqual(useAppStore.getState().route, HOME_ROUTE)
+    assert.equal(env.backCalls, 0)
+    assert.equal(env.fakeWindow.history.state, null)
+
+    // Genuine push DOES stamp piFrom so Back pops via history.back().
+    useAppStore.getState().openProject('w1')
+    assert.deepEqual(env.fakeWindow.history.state, { piFrom: '#/' })
+    useAppStore.getState().goBack()
+    assert.equal(env.backCalls, 1)
+  } finally {
+    ;(globalThis as unknown as { window: unknown }).window = savedWindow
+    ;(globalThis as unknown as { localStorage: unknown }).localStorage = savedStorage
+    useAppStore.setState(savedState)
+  }
+})
+
+test('boot retains #pair secret until loadAccount validates token and auto-pairs on 401', async () => {
+  const savedState = useAppStore.getState()
+  const savedWindow = globalThis.window
+  const savedStorage = globalThis.localStorage
+  const savedFetch = globalThis.fetch
+  const memStorage = createMemoryStorage()
+  memStorage.setItem('pi-remote.token', 'revoked-token')
+  const env = createFakeWindow('#pair=fresh-secret-xyz')
+  const pairBodies: unknown[] = []
+
+  try {
+    ;(globalThis as unknown as { window: unknown }).window = env.fakeWindow
+    ;(globalThis as unknown as { localStorage: unknown }).localStorage = memStorage
+    globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+      const url = String(input)
+      const headers = new Headers(init?.headers)
+      const auth = headers.get('Authorization')
+      if (url === '/api/pair') {
+        pairBodies.push(JSON.parse(String(init?.body ?? '{}')))
+        return jsonResponse({
+          accessToken: 'repaired-token',
+          device: { id: 'd1', name: 'Phone', pairedAt: 1, lastSeenAt: 1 }
+        })
+      }
+      if (auth === 'Bearer revoked-token') {
+        return jsonResponse({ error: 'This phone is no longer paired with Pi Desktop.' }, { status: 401 })
+      }
+      if (url === '/api/status') {
+        return jsonResponse({
+          name: 'Pi Desktop',
+          version: '1.0.0',
+          network: 'lan',
+          pairedDevices: 1,
+          device: { id: 'd1', name: 'Phone', pairedAt: 1, lastSeenAt: 1 }
+        })
+      }
+      if (url === '/api/home') {
+        return jsonResponse({
+          workspaces: [{ id: 'w1', name: 'App' }],
+          sessions: { w1: [] },
+          activity: { checkedAt: 1, runs: [], workspaces: [] }
+        })
+      }
+      if (url === '/api/models') {
+        return jsonResponse({ models: [], defaultModel: null, defaultThinkingLevel: 'default' })
+      }
+      return jsonResponse({ error: 'not found' }, { status: 404 })
+    }) as typeof fetch
+
+    useAppStore.setState({ booted: false, token: 'revoked-token', pairing: false })
+    await useAppStore.getState().boot()
+
+    // Secret was stripped from URL on boot, yet retained and auto-paired after 401.
+    assert.equal(env.fakeWindow.location.hash, '#/')
+    assert.equal(pairBodies.length, 1)
+    assert.equal((pairBodies[0] as { secret?: string }).secret, 'fresh-secret-xyz')
+    assert.equal(useAppStore.getState().token, 'repaired-token')
+    assert.equal(useAppStore.getState().connection, 'online')
+  } finally {
+    globalThis.fetch = savedFetch
+    ;(globalThis as unknown as { window: unknown }).window = savedWindow
+    ;(globalThis as unknown as { localStorage: unknown }).localStorage = savedStorage
+    useAppStore.setState(savedState)
+  }
+})
+
+test('live conversation refresh advances seenAt when visible and markConversationRead never regresses', async () => {
+  const savedState = useAppStore.getState()
+  const savedFetch = globalThis.fetch
+  const savedStorage = globalThis.localStorage
+  try {
+    ;(globalThis as unknown as { localStorage: unknown }).localStorage = createMemoryStorage()
+    globalThis.fetch = (async (input: unknown) => {
+      if (String(input) === '/api/workspaces/w1/sessions') {
+        return jsonResponse({
+          sessions: [{ id: 's1', preview: 'updated', updatedAt: 50_000, messageCount: 2, isRunning: false }]
+        })
+      }
+      return jsonResponse({ error: 'not found' }, { status: 404 })
+    }) as typeof fetch
+
+    useAppStore.setState({
+      token: 'tok-seen',
+      route: { view: 'conversation', workspaceId: 'w1', sessionId: 's1' },
+      sessions: {
+        w1: [{ id: 's1', preview: 'old', updatedAt: 10_000, messageCount: 1, isRunning: false }]
+      },
+      seenAt: { 'w1/s1': 10_000 }
+    })
+
+    await useAppStore.getState().loadSessions('w1')
+    assert.equal(useAppStore.getState().seenAt['w1/s1'], 50_000)
+    assert.equal(
+      isSessionUnread(useAppStore.getState().sessions.w1![0]!, useAppStore.getState().seenAt, 'w1'),
+      false
+    )
+
+    // Calling markConversationRead when an older row timestamp is in state must not regress seenAt.
+    useAppStore.setState({
+      sessions: {
+        w1: [{ id: 's1', preview: 'old', updatedAt: 10_000, messageCount: 1, isRunning: false }]
+      }
+    })
+    useAppStore.getState().markConversationRead('w1', 's1')
+    assert.equal(useAppStore.getState().seenAt['w1/s1'], 50_000)
+  } finally {
+    globalThis.fetch = savedFetch
+    ;(globalThis as unknown as { localStorage: unknown }).localStorage = savedStorage
+    useAppStore.setState(savedState)
+  }
+})
+
+test('openEventStream converts TimeoutError and network failures into status-0 ApiError', async () => {
+  const savedFetch = globalThis.fetch
+  try {
+    globalThis.fetch = (async () => {
+      throw new DOMException('The stream did not answer.', 'TimeoutError')
+    }) as typeof fetch
+    const ac1 = new AbortController()
+    await assert.rejects(
+      () => openEventStream('tok', 'w1', 's1', ac1.signal),
+      (err: unknown) =>
+        err instanceof ApiError && err.status === 0 && err.message === '实时更新没有响应，正在重试。'
+    )
+
+    globalThis.fetch = (async () => {
+      throw new TypeError('Failed to fetch')
+    }) as typeof fetch
+    const ac2 = new AbortController()
+    await assert.rejects(
+      () => openEventStream('tok', 'w1', 's1', ac2.signal),
+      (err: unknown) => err instanceof ApiError && err.status === 0
+    )
+  } finally {
+    globalThis.fetch = savedFetch
+  }
+})
+
+test('syncRouteFromLocation closes open sheets, unpair clears seenAt/sessionsTruncated/listMemory, and reload clears gone', () => {
+  const savedState = useAppStore.getState()
+  const savedWindow = globalThis.window
+  const savedStorage = globalThis.localStorage
+  const env = createFakeWindow('#/p/w1')
+  try {
+    ;(globalThis as unknown as { window: unknown }).window = env.fakeWindow
+    ;(globalThis as unknown as { localStorage: unknown }).localStorage = createMemoryStorage()
+    rememberList('project:w1', { query: 'abc', scrollTop: 120 })
+    useAppStore.setState({
+      token: 'tok-sheet',
+      route: { view: 'conversation', workspaceId: 'w1', sessionId: 's1' },
+      sheet: 'session-actions',
+      seenAt: { 'w1/s1': 1234 },
+      sessionsTruncated: { w1: true }
+    })
+
+    // Browser Back closes the open sheet so SessionActionsSheet cannot be stranded.
+    useAppStore.getState().syncRouteFromLocation()
+    assert.deepEqual(useAppStore.getState().route, { view: 'project', workspaceId: 'w1' })
+    assert.equal(useAppStore.getState().sheet, null)
+
+    // reloadConversation clears the `gone` flag.
+    useAppStore.getState().ensureConversation('w1/s1')
+    useAppStore.getState().patchConversation('w1/s1', { gone: true, error: '这个对话已经不存在了。' })
+    useAppStore.getState().reloadConversation('w1', 's1')
+    assert.equal(useAppStore.getState().conversations['w1/s1']?.gone, false)
+
+    // unpair resets seenAt, sessionsTruncated, and list memory.
+    useAppStore.getState().unpair()
+    assert.deepEqual(useAppStore.getState().seenAt, {})
+    assert.deepEqual(useAppStore.getState().sessionsTruncated, {})
+    assert.deepEqual(readListMemory('project:w1'), { query: '', scrollTop: 0 })
+  } finally {
+    clearListMemory()
+    ;(globalThis as unknown as { window: unknown }).window = savedWindow
+    ;(globalThis as unknown as { localStorage: unknown }).localStorage = savedStorage
+    useAppStore.setState(savedState)
+  }
+})
+
+test('refreshHome ignores stale 401 after re-pair and offline recovery re-fetches status and models', async () => {
+  const savedState = useAppStore.getState()
+  const savedFetch = globalThis.fetch
+  const savedStorage = globalThis.localStorage
+  try {
+    ;(globalThis as unknown as { localStorage: unknown }).localStorage = createMemoryStorage()
+    let releaseStaleHome: () => void = () => {}
+    globalThis.fetch = ((input: unknown) => {
+      if (String(input) === '/api/home') {
+        return new Promise((resolve) => {
+          releaseStaleHome = () => resolve(jsonResponse({ error: 'unauthorized' }, { status: 401 }))
+        })
+      }
+      return Promise.resolve(jsonResponse({ error: 'not found' }, { status: 404 }))
+    }) as typeof fetch
+
+    useAppStore.setState({ token: 'old-token', connection: 'online' })
+    const inFlight = useAppStore.getState().refreshHome()
+    // Re-paired with a fresh token before the stale request rejects with 401.
+    useAppStore.setState({ token: 'fresh-token' })
+    releaseStaleHome()
+    await inFlight
+    assert.equal(useAppStore.getState().token, 'fresh-token', 'stale refreshHome 401 must not unpair the new token')
+
+    // Offline boot followed by activity recovery re-fetches /api/status and /api/models.
+    let online = false
+    const seenUrls: string[] = []
+    globalThis.fetch = (async (input: unknown) => {
+      const url = String(input)
+      seenUrls.push(url)
+      if (!online) throw new TypeError('offline')
+      if (url === '/api/activity') {
+        return jsonResponse({ checkedAt: 2, runs: [], workspaces: [] }, { etag: 'v9' })
+      }
+      if (url === '/api/status') {
+        return jsonResponse({
+          name: 'Pi Desktop',
+          version: '2.0.0',
+          network: 'lan',
+          pairedDevices: 2,
+          device: { id: 'd1', name: 'Phone', pairedAt: 1, lastSeenAt: 2 }
+        })
+      }
+      if (url === '/api/models') {
+        return jsonResponse({
+          models: [{ provider: 'anthropic', id: 'claude-sonnet-4', key: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', reasoning: true, thinkingLevels: ['off', 'high'] }],
+          defaultModel: 'anthropic/claude-sonnet-4',
+          defaultThinkingLevel: 'high'
+        })
+      }
+      if (url === '/api/home') {
+        return jsonResponse({
+          workspaces: [{ id: 'w1', name: 'App' }],
+          sessions: { w1: [] },
+          activity: { checkedAt: 2, runs: [], workspaces: [] }
+        })
+      }
+      return jsonResponse({ error: 'not found' }, { status: 404 })
+    }) as typeof fetch
+
+    useAppStore.setState({
+      token: 'offline-tok',
+      serverInfo: null,
+      models: [],
+      modelsLoaded: false,
+      modelsLoading: false,
+      workspaces: [{ id: 'w1', name: 'Cached' }],
+      workspacesError: '',
+      connection: 'connecting'
+    })
+    await useAppStore.getState().loadAccount()
+    await waitFor(() => !useAppStore.getState().modelsLoading)
+    assert.equal(useAppStore.getState().serverInfo, null)
+    assert.equal(useAppStore.getState().modelsLoaded, false)
+
+    online = true
+    await useAppStore.getState().refreshActivity()
+    await waitFor(() => useAppStore.getState().serverInfo !== null && useAppStore.getState().modelsLoaded)
+    assert.equal(useAppStore.getState().serverInfo?.version, '2.0.0')
+    assert.equal(useAppStore.getState().models.length, 1)
+    assert.ok(seenUrls.includes('/api/status'))
+    assert.ok(seenUrls.includes('/api/models'))
+  } finally {
+    globalThis.fetch = savedFetch
+    ;(globalThis as unknown as { localStorage: unknown }).localStorage = savedStorage
+    useAppStore.setState(savedState)
+  }
+})
+
+test('select DialogCard keeps custom answer input and Cancel usable when options are empty or omitted', () => {
+  for (const options of [undefined, [] as string[]]) {
+    const html = renderToStaticMarkup(
+      createElement(DialogCard, {
+        dialog: {
+          type: 'remote_dialog_request',
+          id: 'sel-no-opts',
+          method: 'select',
+          title: 'Choose',
+          ...(options !== undefined ? { options } : {})
+        },
+        busy: false,
+        onAnswer() {}
+      })
+    )
+    assert.match(html, /placeholder="或写下你的回答…"/)
+    assert.match(html, /class="m-dialog-card__cancel"/)
+    assert.doesNotMatch(html, /class="m-dialog-card__options"/)
+  }
+})
+
+test('P1/P2 UI guards hold across composers, drawer, sheets, viewport, lazyView, model pickers, and sw.js', () => {
+  const convView = read('src/remote/src/views/ConversationView.tsx')
+  const homeView = read('src/remote/src/views/HomeView.tsx')
+  const projView = read('src/remote/src/views/ProjectView.tsx')
+  const drawer = read('src/remote/src/components/ConversationDrawer.tsx')
+  const sheet = read('src/remote/src/components/Sheet.tsx')
+  const modelSheet = read('src/remote/src/components/ModelSheet.tsx')
+  const thinkingSheet = read('src/remote/src/components/ThinkingSheet.tsx')
+  const viewport = read('src/remote/src/lib/viewport.ts')
+  const lazy = read('src/remote/src/lib/lazy-view.tsx')
+  const sw = read('src/remote/public/sw.js')
+
+  // P1 #23-24: async attachment/send closures guard on active key and re-read store attachments.
+  assert.match(convView, /<ConversationDock key=\{key\}/)
+  assert.match(projView, /<ProjectComposer key=\{workspaceId\}/)
+  for (const view of [convView, homeView, projView]) {
+    assert.match(view, /const latest = loadAttachments\(targetKey\)/)
+    assert.match(view, /activeKeyRef\.current === targetKey/)
+  }
+
+  // P2: conversation views/sheets fall back to desktop defaults (never Home's new-chat prefs)
+  // and send { model: nextKey } / { thinkingLevel: level === 'default' ? null : level }.
+  assert.doesNotMatch(convView, /selectedModel|selectedThinkingLevel/)
+  assert.match(convView, /const activeModelKey = sessionModel\?\.model \?\? defaultModel/)
+  assert.match(convView, /const activeThinking = sessionModel\?\.thinkingLevel \?\? defaultThinkingLevel/)
+  assert.match(modelSheet, /inConversation \? sessionModel \?\? defaultModel : selectedModel/)
+  assert.match(modelSheet, /updateSessionModel\(route\.workspaceId, route\.sessionId, \{ model: nextKey \}\)/)
+  assert.match(thinkingSheet, /inConversation\s*\n\s*\? sessionState\?\.model \?\? defaultModel/)
+  assert.match(thinkingSheet, /inConversation\s*\n\s*\? sessionState\?\.thinkingLevel \?\? defaultThinkingLevel/)
+  assert.match(thinkingSheet, /thinkingLevel: level === 'default' \? null : level/)
+  assert.match(convView, /jumpingToBottom\.current = true/)
+
+  // P2: ConversationDrawer seeds collapsed state lazily and gates truncated fetch on seeded.
+  assert.match(drawer, /useState<\{ seeded: boolean; collapsed: Set<string> \}>\(\(\) => \{/)
+  assert.match(drawer, /if \(!seeded\) return/)
+  assert.match(drawer, /snapBackPanel\(\)/)
+  assert.match(sheet, /if \(state\?\.claimed\) snapBack\(\)/)
+
+  // P2: pinch-to-zoom viewport guard & lazyView Back/Reload actions.
+  assert.match(viewport, /viewport\.scale > 1\.01/)
+  assert.match(lazy, /window\.location\.reload\(\)/)
+  assert.match(lazy, /state\.goBack\(\)/)
+
+  // P2: sw.js versions/evicts hashed assets and wraps cache writes in event.waitUntil.
+  assert.match(sw, /ASSETS_CACHE = 'pi-remote-assets-v2'/)
+  assert.match(sw, /MAX_ASSET_ENTRIES/)
+  assert.match(sw, /pruneAssets\(/)
+  assert.match(sw, /event\.waitUntil\(\s*\n?\s*putAsset\(/)
 })

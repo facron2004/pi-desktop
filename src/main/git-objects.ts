@@ -25,6 +25,8 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 const MAX_OBJECT_BYTES = 8 * 1024 * 1024
 /** How long an idle helper is kept before it is stopped. */
 const IDLE_MS = 60_000
+/** How long one object reply may take before a stalled child is killed. */
+const REPLY_TIMEOUT_MS = 10_000
 /** A reply header longer than this is not the batch protocol. */
 const MAX_HEADER_BYTES = 4096
 
@@ -141,6 +143,8 @@ function takeBytes(helper: Helper, count: number): Buffer {
 function stopHelper(helper: Helper, reason = 'the helper stopped'): void {
   if (helper.closed) return
   helper.closed = true
+  helper.chunks = []
+  helper.buffered = 0
   if (helper.idle) clearTimeout(helper.idle)
   helper.idle = undefined
   if (helpers.get(helper.key) === helper) helpers.delete(helper.key)
@@ -223,7 +227,13 @@ function request(helper: Helper, spec: string): Promise<GitObjectRead> {
         resolve({ buffer: null, unavailable: 'the helper stopped' })
         return
       }
-      helper.pending = (reading) => {
+      const timer = setTimeout(() => {
+        if (helper.pending !== onReply) return
+        stopHelper(helper, 'the helper timed out')
+      }, REPLY_TIMEOUT_MS)
+      timer.unref?.()
+      const onReply = (reading: GitObjectRead): void => {
+        clearTimeout(timer)
         if (reading.unavailable) helperFallbacks += 1
         else if (reading.buffer) {
           helperReads += 1
@@ -232,6 +242,7 @@ function request(helper: Helper, spec: string): Promise<GitObjectRead> {
         resolve(reading)
         pump(helper)
       }
+      helper.pending = onReply
       try {
         helper.child.stdin.write(`${spec}\n`)
       } catch {
@@ -272,6 +283,9 @@ function startHelper(key: string, root: string): Helper | undefined {
     helper.buffered += chunk.length
     drain(helper)
   })
+  child.stdin.on('error', () => stopHelper(helper))
+  child.stdout.on('error', () => stopHelper(helper))
+  child.stderr.on('error', () => stopHelper(helper))
   child.on('error', () => stopHelper(helper))
   child.on('exit', () => stopHelper(helper))
   // stderr is diagnostics, not protocol; drain it so a full pipe cannot stall.

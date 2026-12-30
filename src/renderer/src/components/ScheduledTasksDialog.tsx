@@ -306,6 +306,7 @@ export function ScheduledTasksDialog() {
     setDraft(null)
     setDraftBase('')
     setConfirmingDelete(false)
+    setBlockedSwitch(null)
   }, [tasks, selectedTaskId, loading, manualOpen])
 
   // An untouched detail follows a task another window just changed; a dirty
@@ -359,6 +360,7 @@ export function ScheduledTasksDialog() {
     setDraft(base)
     setDraftBase(formKey(base))
     setConfirmingDelete(false)
+    setBlockedSwitch(null)
     setError('')
   }
 
@@ -370,6 +372,7 @@ export function ScheduledTasksDialog() {
     setDraft(base)
     setDraftBase(formKey(base))
     setConfirmingDelete(false)
+    setBlockedSwitch(null)
     setError('')
     // The pane mounts after this state commits; the next keystroke belongs in
     // the name field, not on the button that opened the form.
@@ -616,6 +619,7 @@ export function ScheduledTasksDialog() {
   }
 
   const discardDraft = () => {
+    setBlockedSwitch(null)
     if (manualOpen) {
       closeDetail()
       return
@@ -690,7 +694,7 @@ export function ScheduledTasksDialog() {
         const rightTime = right.nextRunAt ?? Number.POSITIVE_INFINITY
         return leftTime - rightTime
       })
-  }, [tasks, statusFilter, search, workspaces])
+  }, [tasks, statusFilter, search, workspaces, now, t])
 
   const emptyMessage = tasks.length === 0
     ? t('No scheduled tasks yet')
@@ -848,6 +852,7 @@ export function ScheduledTasksDialog() {
                   placeholder={t('Search scheduled tasks')}
                   onChange={(event) => setSearch(event.target.value)}
                   onKeyDown={(event) => {
+                    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
                     // A controlled `type="search"` field does not clear itself
                     // on Escape: the browser's native cancel never reaches the
                     // React state, so the old value is painted straight back.

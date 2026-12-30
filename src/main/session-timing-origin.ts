@@ -63,8 +63,12 @@ export async function readFileOriginTimingEntries(
       }
       return entries
     })()`)
+    // If the timeout wins the race, `finally` destroys the hidden window and
+    // Electron rejects the orphaned `executeJavaScript` promise. Attach a
+    // catch handler before racing so that late rejection is never unhandled.
+    const safeRead = read.catch(() => undefined)
     const entries = await Promise.race([
-      read,
+      safeRead,
       new Promise<undefined>((resolve) => {
         timer = setTimeout(() => resolve(undefined), READ_TIMEOUT_MS)
         ;(timer as unknown as { unref?: () => void }).unref?.()

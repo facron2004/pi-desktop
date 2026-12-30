@@ -108,12 +108,12 @@
 }
 
 .model-picker__row[data-selected='true'] .model-picker__row-name {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .model-picker__check {
   flex: 0 0 auto;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 /* Effort & Model Card ---------------------------------------------- */
@@ -165,7 +165,7 @@ button.effort-card__point:disabled {
   font-size: var(--text-lg);
   font-weight: 600;
   line-height: 1.2;
-  color: var(--accent);
+  color: var(--accent-text);
   letter-spacing: -0.01em;
   margin-bottom: 2px;
 }
@@ -535,7 +535,7 @@ button.effort-card__point:disabled {
 }
 
 .model-picker__reasoning-row[data-selected='true'] .model-picker__reasoning-level {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .model-picker__reasoning-hint {

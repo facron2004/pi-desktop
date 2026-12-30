@@ -230,25 +230,39 @@ for (const manager of ['npm', 'pnpm', 'yarn', 'bun']) {
 // without running anything, and a tree it was meant to dirty would stay clean.
 // The app's own process never carries it; dropping it here also keeps a check
 // honest when this extension itself is exercised from a test run.
-const checkEnv = { ...process.env };
-delete checkEnv.NODE_TEST_CONTEXT;
-
 function runCheck(command, cwd, signal) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, { cwd, shell: true, windowsHide: true, env: checkEnv,
+    const env = stripBridgeEnv(process.env);
+    delete env.NODE_TEST_CONTEXT;
+    const child = spawn(command, { cwd, shell: true, windowsHide: true, env,
       detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
     let tail = '';
     const append = chunk => { tail = (tail + chunk).slice(-3000); };
     child.stdout.on('data', append);
     child.stderr.on('data', append);
     let stopped = false;
+    let settled = false;
     const stop = () => { stopped = true; killProcessTree(child); };
     const timer = setTimeout(stop, DEFAULT_TIMEOUT_MS);
-    signal?.addEventListener('abort', stop, { once: true });
-    child.on('error', reject);
-    child.on('close', code => {
+    if (typeof timer.unref === 'function') timer.unref();
+    const cleanup = () => {
       clearTimeout(timer);
       signal?.removeEventListener('abort', stop);
+    };
+    if (signal) {
+      if (signal.aborted) stop();
+      else signal.addEventListener('abort', stop, { once: true });
+    }
+    child.on('error', error => {
+      cleanup();
+      if (settled) return;
+      settled = true;
+      reject(error);
+    });
+    child.on('close', code => {
+      cleanup();
+      if (settled) return;
+      settled = true;
       if (code !== 0 || stopped || signal?.aborted) reject(new Error('Check failed: ' + command + '\n' + tail));
       else resolve(command + ' passed.\n' + tail);
     });

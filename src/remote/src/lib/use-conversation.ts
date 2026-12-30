@@ -120,6 +120,8 @@ export function useConversationStream(
      * `readSnapshot` knows whether its answer may still settle the run.
      */
     let liveGeneration = 0
+    let snapshotSeq = 0
+    let snapshotController: AbortController | null = null
     let live = false
     let waking: (() => void) | null = null
     let streamController: AbortController | null = null
@@ -129,6 +131,11 @@ export function useConversationStream(
     beginStream(session)
 
     const isActive = () => !controller.signal.aborted && useAppStore.getState().token === token
+    const abortPendingSnapshot = () => {
+      snapshotSeq += 1
+      snapshotController?.abort()
+      snapshotController = null
+    }
     const patch = (next: Partial<ConversationState>) => {
       if (isActive()) useAppStore.getState().patchConversation(key, next)
     }
@@ -351,6 +358,7 @@ export function useConversationStream(
         ...runState,
         pendingUser: echoed ? null : pendingUser ?? null,
         loading: false,
+        gone: false,
         error: ''
       })
       if (snapshot.model !== undefined || snapshot.thinkingLevel !== undefined) {
@@ -369,12 +377,18 @@ export function useConversationStream(
       // than the answer, so the answer may replace the transcript but must not
       // settle the run the stream is speaking for.
       const generationAtRead = liveGeneration
+      snapshotController?.abort()
+      const readController = new AbortController()
+      snapshotController = readController
+      const seq = ++snapshotSeq
+      const forwardAbort = () => readController.abort()
+      controller.signal.addEventListener('abort', forwardAbort, { once: true })
       try {
-        const snapshot = await api.session(token, workspace, session, controller.signal)
-        if (!isActive()) return
+        const snapshot = await api.session(token, workspace, session, readController.signal)
+        if (!isActive() || readController.signal.aborted || seq !== snapshotSeq) return
         applySnapshot(snapshot, [], liveGeneration === generationAtRead)
       } catch (cause) {
-        if (controller.signal.aborted) return
+        if (controller.signal.aborted || readController.signal.aborted || seq !== snapshotSeq) return
         if (cause instanceof ApiError && cause.status === 401) {
           useAppStore.getState().unpair()
           return
@@ -386,6 +400,9 @@ export function useConversationStream(
           return
         }
         patch({ loading: false, error: cause instanceof Error ? cause.message : '无法加载对话。' })
+      } finally {
+        controller.signal.removeEventListener('abort', forwardAbort)
+        if (snapshotController === readController) snapshotController = null
       }
     }
 
@@ -418,6 +435,7 @@ export function useConversationStream(
 
     const consume = async () => {
       let connectedBefore = false
+      let fallbackSnapshotAttempted = false
       const carryOver: PiEvent[] = []
       while (!controller.signal.aborted) {
         const attempt = new AbortController()
@@ -426,7 +444,8 @@ export function useConversationStream(
         streamController = attempt
         forceReconnect = false
         let buffered: PiEvent[] | null = null
-        let snapshotHandled = false
+        let snapshotEndedWatch = false
+        let lastOffline = false
         try {
           const handle = await openEventStream(token, workspace, session, attempt.signal)
           if (!isActive() || attempt.signal.aborted) {
@@ -434,6 +453,9 @@ export function useConversationStream(
             if (!isActive()) return
             continue
           }
+          // Supersede any earlier fallback HTTP snapshot read so it cannot
+          // resolve later and overwrite this live attempt's state.
+          abortPendingSnapshot()
           const cancelReader = () => {
             void handle.reader.cancel().catch(() => {})
           }
@@ -497,18 +519,23 @@ export function useConversationStream(
               if (!isActive() || attempt.signal.aborted) return
               const events = buffered ?? []
               buffered = null
-              snapshotHandled = true
               applySnapshot(snapshot, events)
             })
             .catch((cause: unknown) => {
               if (!isActive() || attempt.signal.aborted) return
-              snapshotHandled = true
               if (cause instanceof ApiError && cause.status === 401) {
+                buffered = null
+                snapshotEndedWatch = true
+                attempt.abort()
                 useAppStore.getState().unpair()
                 return
               }
               if (cause instanceof ApiError && cause.status === 404) {
-                patch({ loading: false, error: GONE_MESSAGE, gone: true })
+                buffered = null
+                snapshotEndedWatch = true
+                attempt.abort()
+                patch({ stream: 'idle', loading: false, error: GONE_MESSAGE, gone: true })
+                useAppStore.getState().setConnection('online')
                 return
               }
               patch({
@@ -524,6 +551,7 @@ export function useConversationStream(
                 useAppStore.getState().setConversationItems(key, (items) =>
                   applyEventBatch(items, events.map((event) => ({ event, context: streamContext })))
                 )
+                for (const event of events) applyRuntimeState(event)
               }
             })
 
@@ -555,22 +583,27 @@ export function useConversationStream(
               buffered = null
             }
             const offline = !navigator.onLine || (cause instanceof ApiError && cause.status === 0)
+            lastOffline = offline
             patch({ stream: offline ? 'offline' : 'retrying', loading: false })
             useAppStore.getState().setConnection(offline ? 'offline' : 'reconnecting')
-            if (!connectedBefore && !snapshotHandled) {
+            if (!connectedBefore && !fallbackSnapshotAttempted) {
               // The stream could not be established at all; the transcript is
               // still readable over plain HTTP, so read it once instead of
               // showing an empty conversation.
+              fallbackSnapshotAttempted = true
               void readSnapshot()
             }
           }
         } finally {
+          attempt.abort()
           live = false
           controller.signal.removeEventListener('abort', abortAttempt)
           if (streamController === attempt) streamController = null
         }
-        if (controller.signal.aborted) return
-        patch({ stream: navigator.onLine ? 'retrying' : 'offline' })
+        if (controller.signal.aborted || snapshotEndedWatch) return
+        if (!lastOffline) {
+          patch({ stream: navigator.onLine ? 'retrying' : 'offline' })
+        }
         if (forceReconnect) continue
         await waitBeforeRetry()
       }
@@ -583,6 +616,14 @@ export function useConversationStream(
       }
       hiddenSince = 0
       if (!isActive()) return
+      const route = useAppStore.getState().route
+      if (
+        route.view === 'conversation' &&
+        route.workspaceId === workspace &&
+        route.sessionId === session
+      ) {
+        useAppStore.getState().markConversationRead(workspace, session)
+      }
       const silent = Date.now() - lastActivityAt
       if (live && silent < STALE_STREAM_MS) return
       retryDelay = 0
@@ -620,6 +661,7 @@ export function useConversationStream(
     window.addEventListener('offline', onOffline)
 
     return () => {
+      abortPendingSnapshot()
       controller.abort()
       cancelFrame()
       pending.length = 0

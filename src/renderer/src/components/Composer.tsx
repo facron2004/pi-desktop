@@ -427,6 +427,8 @@ export const Composer = memo(function Composer() {
 
   const draftKeyRef = useRef(draftKey)
   draftKeyRef.current = draftKey
+  const clientKeyRef = useRef(clientKey)
+  clientKeyRef.current = clientKey
 
   const [historyNav, setHistoryNav] = useState<{ key: string; index: number }>({
     key: '',
@@ -638,21 +640,21 @@ export const Composer = memo(function Composer() {
   const pendingBytesByKeyRef = useRef<Map<string, number>>(new Map())
   const pendingAddsByKeyRef = useRef<Map<string, number>>(new Map())
   const [addingKeys, setAddingKeys] = useState<Record<string, number>>({})
-  const addingFiles = (addingKeys[draftKey] ?? 0) > 0
+  const addingFiles = (addingKeys[clientKey] ?? 0) > 0
   const referenceLabel = t(addingFiles ? 'Adding files…' : 'Reference')
 
-  const bumpPendingAdds = useCallback((targetKey: string, delta: number) => {
-    const next = Math.max(0, (pendingAddsByKeyRef.current.get(targetKey) ?? 0) + delta)
-    if (next === 0) pendingAddsByKeyRef.current.delete(targetKey)
-    else pendingAddsByKeyRef.current.set(targetKey, next)
+  const bumpPendingAdds = useCallback((lockKey: string, delta: number) => {
+    const next = Math.max(0, (pendingAddsByKeyRef.current.get(lockKey) ?? 0) + delta)
+    if (next === 0) pendingAddsByKeyRef.current.delete(lockKey)
+    else pendingAddsByKeyRef.current.set(lockKey, next)
     setAddingKeys((prev) => {
       if (next === 0) {
-        if (!(targetKey in prev)) return prev
+        if (!(lockKey in prev)) return prev
         const copy = { ...prev }
-        delete copy[targetKey]
+        delete copy[lockKey]
         return copy
       }
-      return { ...prev, [targetKey]: next }
+      return { ...prev, [lockKey]: next }
     })
   }, [])
 
@@ -702,22 +704,22 @@ export const Composer = memo(function Composer() {
   const UseIcon = composerUse ? commandIcon({ source: useSource, name: useLabel }) : undefined
 
   const reserveImageBytes = useCallback(
-    (bytes: number, targetKey = draftKeyRef.current): boolean => {
+    (bytes: number, targetKey = draftKeyRef.current, lockKey = clientKeyRef.current): boolean => {
       const committed = sumImageBytes(readTargetDraft(targetKey).images)
-      const pending = pendingBytesByKeyRef.current.get(targetKey) ?? 0
+      const pending = pendingBytesByKeyRef.current.get(lockKey) ?? 0
       if (!Number.isSafeInteger(bytes) || bytes <= 0 || committed + pending + bytes > MAX_COMPOSER_IMAGE_BYTES) {
         return false
       }
-      pendingBytesByKeyRef.current.set(targetKey, pending + bytes)
+      pendingBytesByKeyRef.current.set(lockKey, pending + bytes)
       return true
     },
     [readTargetDraft]
   )
 
-  const releaseReservedBytes = useCallback((bytes: number, targetKey = draftKeyRef.current): void => {
-    const pending = Math.max(0, (pendingBytesByKeyRef.current.get(targetKey) ?? 0) - bytes)
-    if (pending === 0) pendingBytesByKeyRef.current.delete(targetKey)
-    else pendingBytesByKeyRef.current.set(targetKey, pending)
+  const releaseReservedBytes = useCallback((bytes: number, lockKey = clientKeyRef.current): void => {
+    const pending = Math.max(0, (pendingBytesByKeyRef.current.get(lockKey) ?? 0) - bytes)
+    if (pending === 0) pendingBytesByKeyRef.current.delete(lockKey)
+    else pendingBytesByKeyRef.current.set(lockKey, pending)
   }, [])
 
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -820,6 +822,7 @@ export const Composer = memo(function Composer() {
     setPaletteIndex(0)
     setCommandSelected(false)
     setImageSelected(false)
+    setDiscardQueueOpen(false)
   }, [draftKey])
 
   useEffect(() => {
@@ -860,7 +863,7 @@ export const Composer = memo(function Composer() {
   useEffect(() => {
     const onEnter = (event: Event) => {
       const detail = (event as CustomEvent<EnterImageModeDetail>).detail
-      if (isMainSurface ? detail?.target === 'side' : detail?.target === 'main') return
+      if (isMainSurface ? detail?.target === 'side' : detail?.target !== 'side') return
       setImageSelected(false)
       enterImageMode(detail)
     }
@@ -1211,8 +1214,13 @@ export const Composer = memo(function Composer() {
    * the caret, with a space in front when the text runs into it.
    */
   const applyMention = useCallback(
-    (addition: string, at?: MentionMatch | null, targetKey = draftKeyRef.current): void => {
-      const activeAtApply = targetKey === draftKeyRef.current
+    (
+      addition: string,
+      at?: MentionMatch | null,
+      targetKey = draftKeyRef.current,
+      targetClientKey = clientKeyRef.current
+    ): void => {
+      const activeAtApply = targetClientKey === clientKeyRef.current
       setText((current) => {
         const node = activeAtApply ? textareaRef.current : null
         const cursor = node?.selectionStart ?? current.length
@@ -1315,7 +1323,7 @@ export const Composer = memo(function Composer() {
     // the main conversation's, so the prompt would land in the wrong chat.
     if (!isMainSurface && !targetKey) return
     if (submitting) return
-    if ((pendingAddsByKeyRef.current.get(targetKey) ?? 0) > 0) return
+    if ((pendingAddsByKeyRef.current.get(clientKeyRef.current) ?? 0) > 0) return
     const currentDraft = readTargetDraft(targetKey)
     const hasTargetSideQuotes =
       !isMainSurface &&
@@ -1654,7 +1662,12 @@ export const Composer = memo(function Composer() {
    * not take — a type outside its allowlist, a read-only folder — silently
    * stays the attachment it always was.
    */
-  const addPicturesInPlace = async (items: File[], targetKey: string, cwd: string): Promise<void> => {
+  const addPicturesInPlace = async (
+    items: File[],
+    targetKey: string,
+    lockKey: string,
+    cwd: string
+  ): Promise<void> => {
     const mentions: string[] = []
     const attachments: ComposerDraftFile[] = []
     let skippedOversizedImage = false
@@ -1664,7 +1677,7 @@ export const Composer = memo(function Composer() {
         if (filePath) attachments.push(makeComposerFile(filePath))
         continue
       }
-      if (file.size > MAX_IMAGE_DATA_BYTES || !reserveImageBytes(file.size, targetKey)) {
+      if (file.size > MAX_IMAGE_DATA_BYTES || !reserveImageBytes(file.size, targetKey, lockKey)) {
         const filePath = window.pi.fs.pathForFile(file)
         if (filePath) attachments.push(makeComposerFile(filePath))
         else skippedOversizedImage = true
@@ -1672,12 +1685,12 @@ export const Composer = memo(function Composer() {
       }
       const base64 = await readBase64(file)
       if (!base64) {
-        releaseReservedBytes(file.size, targetKey)
+        releaseReservedBytes(file.size, lockKey)
         const filePath = window.pi.fs.pathForFile(file)
         if (filePath) attachments.push(makeComposerFile(filePath))
         continue
       }
-      releaseReservedBytes(file.size, targetKey)
+      releaseReservedBytes(file.size, lockKey)
       setImages(
         (current) => [...current, makeDraftImage(base64, file.type, file.size, file.name || 'image')],
         targetKey
@@ -1708,7 +1721,7 @@ export const Composer = memo(function Composer() {
     if (attachments.length) {
       setFiles((current) => mergeComposerFiles(current, attachments), targetKey)
     }
-    if (mentions.length) applyMention(`${mentions.join(' ')} `, null, targetKey)
+    if (mentions.length) applyMention(`${mentions.join(' ')} `, null, targetKey, lockKey)
     if (skippedOversizedImage) {
       useAppStore.getState().showToast(t('Image is too large to attach'), 'warning')
     }
@@ -1731,29 +1744,30 @@ export const Composer = memo(function Composer() {
     if (!files) return
     const state = useAppStore.getState()
     const targetKey = attachmentTargetKey()
+    const lockKey = clientKeyRef.current
     const cwd = state.threads[targetKey]?.status.cwd ?? state.workspace?.path ?? ''
-    bumpPendingAdds(targetKey, 1)
+    bumpPendingAdds(lockKey, 1)
     try {
       const items = Array.from(files)
       const inImageMode = Boolean(readTargetDraft(targetKey).image)
       // The switch decides whether a pasted picture is also named in the text,
       // and a batch without a picture does not go near the text at all.
       if (pasteMentions && !inImageMode && items.some((file) => file.type.startsWith('image/'))) {
-        await addPicturesInPlace(items, targetKey, cwd)
+        await addPicturesInPlace(items, targetKey, lockKey, cwd)
         return
       }
       const attachments: ComposerDraftFile[] = []
       let skippedOversizedImage = false
       for (const file of items) {
         if (file.type.startsWith('image/')) {
-          if (file.size > MAX_IMAGE_DATA_BYTES || !reserveImageBytes(file.size, targetKey)) {
+          if (file.size > MAX_IMAGE_DATA_BYTES || !reserveImageBytes(file.size, targetKey, lockKey)) {
             const filePath = window.pi.fs.pathForFile(file)
             if (filePath) attachments.push(makeComposerFile(filePath))
             else skippedOversizedImage = true
             continue
           }
           const base64 = await readBase64(file)
-          releaseReservedBytes(file.size, targetKey)
+          releaseReservedBytes(file.size, lockKey)
           if (base64) {
             setImages(
               (current) => [...current, makeDraftImage(base64, file.type, file.size, file.name || 'image')],
@@ -1776,18 +1790,19 @@ export const Composer = memo(function Composer() {
         useAppStore.getState().showToast(t('Image is too large to attach'), 'warning')
       }
     } finally {
-      bumpPendingAdds(targetKey, -1)
+      bumpPendingAdds(lockKey, -1)
     }
   }
 
   const pickFiles = useCallback(async (options?: { imagesOnly?: boolean }) => {
     const imagesOnly = options?.imagesOnly === true
     const targetKey = draftKeyRef.current
-    bumpPendingAdds(targetKey, 1)
+    const lockKey = clientKeyRef.current
+    bumpPendingAdds(lockKey, 1)
     let reservedBytes = 0
     try {
       const committedBytes = sumImageBytes(readTargetDraft(targetKey).images)
-      const pendingBytes = pendingBytesByKeyRef.current.get(targetKey) ?? 0
+      const pendingBytes = pendingBytesByKeyRef.current.get(lockKey) ?? 0
       const remainingImageBytes = Math.max(0, MAX_COMPOSER_IMAGE_BYTES - committedBytes - pendingBytes)
       const picked = await window.pi.dialog.pickFiles(
         workspace?.path || status.cwd || undefined,
@@ -1809,7 +1824,7 @@ export const Composer = memo(function Composer() {
           continue
         }
         const byteSize = imageByteLength(item.data)
-        if (byteSize > MAX_IMAGE_DATA_BYTES || !reserveImageBytes(byteSize, targetKey)) {
+        if (byteSize > MAX_IMAGE_DATA_BYTES || !reserveImageBytes(byteSize, targetKey, lockKey)) {
           if (imagesOnly) {
             skippedOversizedImage = true
           } else if (item.path) {
@@ -1841,8 +1856,8 @@ export const Composer = memo(function Composer() {
     } catch {
       useAppStore.getState().showToast(t('Could not add files'), 'error')
     } finally {
-      if (reservedBytes > 0) releaseReservedBytes(reservedBytes, targetKey)
-      bumpPendingAdds(targetKey, -1)
+      if (reservedBytes > 0) releaseReservedBytes(reservedBytes, lockKey)
+      bumpPendingAdds(lockKey, -1)
     }
   }, [
     workspace?.path,
@@ -1918,6 +1933,12 @@ export const Composer = memo(function Composer() {
   // narrows Pi's queue to the follow-ups this client queued, so a notice an
   // extension injected there never reaches this card.
   const pendingQueue = queue.followUp.map((value) => ({ kind: 'followUp' as const, text: value }))
+
+  // If Pi dequeues the last follow-up while the confirmation dialog is open,
+  // clear the flag so it does not reopen unprompted on the next queued prompt.
+  useEffect(() => {
+    if (pendingQueue.length === 0) setDiscardQueueOpen(false)
+  }, [pendingQueue.length])
 
   /**
    * Take back or discard what is waiting in Pi's queue without stopping the
@@ -2260,7 +2281,7 @@ export const Composer = memo(function Composer() {
                 <button
                   type="button"
                   className="composer__chip-remove"
-                  aria-label={t('Remove {name}').replace('{name}', commandName)}
+                  aria-label={t('Remove {name}').replace('{name}', () => commandName)}
                   title={t('Remove')}
                   onMouseDown={(event) => event.stopPropagation()}
                   onClick={() => {
@@ -2295,7 +2316,7 @@ export const Composer = memo(function Composer() {
                 <button
                   type="button"
                   className="composer__chip-remove"
-                  aria-label={t('Remove {name}').replace('{name}', useLabel)}
+                  aria-label={t('Remove {name}').replace('{name}', () => useLabel)}
                   title={t('Remove')}
                   onMouseDown={(event) => event.stopPropagation()}
                   onClick={() => {
@@ -2316,7 +2337,7 @@ export const Composer = memo(function Composer() {
             {ghostSuggestion ? (
               <>
                 <span id={ghostDescId} className="sr-only">
-                  {t('Suggested prompt: {text}. Press Tab to insert or Escape to dismiss.').replace('{text}', ghostSuggestion)}
+                  {t('Suggested prompt: {text}. Press Tab to insert or Escape to dismiss.').replace('{text}', () => ghostSuggestion)}
                 </span>
                 <div className="composer__ghost" aria-hidden="true">
                   <span className="composer__ghost-text">{ghostSuggestion}</span>

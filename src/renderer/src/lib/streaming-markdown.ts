@@ -263,7 +263,7 @@ function scanStreamingMarkdown(text: string, initial: TailCheckpoint): Streaming
     }
 
     const open = FENCE.exec(lineText)
-    if (open) {
+    if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
       fence = { marker: open[1][0], length: open[1].length }
       lastNonBlankLine = lineText
       if (!cpFrozen) {
@@ -859,6 +859,12 @@ function fitTableRow(cells: string[], width: number): string[] {
   return fitted
 }
 
+/** A line that can belong to a GFM table body rather than ending or opening another block. */
+function isTableRowLine(line: string): boolean {
+  const trimmed = line.trim()
+  return trimmed !== '' && trimmed.includes('|') && !TABLE_BLOCK_START.test(trimmed)
+}
+
 /**
  * A live tail that is only a GFM table.
  *
@@ -887,10 +893,13 @@ function parseOpenTableTailFresh(tail: string): OpenTableTail | null {
   const aligns = separator.map(tableAlign)
   const data = lines.slice(2)
   const lastLine = !endsWithNewline && data.length > 0 ? data[data.length - 1] ?? '' : null
-  if (lastLine !== null && lastLine.trim() !== '' && TABLE_BLOCK_START.test(lastLine.trim())) return null
-  const live = lastLine === null ? null : fitTableRow(splitTableRow(lastLine), header.length)
-  const complete = live ? data.slice(0, -1) : data
-  if (complete.some((line) => line.trim() === '' || !line.includes('|'))) return null
+  const complete = lastLine !== null ? data.slice(0, -1) : data
+  if (complete.some((line) => !isTableRowLine(line))) return null
+  let live: string[] | null = null
+  if (lastLine !== null && lastLine.trim() !== '') {
+    if (!isTableRowLine(lastLine)) return null
+    live = fitTableRow(splitTableRow(lastLine), header.length)
+  }
   return {
     aligns,
     header,
@@ -922,15 +931,15 @@ function tableLinesFrom(
   if (complete.length > 0) {
     next = rows.slice()
     for (const line of complete) {
-      if (line.trim() === '' || !line.includes('|')) return null
+      if (!isTableRowLine(line)) return null
       next.push(fitTableRow(splitTableRow(line), width))
     }
   }
   if (!ends && lines.length > 0) {
     const liveLine = lines[lines.length - 1] ?? ''
-    if (liveLine.trim() !== '' && !liveLine.includes('|')) return null
-    if (liveLine.trim() !== '' && TABLE_BLOCK_START.test(liveLine.trim())) return null
-    return { rows: next, live: liveLine.trim() === '' ? null : fitTableRow(splitTableRow(liveLine), width) }
+    if (liveLine.trim() === '') return { rows: next, live: null }
+    if (!isTableRowLine(liveLine)) return null
+    return { rows: next, live: fitTableRow(splitTableRow(liveLine), width) }
   }
   return { rows: next, live: null }
 }
@@ -947,10 +956,12 @@ function extendOpenTable(previous: TailFingerprint, table: OpenTableTail, tail: 
       // same way, or a streamed table shows asterisks that turn into bold the
       // moment the block ends.
       if (TABLE_INLINE_MARKUP.test(liveLine)) return null
+      if (liveLine.trim() === '') return { ...table, live: null }
+      if (!isTableRowLine(liveLine)) return null
       return { ...table, live: fitTableRow(splitTableRow(liveLine), width) }
     }
     const finished = liveLine.slice(0, newline)
-    if (finished.trim() === '' || !finished.includes('|')) return null
+    if (!isTableRowLine(finished)) return null
     // The line that just completed is a row now, and the same refusal applies
     // to it as to the live one.
     if (TABLE_INLINE_MARKUP.test(finished)) return null

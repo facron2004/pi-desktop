@@ -702,6 +702,7 @@ export function ReviewView({
                     aria-label={t('Filter the working tree')}
                     onChange={(event) => setFilter(event.target.value)}
                     onKeyDown={(event) => {
+                      if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
                       if (event.key === 'Escape') {
                         event.preventDefault()
                         event.stopPropagation()
@@ -954,7 +955,7 @@ function ReviewFileDetail({
                 {file.staged ? <Minus size={13} /> : <Plus size={13} />}
                 {file.staged ? t('Unstage this file') : t('Stage this file')}
               </button>
-              <button type="button" className="popover__item" role="menuitem" onClick={() => { close(); insertIntoComposer(t('Review the uncommitted changes in @{file} and check for potential issues.').replace('{file}', mentionPath.replace(/\\/g, '/'))) }}>
+              <button type="button" className="popover__item" role="menuitem" onClick={() => { close(); insertIntoComposer(t('Review the uncommitted changes in @{file} and check for potential issues.').replace('{file}', () => mentionPath.replace(/\\/g, '/'))) }}>
                 <MessageSquarePlus size={13} /> {t('Ask Pi to review this file')}
               </button>
               <button type="button" className="popover__item" role="menuitem" disabled={actionLabel !== null} onClick={() => { close(); onCopyPatch() }}>

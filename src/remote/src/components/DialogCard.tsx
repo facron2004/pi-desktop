@@ -99,40 +99,42 @@ export function DialogCard({ dialog, queueCount = 1, busy, onAnswer }: DialogCar
       ) : null}
       {dialog.message ? <p className="m-dialog-card__message">{dialog.message}</p> : null}
 
-      {choice && dialog.options ? (
+      {choice ? (
         <>
-          <div className="m-dialog-card__options">
-            {dialog.options.map((option, index) => {
-              const ask = askChoiceOf(option)
-              const mark = `option:${index}`
-              const sending = busy && pending === mark
-              return (
-                <button
-                  key={`${index}:${option}`}
-                  type="button"
-                  className="m-dialog-card__option"
-                  data-dialog-option
-                  data-recommended={ask.recommended || undefined}
-                  data-picked={picked === index || undefined}
-                  disabled={busy}
-                  aria-busy={sending || undefined}
-                  onClick={() => {
-                    if (busy) return
-                    setPicked(index)
-                    setTyped('')
-                    setPending(mark)
-                    onAnswer({ value: option })
-                  }}
-                >
-                  <span className="m-dialog-card__number" aria-hidden="true">{index + 1}</span>
-                  <span className="m-dialog-card__option-label">
-                    {sending ? `${ask.label} · 发送中…` : ask.label}
-                  </span>
-                  {ask.recommended ? <span className="m-dialog-card__option-rec">推荐</span> : null}
-                </button>
-              )
-            })}
-          </div>
+          {dialog.options && dialog.options.length > 0 ? (
+            <div className="m-dialog-card__options">
+              {dialog.options.map((option, index) => {
+                const ask = askChoiceOf(option)
+                const mark = `option:${index}`
+                const sending = busy && pending === mark
+                return (
+                  <button
+                    key={`${index}:${option}`}
+                    type="button"
+                    className="m-dialog-card__option"
+                    data-dialog-option
+                    data-recommended={ask.recommended || undefined}
+                    data-picked={picked === index || undefined}
+                    disabled={busy}
+                    aria-busy={sending || undefined}
+                    onClick={() => {
+                      if (busy) return
+                      setPicked(index)
+                      setTyped('')
+                      setPending(mark)
+                      onAnswer({ value: option })
+                    }}
+                  >
+                    <span className="m-dialog-card__number" aria-hidden="true">{index + 1}</span>
+                    <span className="m-dialog-card__option-label">
+                      {sending ? `${ask.label} · 发送中…` : ask.label}
+                    </span>
+                    {ask.recommended ? <span className="m-dialog-card__option-rec">推荐</span> : null}
+                  </button>
+                )
+              })}
+            </div>
+          ) : null}
 
           <form
             className="m-dialog-card__form"
@@ -254,7 +256,7 @@ export function DialogCard({ dialog, queueCount = 1, busy, onAnswer }: DialogCar
         </form>
       ) : null}
       </div>
-      {choice && dialog.options ? (
+      {choice ? (
         <div className="m-dialog-card__foot">
           <button
             type="button"

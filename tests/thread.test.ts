@@ -1144,3 +1144,123 @@ test('StreamingText renders cleanly inside ThreadRevealContext with and without 
   )
   assert.match(html, /Settled answer paragraph\./)
 })
+
+test('live tool.finished captures exitCode on both create and patch paths, including details.desktopShell.exitCode', () => {
+  // Create-path (no prior tool_execution_start): structuredContent.exit_code
+  const createdStructured = applyEvent([], {
+    type: 'tool_execution_end',
+    toolCallId: 'call-create-structured',
+    toolName: 'bash',
+    isError: true,
+    result: {
+      content: [{ type: 'text', text: 'failed' }],
+      structuredContent: { exit_code: 2 }
+    }
+  })
+  assert.equal(tools(createdStructured)[0]?.exitCode, 2)
+
+  // Create-path: details.desktopShell.exitCode (including 0)
+  const createdDesktop = applyEvent([], {
+    type: 'tool_execution_end',
+    toolCallId: 'call-create-desktop',
+    toolName: 'bash',
+    isError: false,
+    result: {
+      content: [{ type: 'text', text: 'ok' }],
+      details: { desktopShell: { exitCode: 0 } }
+    }
+  })
+  assert.equal(tools(createdDesktop)[0]?.exitCode, 0)
+
+  // Patch-path: details.desktopShell.exitCode when structuredContent is absent (matches itemsFromMessages)
+  const started = applyEvent([], {
+    type: 'tool_execution_start',
+    toolCallId: 'call-patch-desktop',
+    toolName: 'bash',
+    args: { command: 'false' }
+  })
+  const patchedDesktop = applyEvent(started, {
+    type: 'tool_execution_end',
+    toolCallId: 'call-patch-desktop',
+    toolName: 'bash',
+    isError: true,
+    result: {
+      content: [{ type: 'text', text: 'boom' }],
+      details: { desktopShell: { exitCode: 127 } }
+    }
+  })
+  assert.equal(tools(patchedDesktop)[0]?.exitCode, 127)
+
+  const replayed = itemsFromMessages([
+    { role: 'assistant', content: [{ type: 'toolCall', id: 'call-patch-desktop', name: 'bash', arguments: { command: 'false' } }], timestamp: 1 },
+    { role: 'toolResult', toolCallId: 'call-patch-desktop', toolName: 'bash', content: [{ type: 'text', text: 'boom' }], details: { desktopShell: { exitCode: 127 } }, isError: true, timestamp: 2 }
+  ])
+  assert.equal(tools(replayed)[0]?.exitCode, tools(patchedDesktop)[0]?.exitCode)
+
+  // Patch-path prefers structuredContent.exit_code over details.desktopShell.exitCode when both exist
+  const startedBoth = applyEvent([], {
+    type: 'tool_execution_start',
+    toolCallId: 'call-patch-both',
+    toolName: 'bash',
+    args: { command: 'cmd' }
+  })
+  const patchedBoth = applyEvent(startedBoth, {
+    type: 'tool_execution_end',
+    toolCallId: 'call-patch-both',
+    toolName: 'bash',
+    isError: true,
+    result: {
+      content: [{ type: 'text', text: 'err' }],
+      structuredContent: { exit_code: 3 },
+      details: { desktopShell: { exitCode: 9 } }
+    }
+  })
+  assert.equal(tools(patchedBoth)[0]?.exitCode, 3)
+})
+
+test('attached reload runs mark echoed user messages as steering on non-empty threads', () => {
+  resetStreamState()
+  const hydrated = itemsFromMessages([
+    { role: 'user', content: [{ type: 'text', text: 'initial' }], timestamp: 1 },
+    { role: 'assistant', content: [{ type: 'text', text: 'working' }], timestamp: 2 }
+  ])
+  const afterSteer = applyEvent(
+    hydrated,
+    { type: 'message_start', message: { role: 'user', content: [{ type: 'text', text: 'interject' }], timestamp: 3 } },
+    { sessionKey: 'attached-thread', attachedRun: true }
+  )
+  const lastUser = afterSteer.filter((item) => item.kind === 'user').at(-1)
+  assert.ok(lastUser?.kind === 'user')
+  assert.equal(lastUser.text, 'interject')
+  assert.equal(lastUser.steering, true)
+
+  // Empty thread with attachedRun must not falsely mark the first prompt as steering.
+  const firstOnEmpty = applyEvent(
+    [],
+    { type: 'message_start', message: { role: 'user', content: [{ type: 'text', text: 'first' }], timestamp: 4 } },
+    { sessionKey: 'attached-empty', attachedRun: true }
+  )
+  assert.equal(firstOnEmpty[0]?.kind === 'user' ? firstOnEmpty[0].steering : true, undefined)
+
+  // Batched events also honor attachedRun.
+  const batched = applyEventBatch(hydrated, [
+    {
+      event: { type: 'message_start', message: { role: 'user', content: [{ type: 'text', text: 'batched steer' }], timestamp: 5 } },
+      context: { sessionKey: 'attached-batch', attachedRun: true }
+    }
+  ])
+  const batchedUser = batched.filter((item) => item.kind === 'user').at(-1)
+  assert.equal(batchedUser?.kind === 'user' ? batchedUser.steering : undefined, true)
+})
+
+test('StreamingText releases tail caches when a block settles or unmounts', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { resolve } = await import('node:path')
+  const source = readFileSync(
+    resolve(process.cwd(), 'src/renderer/src/components/conversation/StreamingText.tsx'),
+    'utf8'
+  )
+  assert.match(source, /releaseTailCache/)
+  assert.match(source, /if \(!revealing && \(revealKey !== undefined \|\| usedTailCacheRef\.current\)\)[\s\S]{0,120}releaseTailCache\(revealKey\)/)
+  assert.match(source, /\(\) => \(\) => \{[\s\S]{0,140}releaseTailCache\(revealKey\)/)
+})

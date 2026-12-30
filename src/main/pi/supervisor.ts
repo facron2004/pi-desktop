@@ -259,6 +259,11 @@ export class SessionSupervisor extends EventEmitter {
   private readonly fileOwners = new Map<string, string>()
   /** Cross-process locks held while a runtime or session-file mutation owns a JSONL. */
   private readonly sessionFileLocks = new Map<string, HeldSessionFileLock>()
+  /** In-flight lock acquisitions per canonical path so same-owner callers coalesce cleanly. */
+  private readonly acquiringSessionFileLocks = new Map<
+    string,
+    { ownerId: string; promise: Promise<HeldSessionFileLock | undefined> }
+  >()
   private readonly gate = new CwdGate()
   private readonly interprocessGate?: InterprocessCwdGate
   private readonly queued = new Map<string, QueuedJob[]>()
@@ -376,6 +381,7 @@ export class SessionSupervisor extends EventEmitter {
       ? this.fileOwners.get(canonicalSessionFile(options.sessionFile))
       : undefined
     const ownerId = fileOwner ? this.canonical(fileOwner) : requestedId
+    if (this.starting.has(ownerId) || this.starting.has(requestedId)) return false
     const runtime = this.runtimes.get(ownerId)
     const activity = runtime && this.activity.get(runtime)
     if (!runtime?.isRunning || runtime.currentStatus.phase !== 'ready' || !activity || activity.stopping) {
@@ -941,7 +947,7 @@ export class SessionSupervisor extends EventEmitter {
       await stopping
       return this.ensure(options, scheduledRunIsCurrent, configFingerprint, skillScope)
     }
-    if (existing?.isRunning && existing.currentStatus.phase === 'ready') {
+    if (!this.starting.has(id) && existing?.isRunning && existing.currentStatus.phase === 'ready') {
       const activity = this.activity.get(existing)
       if (scheduledRunIsCurrent && (options.model || options.thinkingLevel)) {
         const state = await existing.request<PiState>('get_state', {}, 5_000, options.trace)
@@ -1091,41 +1097,75 @@ export class SessionSupervisor extends EventEmitter {
     this.activity.set(runtime, activity)
     this.attach(runtime)
 
-    const file = runtime.currentStatus.sessionFile
-    try {
-      if (file && file !== id && options.prewarm !== true) {
-        await this.bindFile(id, file, true)
-      } else if (file) {
-        this.fileOwners.set(slot.announcedFileCanon ?? canonicalSessionFile(file), id)
+    this.cancelledStarts.delete(id)
+    this.startingCwds.set(id, options.cwd)
+    const init = (async (): Promise<{ ok: boolean; error?: string }> => {
+      const file = runtime.currentStatus.sessionFile
+      try {
+        if (file && file !== id && !activity.prewarmOnly) {
+          await this.bindFile(id, file, true)
+        } else if (file) {
+          this.fileOwners.set(slot.announcedFileCanon ?? canonicalSessionFile(file), id)
+        }
+      } catch (error) {
+        const owner = this.ownerOf(runtime) ?? id
+        this.approvals.delete(owner)
+        this.clearPendingDialogs(runtime)
+        await runtime.stop().catch(() => {})
+        if (this.runtimes.get(owner) === runtime) this.runtimes.delete(owner)
+        if (this.runtimes.get(id) === runtime) this.runtimes.delete(id)
+        await this.release(owner)
+        await this.releaseFile(owner)
+        return { ok: false, error: error instanceof Error ? error.message : String(error) }
       }
-    } catch (error) {
+
       const owner = this.ownerOf(runtime) ?? id
-      this.approvals.delete(owner)
-      this.clearPendingDialogs(runtime)
-      await runtime.stop()
-      if (this.runtimes.get(owner) === runtime) this.runtimes.delete(owner)
-      if (this.runtimes.get(id) === runtime) this.runtimes.delete(id)
-      await this.release(owner)
-      await this.releaseFile(owner)
-      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      if (
+        this.shuttingDown ||
+        activity.stopping ||
+        activity.finalizing ||
+        this.cancelledStarts.has(id) ||
+        !runtime.isRunning ||
+        this.runtimes.get(owner) !== runtime
+      ) {
+        if (!activity.stopping && this.runtimes.get(owner) === runtime) {
+          this.approvals.delete(owner)
+          this.clearPendingDialogs(runtime)
+          await runtime.stop().catch(() => {})
+          if (this.runtimes.get(owner) === runtime) this.runtimes.delete(owner)
+          if (this.runtimes.get(id) === runtime) this.runtimes.delete(id)
+          await this.release(owner)
+          await this.releaseFile(owner)
+        }
+        return { ok: false }
+      }
+
+      this.touchRuntime(activity)
+      this.scheduleWarm(owner)
+
+      for (const event of slot.bufferedEvents) {
+        this.note(owner, runtime, event)
+        this.emit('event', { ownerId: owner, event })
+      }
+      this.emit('status', { ownerId: owner, status: runtime.currentStatus })
+
+      const elapsedMs = Math.round((performance.now() - ensureStartedAt) * 1000) / 1000
+      markBoot('runtime-ready', { key: owner, ms: elapsedMs, prewarm: activity.prewarmOnly === true, standbyClaim: true })
+      markBoot('ensure-claimed', { key: owner, ms: elapsedMs, prewarm: activity.prewarmOnly === true, standbyClaim: true })
+      return { ok: true }
+    })()
+
+    this.starting.set(id, init)
+    try {
+      const result = await init
+      if (result.ok) this.scheduleStandbyReplenish()
+      return result
+    } finally {
+      this.starting.delete(id)
+      this.startingCwds.delete(id)
+      this.cancelledStarts.delete(id)
+      this.pruneIdleRuntimes(this.canonical(id))
     }
-
-    const owner = this.ownerOf(runtime) ?? id
-    this.touchRuntime(activity)
-    this.scheduleWarm(owner)
-    this.pruneIdleRuntimes(owner)
-
-    for (const event of slot.bufferedEvents) {
-      this.note(owner, runtime, event)
-      this.emit('event', { ownerId: owner, event })
-    }
-    this.emit('status', { ownerId: owner, status: runtime.currentStatus })
-
-    const elapsedMs = Math.round((performance.now() - ensureStartedAt) * 1000) / 1000
-    markBoot('runtime-ready', { key: owner, ms: elapsedMs, prewarm: options.prewarm === true, standbyClaim: true })
-    markBoot('ensure-claimed', { key: owner, ms: elapsedMs, prewarm: options.prewarm === true, standbyClaim: true })
-    this.scheduleStandbyReplenish()
-    return { ok: true }
   }
 
   private async adoptStartingStandby(
@@ -1208,6 +1248,25 @@ export class SessionSupervisor extends EventEmitter {
         return { ok: false, error: error instanceof Error ? error.message : String(error) }
       }
       const owner = this.ownerOf(runtime) ?? id
+      if (
+        this.shuttingDown ||
+        activity.stopping ||
+        activity.finalizing ||
+        this.cancelledStarts.has(id) ||
+        !runtime.isRunning ||
+        this.runtimes.get(owner) !== runtime
+      ) {
+        if (!activity.stopping && this.runtimes.get(owner) === runtime) {
+          this.approvals.delete(owner)
+          this.clearPendingDialogs(runtime)
+          await runtime.stop().catch(() => {})
+          if (this.runtimes.get(owner) === runtime) this.runtimes.delete(owner)
+          if (this.runtimes.get(id) === runtime) this.runtimes.delete(id)
+          await this.release(owner)
+          await this.releaseFile(owner)
+        }
+        return { ok: false }
+      }
       this.touchRuntime(activity)
       this.scheduleWarm(owner)
       const elapsedMs = Math.round((performance.now() - ensureStartedAt) * 100) / 100
@@ -1357,7 +1416,16 @@ export class SessionSupervisor extends EventEmitter {
     if (changesSession) activity.changingSession = true
     try {
       const sessionFile = command === 'prompt' ? runtime.currentStatus.sessionFile : undefined
-      if (sessionFile) await this.acquireSessionFileLock(sessionFile, id)
+      if (sessionFile) {
+        await this.acquireSessionFileLock(
+          sessionFile,
+          id,
+          () => !this.shuttingDown && !activity.stopping && !activity.finalizing && this.ownerOf(runtime) !== undefined
+        )
+        if (this.shuttingDown || activity.stopping || activity.finalizing || !runtime.isRunning || this.ownerOf(runtime) === undefined) {
+          throw new Error('Pi is not running for this conversation.')
+        }
+      }
       preflight?.(this.ownerOf(runtime) ?? id, activity.running || activity.writes > (writing ? 1 : 0))
     } catch (error) {
       if (changesSession) activity.changingSession = false
@@ -1657,6 +1725,8 @@ export class SessionSupervisor extends EventEmitter {
         const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
         if (failed) throw failed.reason
       } finally {
+        const pendingLocks = [...this.acquiringSessionFileLocks.values()].map((entry) => entry.promise)
+        if (pendingLocks.length > 0) await Promise.allSettled(pendingLocks)
         this.aliases.clear()
         this.aliasesByTarget.clear()
         this.fileOwners.clear()
@@ -1683,7 +1753,16 @@ export class SessionSupervisor extends EventEmitter {
       return
     }
     const activity = this.activity.get(runtime)!
-    if (activity.stopping) return activity.stopping
+    if (activity.stopping) {
+      if (this.starting.has(id)) {
+        this.cancelledStarts.add(id)
+        const pendingStart = this.starting.get(id)
+        await activity.stopping
+        await pendingStart?.catch(() => {})
+        return
+      }
+      return activity.stopping
+    }
     const wasBusy = !activity.finalizing && (activity.running || activity.writes > 0)
     const settlementsAtStop = activity.settlements
     const starting = this.starting.get(id)
@@ -1796,13 +1875,85 @@ export class SessionSupervisor extends EventEmitter {
     return requested
   }
 
+  /**
+   * Retire an existing non-running or errored runtime before `boot()` replaces
+   * it, without awaiting `this.starting` (which is `boot()` itself). Emits
+   * `agent_settled(crashed: true)` when a run was active so `activity.running`
+   * and `CwdGate` cannot strand on the replacement.
+   */
+  private async retireStaleRuntime(id: string, runtime: ManagedSessionRuntime): Promise<void> {
+    const activity = this.activity.get(runtime)
+    if (!activity) {
+      await runtime.stop().catch(() => {})
+      if (this.runtimes.get(id) === runtime) this.runtimes.delete(id)
+      return
+    }
+    if (activity.stopping) {
+      await activity.stopping
+      return
+    }
+    const crashed = !activity.finalizing && (activity.running || activity.writes > 0)
+    const settlementsAtRetire = activity.settlements
+    activity.running = false
+    activity.finalizing = true
+    const retiring = (async () => {
+      try {
+        await runtime.stop().catch(() => {})
+        await activity.binding?.catch(() => {})
+        if (crashed && activity.settlements === settlementsAtRetire) {
+          this.emit('event', {
+            ownerId: activity.ownerId,
+            event: { type: 'agent_settled', aborted: false, crashed: true }
+          })
+        }
+      } finally {
+        const owner = activity.ownerId
+        this.clearWarm(owner)
+        this.dropQueued(owner)
+        this.approvals.delete(owner)
+        this.clearPendingDialogs(runtime)
+        await this.releaseFile(owner)
+        this.unlinkSide(id)
+        this.unlinkSide(owner)
+        if (this.runtimes.get(owner) === runtime) this.runtimes.delete(owner)
+        if (this.runtimes.get(id) === runtime) this.runtimes.delete(id)
+        activity.stopping = undefined
+        await this.release(owner, activity.cwd)
+      }
+    })()
+    activity.stopping = retiring
+    await retiring
+  }
+
   private async boot(
     id: string,
     options: RuntimeEnsureOptions,
     skillScope?: RuntimeSkillScope
   ): Promise<{ ok: boolean; error?: string }> {
+    const stale = this.runtimes.get(id)
+    if (stale) {
+      await this.retireStaleRuntime(id, stale)
+      if (this.shuttingDown) {
+        await this.releaseFile(id)
+        return { ok: false, error: 'Pi is shutting down.' }
+      }
+      if (this.cancelledStarts.has(id)) {
+        await this.releaseFile(id)
+        return { ok: false }
+      }
+      if (options.sessionFile) {
+        this.fileOwners.set(canonicalSessionFile(options.sessionFile), id)
+      }
+    }
+
     try {
-      if (options.sessionFile) await this.acquireSessionFileLock(options.sessionFile, id)
+      if (options.sessionFile) {
+        await this.acquireSessionFileLock(
+          options.sessionFile,
+          id,
+          () => !this.shuttingDown && !this.cancelledStarts.has(id)
+        )
+      }
     } catch (error) {
       await this.releaseFile(id)
       return { ok: false, error: error instanceof Error ? error.message : String(error) }
@@ -1825,37 +1976,29 @@ export class SessionSupervisor extends EventEmitter {
         : 'main'
     const parentKey =
       role === 'side' && options.parentSessionKey ? this.canonical(options.parentSessionKey) : undefined
-    let runtime = this.runtimes.get(id)
-    if (!runtime) {
-      runtime = this.factory()
-      this.runtimes.set(id, runtime)
-      const activity: RuntimeActivity = {
-        ownerId: id,
-        cwd: options.cwd,
-        role,
-        parentKey,
-        writes: 0,
-        running: false,
-        settlements: 0,
-        nameWrites: 0,
-        fresh: !options.sessionFile && id.startsWith('draft:'),
-        promptStarts: 0,
-        externalContext: false,
-        prewarmOnly: options.prewarm === true,
-        ...(skillScope
-          ? { trustProject: skillScope.trustProject, piPath: skillScope.piPath?.trim() ?? '' }
-          : {}),
-        lastAccessed: 0
-      }
-      this.activity.set(runtime, activity)
-      if (role === 'side' && parentKey) this.linkSideToParent(id, parentKey)
-      this.attach(runtime)
-    } else {
-      const activity = this.activity.get(runtime)
-      if (activity && role === 'side' && parentKey) {
-        this.linkSideToParent(id, parentKey)
-      }
+    const runtime = this.factory()
+    this.runtimes.set(id, runtime)
+    const activity: RuntimeActivity = {
+      ownerId: id,
+      cwd: options.cwd,
+      role,
+      parentKey,
+      writes: 0,
+      running: false,
+      settlements: 0,
+      nameWrites: 0,
+      fresh: !options.sessionFile && id.startsWith('draft:'),
+      promptStarts: 0,
+      externalContext: false,
+      prewarmOnly: options.prewarm === true,
+      ...(skillScope
+        ? { trustProject: skillScope.trustProject, piPath: skillScope.piPath?.trim() ?? '' }
+        : {}),
+      lastAccessed: 0
     }
+    this.activity.set(runtime, activity)
+    if (role === 'side' && parentKey) this.linkSideToParent(id, parentKey)
+    this.attach(runtime)
     let started: { ok: boolean; error?: string }
     try {
       started = await runtime.start({
@@ -1912,8 +2055,17 @@ export class SessionSupervisor extends EventEmitter {
       return { ok: false, error: error instanceof Error ? error.message : String(error) }
     }
     const owner = this.ownerOf(runtime) ?? id
-    const activity = this.activity.get(runtime)
-    if (activity) this.touchRuntime(activity)
+    if (
+      this.shuttingDown ||
+      activity.stopping ||
+      activity.finalizing ||
+      this.cancelledStarts.has(id) ||
+      !runtime.isRunning ||
+      this.runtimes.get(owner) !== runtime
+    ) {
+      return { ok: false }
+    }
+    this.touchRuntime(activity)
     this.scheduleWarm(owner)
     return { ok: true }
   }
@@ -2490,7 +2642,11 @@ export class SessionSupervisor extends EventEmitter {
     startup: boolean
   ): Promise<void> {
     if (activity.finalizing || this.ownerOf(runtime) !== from || from === file) return
-    await this.acquireSessionFileLock(file, from)
+    await this.acquireSessionFileLock(
+      file,
+      from,
+      () => !this.shuttingDown && !activity.stopping && !activity.finalizing && this.ownerOf(runtime) === from
+    )
     if (activity.finalizing || this.ownerOf(runtime) !== from) {
       // Another state read may have rebound this runtime while the lock was
       // being acquired. Do not leave a second map entry or an orphaned lock.
@@ -2580,6 +2736,10 @@ export class SessionSupervisor extends EventEmitter {
     for (const [file, owner] of this.fileOwners) {
       if (owner === id || this.canonical(owner) === id) this.fileOwners.delete(file)
     }
+    const inFlight = [...this.acquiringSessionFileLocks.values()]
+      .filter((entry) => entry.ownerId === id || this.canonical(entry.ownerId) === id)
+      .map((entry) => entry.promise)
+    if (inFlight.length > 0) await Promise.allSettled(inFlight)
     const locks = [...this.sessionFileLocks].filter(([, lock]) =>
       lock.ownerId === id || this.canonical(lock.ownerId) === id
     )
@@ -2597,35 +2757,75 @@ export class SessionSupervisor extends EventEmitter {
     }
   }
 
-  private async acquireSessionFileLock(file: string, ownerId: string): Promise<HeldSessionFileLock | undefined> {
+  private async acquireSessionFileLock(
+    file: string,
+    ownerId: string,
+    verifyOwner?: () => boolean
+  ): Promise<HeldSessionFileLock | undefined> {
     const key = canonicalSessionFile(file)
+    const sameOwner = (left: string, right: string) => left === right || this.canonical(left) === this.canonical(right)
     const held = this.sessionFileLocks.get(key)
     if (held) {
-      if (held.ownerId === ownerId) return held
+      if (sameOwner(held.ownerId, ownerId)) return held
+      throw new SessionFileLockError('This conversation is already open in another Pi Desktop process.')
+    }
+    const inFlight = this.acquiringSessionFileLocks.get(key)
+    if (inFlight) {
+      if (sameOwner(inFlight.ownerId, ownerId)) {
+        const acquired = await inFlight.promise
+        if (acquired && verifyOwner && !verifyOwner()) {
+          await this.releaseSessionFileLock(key, acquired.ownerId)
+          return undefined
+        }
+        return acquired
+      }
       throw new SessionFileLockError('This conversation is already open in another Pi Desktop process.')
     }
     if (!existsSync(file) && (!path.isAbsolute(file) || !existsSync(path.dirname(file)))) return undefined
 
     const lock: HeldSessionFileLock = { ownerId, release: async () => {} }
-    try {
-      lock.release = await properLockfile.lock(key, {
-        realpath: false,
-        retries: 0,
-        onCompromised: () => {
-          void this.stop(lock.ownerId).catch(() => {})
+    const isMutation = ownerId.startsWith('mutation:')
+    const pending = (async (): Promise<HeldSessionFileLock | undefined> => {
+      try {
+        lock.release = await properLockfile.lock(key, {
+          realpath: false,
+          retries: 0,
+          onCompromised: () => {
+            void this.stop(lock.ownerId).catch(() => {})
+          }
+        })
+      } catch (error) {
+        const code = typeof error === 'object' && error !== null && 'code' in error
+          ? String((error as { code?: unknown }).code)
+          : undefined
+        if (code === 'ELOCKED') {
+          throw new SessionFileLockError('This conversation is already open in another Pi Desktop process.')
         }
-      })
-    } catch (error) {
-      const code = typeof error === 'object' && error !== null && 'code' in error
-        ? String((error as { code?: unknown }).code)
-        : undefined
-      if (code === 'ELOCKED') {
-        throw new SessionFileLockError('This conversation is already open in another Pi Desktop process.')
+        throw new Error(`Could not lock this conversation: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
       }
-      throw new Error(`Could not lock this conversation: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
+      const ownerInvalid =
+        (!isMutation && (this.shuttingDown || this.cancelledStarts.has(this.canonical(ownerId)))) ||
+        (verifyOwner ? !verifyOwner() : false)
+      if (ownerInvalid) {
+        try {
+          await lock.release()
+        } catch (error) {
+          console.error('[pi-desktop] could not release a session file lock:', error)
+        }
+        return undefined
+      }
+      this.sessionFileLocks.set(key, lock)
+      return lock
+    })()
+    const entry = { ownerId, promise: pending }
+    this.acquiringSessionFileLocks.set(key, entry)
+    try {
+      return await pending
+    } finally {
+      if (this.acquiringSessionFileLocks.get(key) === entry) {
+        this.acquiringSessionFileLocks.delete(key)
+      }
     }
-    this.sessionFileLocks.set(key, lock)
-    return lock
   }
 
   private async releaseSessionFileLock(file: string, ownerId?: string): Promise<void> {

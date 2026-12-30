@@ -657,6 +657,23 @@ function composerClientKey(state: AppStore, key: string): string {
   return state.threads[key]?.clientKey || key || state.clientKey || '__fallback__'
 }
 
+/**
+ * The submission in flight for a conversation, wherever it was recorded.
+ *
+ * A send can be the reason its thread comes into being — the first Side Chat
+ * prompt creates one — and the record is written under the identity that
+ * existed when the reader pressed send. Reading only the thread's own
+ * `clientKey` missed that record the moment the thread appeared, which is how a
+ * box kept words whose bubble was already on screen.
+ */
+function submittingDraftFor(
+  state: AppStore,
+  key: string
+): (ComposerSubmission & { nextDraft?: ComposerDraft }) | undefined {
+  const thread = state.threads[key]
+  return (thread ? state.submittingDrafts[thread.clientKey] : undefined) ?? state.submittingDrafts[key]
+}
+
 // Until acceptance the submitted revision stays recoverable on disk. Show
 // the next box only while that exact revision is already in the transcript.
 export function editableComposerDraft(state: AppStore, key: string): ComposerDraft | undefined {
@@ -664,7 +681,7 @@ export function editableComposerDraft(state: AppStore, key: string): ComposerDra
   if (!draft) return
   const thread = state.threads[key]
   if (!thread?.items.length || thread.run.settled || thread.run.phase === 'aborting') return draft
-  const submission = state.submittingDrafts[thread.clientKey]
+  const submission = submittingDraftFor(state, key)
   return submission?.draft === draft && submission.nextDraft
     ? submission.nextDraft
     : draft
@@ -680,9 +697,24 @@ function opensDraft(key: string, thread: SessionThread | undefined, text: string
 function previewsIdleSend(key: string, thread: SessionThread | undefined, text: string): boolean {
   // Any settled conversation sending a normal prompt puts its bubble on screen
   // and clears the composer right away, even while a cold Pi process boots.
-  if (!thread?.run.settled || text.startsWith('/') || text.startsWith('!')) return false
-  if (thread.items.length > 0) return true
-  return key.startsWith('draft:') || thread.historyLoaded === true
+  // A conversation the store has no thread for yet is an empty, settled one:
+  // its first prompt is the turn it opens.
+  if (thread && !thread.run.settled) return false
+  if (text.startsWith('/') || text.startsWith('!')) return false
+  if (thread && thread.items.length > 0) return true
+  return key.startsWith('draft:') || thread?.historyLoaded === true
+}
+
+/**
+ * Will the reader's words stand in the transcript the moment they are sent?
+ *
+ * A prompt that steers a run which is still open is an interjection: the store
+ * paints that bubble before Pi answers, because Pi can hold the message for
+ * minutes (a settle handler sleeping on a throttle retry, the working-folder
+ * gate, a cold process).
+ */
+function paintsInterjection(thread: SessionThread | undefined, kind: QueueKind): boolean {
+  return Boolean(kind === 'steer' && thread && !thread.run.settled)
 }
 
 function restoreCancelledPrompts(
@@ -3288,14 +3320,6 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
   },
   forgetSessionNotice: (file) => {
     const key = threadKey(file)
-    // The conversation is gone, so is what it opened: the sidebar has no row
-    // left to carry the mark, and the entry would only name a dead file.
-    if (key && key in get().createdPullRequests) {
-      const createdPullRequests = { ...get().createdPullRequests }
-      delete createdPullRequests[key]
-      saveCreatedPullRequests(createdPullRequests)
-      set({ createdPullRequests })
-    }
     if (!key || !(key in get().sessionNotices)) return
     const sessionNotices = { ...get().sessionNotices }
     delete sessionNotices[key]
@@ -3369,14 +3393,15 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
   async requestPromptPrediction(sessionKey) {
     const key = threadKey(sessionKey.trim())
     if (!key || key.startsWith('draft:')) return
-    if (get().settings.promptPrediction !== true) return
+    const initial = get()
+    if (initial.settings.promptPrediction !== true) return
     // The reader already has something to send; a guess would be spent on a
     // box that is not empty and then dropped.
-    if (!composerDraftAcceptsPrediction(get().drafts[key])) return
-    if (get().submittingDrafts[key]) return
+    if (!composerDraftAcceptsPrediction(initial.drafts[key])) return
+    if (initial.submittingDrafts[composerClientKey(initial, key)]) return
     const sequence = ++promptPredictionRequestSequence
     promptPredictionPendingKey = key
-    if (get().promptPrediction) set({ promptPrediction: undefined })
+    if (initial.promptPrediction) set({ promptPrediction: undefined })
     try {
       const text = await window.pi.predictions.suggest(key)
       if (promptPredictionPendingKey === key) promptPredictionPendingKey = ''
@@ -3384,7 +3409,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       const state = get()
       if (threadKey(viewKeyOf(state)) !== key) return
       if (!composerDraftAcceptsPrediction(state.drafts[key])) return
-      if (state.submittingDrafts[key]) return
+      if (state.submittingDrafts[composerClientKey(state, key)]) return
       set({ promptPrediction: { key, text } })
     } catch {
       if (promptPredictionPendingKey === key) promptPredictionPendingKey = ''
@@ -4927,6 +4952,17 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       }
       forgetDeletedThread(file)
       get().forgetSessionNotice(file)
+      // The conversation is gone, so is what it opened: the sidebar has no row
+      // left to carry the mark, and the entry would only name a dead file.
+      const key = canonicalFile
+      const latestPullRequests = get().createdPullRequests
+      if (key && (key in latestPullRequests || file in latestPullRequests)) {
+        const createdPullRequests = { ...latestPullRequests }
+        delete createdPullRequests[key]
+        if (file !== key) delete createdPullRequests[file]
+        saveCreatedPullRequests(createdPullRequests)
+        set({ createdPullRequests })
+      }
       const sessions = currentState.sessions.filter((entry) => entry.file !== file)
       const clearingActiveSide = Boolean(
         boundSideKey &&
@@ -5494,6 +5530,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     let removedDraft = false
 
     if (prevKey && prevKey !== nextKey) {
+      clearThreadExtensionUiMeta(threads[prevKey])
       delete threads[prevKey]
       clearClientFollowUps(prevKey)
       if (prevKey in drafts) {
@@ -5512,6 +5549,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     }
 
     deletedSessionKeys.delete(nextKey)
+    clearThreadExtensionUiMeta(threads[nextKey])
     threads[nextKey] = freshThread
     sideParentByKey[nextKey] = mainKey
     const sideByMainKey = { ...state.sideByMainKey, [mainKey]: nextKey }
@@ -5825,7 +5863,13 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     // The interjection is visible at once, for the same reason as in the main
     // conversation: Pi can hold its answer while a settle handler runs, and a
     // message that appears only after that answer reads as a vanishing prompt.
-    const showInterjection = sendKind === 'steer' && !stateSnapshot.run.settled
+    // A side run with nothing on screen yet has no turn to fold into, so the
+    // first prompt opens one instead of turning into an interjection.
+    // An image prompt is never an interjection, whatever kind the caller sent:
+    // its options travel with the run it opens (`/desktop-image` sets the turn
+    // up), and a steer would be folded into a run that already started.
+    const showInterjection =
+      !isImagePrompt && paintsInterjection(ownGet().threads[threadKey(sideKey)], sendKind)
     update((state) => ({
       error: undefined,
       isStreaming: true,
@@ -6087,9 +6131,19 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     const isActiveSide = Boolean(key && state.sideSessionKey && key === threadKey(state.sideSessionKey))
     if (!isActiveMain && !isActiveSide) return false
     const client = composerClientKey(state, key)
-    if (state.submittingDrafts[client]) return false
-    const previews = isActiveMain && previewsIdleSend(key, state.threads[key], text.trim())
-    const pending = previews
+    // The thread this prompt is about may not exist yet (the first Side Chat
+    // prompt is what creates one), so the guard asks the same tolerant question
+    // the box does: a held Enter must not slip through as a second send.
+    if (submittingDraftFor(state, key)) return false
+    // The box leaves the reader's words behind the moment those words are on
+    // screen, whichever surface they were typed on. Both are asked the same
+    // question — the idle send paints its bubble, a steer paints an
+    // interjection — because a Side Chat prompt waits behind the working folder
+    // exactly like a main one, and its box used to hold the text for as long as
+    // Pi took to answer the send (minutes on a busy folder).
+    const thread = state.threads[key]
+    const showsAtOnce = paintsInterjection(thread, kind) || previewsIdleSend(key, thread, text.trim())
+    const pending = showsAtOnce
       ? { ...submission, nextDraft: composerDraftAfterSend(draft, text, imageOptions) }
       : submission
     set({ submittingDrafts: { ...state.submittingDrafts, [client]: pending } })
@@ -6251,7 +6305,9 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     // conversation must not watch their words land in neither the box nor the
     // transcript. Pi's `message_start` replaces this bubble through
     // `findPendingUser`; every path that never sends it clears the pending item.
-    const showInterjection = kind === 'steer' && !view.run.settled
+    // A run with nothing on screen yet has no turn to fold into, so its prompt
+    // opens one instead of being marked an interjection.
+    const showInterjection = paintsInterjection(view.threads[key], kind)
     const preview = showInterjection ? { ...pendingPrompt, steering: true } : previews ? pendingPrompt : undefined
     update((state) => ({
       error: undefined,
@@ -6773,8 +6829,13 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
         void tracedRpc(threadKey(key), 'abort_bash', undefined, undefined, 'user-stop').catch(() => {})
       }
       await tracedRpc(threadKey(key), 'abort', undefined, undefined, 'user-stop')
-      if (clearFailure !== undefined) throw clearFailure
-      if (removed?.queueError !== undefined) throw new Error(removed.queueError)
+      // Abort reached Pi cleanly; surface any queue-clear failure without
+      // entering the abort-failure fallback that kills the live Pi process.
+      if (clearFailure !== undefined) {
+        update({ error: messageOf(clearFailure) })
+      } else if (removed?.queueError !== undefined) {
+        update({ error: removed.queueError })
+      }
     } catch (error) {
       // The stop never reached Pi. Leaving the phase on `aborting` would keep
       // rejecting every later prompt and keep the stop button disabled for
@@ -7154,6 +7215,9 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     const liveTargetKey = key ? threadKey(key) : ''
     const previousPendingThinking = liveTargetKey ? pendingThinkingSelections.get(liveTargetKey) : undefined
     let queuedPendingThinking = false
+    const hadPreviousSideThinking = Boolean(isSide && key && key in get().sideThinkingOverrides)
+    const previousSideThinking = isSide && key ? get().sideThinkingOverrides[key] : undefined
+    let wroteSideThinkingOverride = false
     try {
       // A cold chat has no process yet. Starting one just to store the effort
       // is what the empty card was avoiding; the next launch already reads
@@ -7165,6 +7229,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       const fresh = !key || key.startsWith('draft:')
       if (isSide) {
         if (key) {
+          wroteSideThinkingOverride = true
           set((state) => ({
             sideThinkingOverrides: {
               ...state.sideThinkingOverrides,
@@ -7235,6 +7300,24 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       if (queuedPendingThinking && liveTargetKey && pendingThinkingSelections.get(liveTargetKey) === level) {
         if (previousPendingThinking !== undefined) pendingThinkingSelections.set(liveTargetKey, previousPendingThinking)
         else pendingThinkingSelections.delete(liveTargetKey)
+      }
+      if (wroteSideThinkingOverride && key) {
+        const currentSideKey = threadKey(key)
+        const keysToRestore = currentSideKey && currentSideKey !== key ? [key, currentSideKey] : [key]
+        set((state) => {
+          const next = { ...state.sideThinkingOverrides }
+          let changed = false
+          for (const targetKey of keysToRestore) {
+            if (next[targetKey] !== level) continue
+            if (hadPreviousSideThinking && previousSideThinking !== undefined) {
+              next[targetKey] = previousSideThinking
+            } else {
+              delete next[targetKey]
+            }
+            changed = true
+          }
+          return changed ? { sideThinkingOverrides: next } : {}
+        })
       }
       restorePaintedLevel()
       bindSet(set, get, owner)({ error: messageOf(error) })
@@ -8074,10 +8157,11 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       // for retry rather than silently leaving Pi waiting forever.
       await window.pi.runtime.respondUi(request.id, response, routeKey || request.ownerId)
       clearExtensionUiMeta([request.id])
-      const ownerKey = routeKey || threadKey(viewKeyOf(get()))
+      const ownerKey = threadKey(routeKey || viewKeyOf(get()))
       if (ownerKey) {
         bindSet(set, get, ownerKey)((current) => {
-          const remaining = pendingDialogsFor(get().threads[ownerKey], current.uiRequest).filter(
+          const canonicalOwner = threadKey(ownerKey)
+          const remaining = pendingDialogsFor(get().threads[canonicalOwner], current.uiRequest).filter(
             (entry) => entry.id !== request!.id
           )
           return {
@@ -8090,14 +8174,17 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
           }
         })
       } else {
-        set((current) => ({
-          uiRequests: (current.uiRequests ?? []).filter((entry) => entry.id !== request!.id),
-          uiRequest: (current.uiRequests ?? []).filter((entry) => entry.id !== request!.id)[0],
-          run:
-            current.run.phase === 'waiting_approval'
-              ? { ...current.run, phase: phaseAfterDialog(current, 0) }
-              : current.run
-        }))
+        set((current) => {
+          const remaining = (current.uiRequests ?? []).filter((entry) => entry.id !== request!.id)
+          return {
+            uiRequests: remaining,
+            uiRequest: remaining[0],
+            run:
+              current.run.phase === 'waiting_approval'
+                ? { ...current.run, phase: phaseAfterDialog(current, remaining.length) }
+                : current.run
+          }
+        })
       }
     } catch (error) {
       const message = messageOf(error) || 'Could not send your response'
@@ -9187,7 +9274,8 @@ async function rewindToMessageEdit(
     // saved transcript up to the entry Pi just confirmed it could rewind.
     await get().reloadMessages(key, history && editIndex >= 0 ? {
       messages: history.messages.slice(0, editIndex),
-      historyTruncated: history.historyTruncated
+      historyTruncated: history.historyTruncated,
+      toolOutputsTruncated: history.toolOutputsTruncated
     } : undefined)
     completed = true
     return { key, prompt, images: resolvedImages, deadTurn }
@@ -10270,7 +10358,7 @@ function applyRuntimeStatus(set: SetState, status: RuntimeStatus): void {
 function runContextOf(
   get: GetState,
   ownerKey?: string
-): { sessionKey: string; runId?: string; turnId?: string } {
+): { sessionKey: string; runId?: string; turnId?: string; attachedRun?: boolean } {
   const state = get()
   return {
     // The store's own conversation key is the stable thread id: the session
@@ -10279,7 +10367,10 @@ function runContextOf(
     // per-thread transcript are stored under.
     sessionKey: ownerKey ? threadKey(ownerKey) : viewKeyOf(state),
     runId: state.run.runId,
-    turnId: state.run.turnId
+    turnId: state.run.turnId,
+    ...(state.run.attached && !state.run.settled && state.run.phase !== 'idle'
+      ? { attachedRun: true }
+      : {})
   }
 }
 
@@ -11341,14 +11432,18 @@ function handleEvent(
         // Whether this prompt joins the run already on screen: the same rule the
         // reducer uses to mark it `steering` — the run has already put an item in
         // the transcript, so this message is an interjection rather than the
-        // prompt that started the run.
-        const liveRunId = get().run.runId
-        const steerIntoRun = Boolean(liveRunId) &&
-          get().items.some((item) => (item as { runId?: string }).runId === liveRunId)
+        // prompt that started the run. A run adopted after reload (`attached`)
+        // carries no `runId` of its own, so an echoed user prompt on that open
+        // run is an interjection into the already-running turn as well.
+        const before = get().run
+        const liveRunId = before.runId
+        const steerIntoRun =
+          (Boolean(before.attached) && !before.settled && before.phase !== 'idle' && get().items.length > 0) ||
+          (Boolean(liveRunId) &&
+            get().items.some((item) => (item as { runId?: string }).runId === liveRunId))
         // A run this window met in flight is not a prompt opening its own run:
         // Pi echoed a steer into it, and a second id and clock would restart
         // the reading of work that was already under way.
-        const before = get().run
         const mintsRun = (!before.runId && !before.attached) ||
           before.phase === 'idle' || before.settled
         set((state) => ({

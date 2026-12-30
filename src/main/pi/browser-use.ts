@@ -18,6 +18,8 @@ export function browserUseExtension(): string {
 
 const BRIDGE_URL = process.env.PI_DESKTOP_BROWSER_BRIDGE_URL || '';
 const BRIDGE_TOKEN = process.env.PI_DESKTOP_BROWSER_BRIDGE_TOKEN || '';
+delete process.env.PI_DESKTOP_BROWSER_BRIDGE_URL;
+delete process.env.PI_DESKTOP_BROWSER_BRIDGE_TOKEN;
 const ACTIONS = [
   'open', 'snapshot', 'screenshot', 'click', 'type', 'press', 'scroll',
   'evaluate', 'tabs', 'switch', 'close', 'back', 'forward', 'reload', 'wait', 'console'

@@ -8,18 +8,21 @@
  * reply, `--numstat -p` puts the NUL-framed rows and the unified patch behind
  * it, and a warm reply is **~15 ms** (`output/audit/probe-diff-tree-protocol.mjs`).
  *
- * `--stdin` has no length prefix, so a reply is framed here: the request is
- * written twice, the start of the second reply ends the first, and the duplicate
- * is dropped by the next request — a request ignores everything before its own
- * first marker, so the buffer never grows past one reply. The marker begins with
- * a NUL, which patch text cannot contain (binary data is base85 in a patch), so
- * a patch can never look like a frame.
+ * `--stdin` has no length prefix, so a reply is framed here with a unique
+ * per-request sentinel line (`@@PI_END:<uuid>@@`): git echoes any non-OID line
+ * verbatim and flushes stdout, so every commit — including empty, merge and
+ * missing hashes — ends deterministically with zero leftover bytes in the pipe
+ * and only computes each diff once. The marker begins with a NUL, which patch
+ * text cannot contain (binary data is base85 in a patch), so a patch can never
+ * look like a frame.
  *
  * Every answer is checked before it is believed: a reply that does not parse, a
- * child that stops, a timeout, or a file list that disagrees with the patch's
- * own blocks all answer `null`, and the caller keeps its two processes. A warm
- * read is an optimisation here, never the only road.
+ * merge commit (where `git show` builds a combined diff), a child that stops, a
+ * timeout, or a file list that disagrees with the patch's own blocks all answer
+ * `null`, and the caller keeps its two processes. A warm read is an optimisation
+ * here, never the only road.
  */
+import { randomUUID } from 'node:crypto'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 
 /** A reply longer than this is not a commit read worth trusting. */
@@ -31,6 +34,8 @@ const REPLY_TIMEOUT_MS = 10_000
 
 /** `\0COMMIT\x1f<sha>\x1f` — the frame, and the front of every reply. */
 const MARKER_PREFIX = '\u0000COMMIT\u001f'
+/** `diff-tree --stdin` only resolves full SHA-1 (40) or SHA-256 (64) hex OIDs. */
+const FULL_OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
 
 export interface CommitDiffReply {
   /** The metadata fields, `\x1f`-separated: hash, subject, author, seconds, parents, body. */
@@ -58,6 +63,16 @@ export function getDiffTreeStats(): DiffTreeStats {
   return { helpersStarted, reads: replyReads, fallbacks: replyFallbacks }
 }
 
+interface PendingRequest {
+  hash: string
+  /** Unique non-OID sentinel line echoed verbatim by `diff-tree --stdin`. */
+  sentinel: Buffer
+  /** Leading bytes already scanned for `sentinel`. */
+  scannedBytes: number
+  resolve: (reply: string | null) => void
+  timer: NodeJS.Timeout
+}
+
 interface Helper {
   key: string
   child: ChildProcessWithoutNullStreams
@@ -65,16 +80,7 @@ interface Helper {
   chunks: Buffer[]
   bufferedBytes: number
   /** The request waiting for its frame, if any. */
-  pending: {
-    hash: string
-    marker: Buffer
-    /** Byte offset of the first marker in `chunks`, or -1 until located. */
-    firstOffset: number
-    /** Leading bytes already scanned for the next marker. */
-    scannedBytes: number
-    resolve: (reply: string | null) => void
-    timer: NodeJS.Timeout
-  } | null
+  pending: PendingRequest | null
   queue: (() => void)[]
   idle: NodeJS.Timeout | undefined
   closed: boolean
@@ -162,17 +168,24 @@ function findMarkerInChunks(
 }
 
 /** The reply for one commit, or null when the child cannot answer. */
-function parseReply(reply: string, hash: string): CommitDiffReply | null {
+function parseReply(raw: string, hash: string): CommitDiffReply | null {
   const marker = `${MARKER_PREFIX}${hash}\u001f`
-  if (!reply.startsWith(marker)) return null
-  // `-z` terminates every commit's output with a NUL, so the frame that ended
-  // this reply left one behind it.
+  const start = raw.indexOf(marker)
+  // `-z` inserts leading NUL commit separators before subsequent replies,
+  // never arbitrary bytes before our commit marker.
+  if (start < 0 || raw.slice(0, start).replace(/\u0000/g, '') !== '') return null
+  const reply = raw.slice(start)
+  // `-z` terminates commit output with NULs; strip trailing ones before slicing.
   const text = reply.replace(/\u0000+$/, '')
   const metaEnd = text.indexOf('\u0000', marker.length)
   if (metaEnd < 0) return null
   // The frame carries the hash; the meta keeps it as its first field, so the
   // field layout is the one the spawned `--format=%H%x1f…` read produces.
   const meta = `${hash}\u001f${text.slice(marker.length, metaEnd)}`
+  // Merge commits (2+ parents) have combined diffs in `git show`; let the
+  // caller fall back to `git show` immediately instead of returning empty files.
+  const parents = (meta.split('\u001f')[4] ?? '').trim().split(/\s+/).filter(Boolean)
+  if (parents.length > 1) return null
   const body = text.slice(metaEnd + 1).replace(/^[\0\n]+/, '')
   const { rows, patch } = splitRowsAndPatch(body)
   const statuses = statusesOfPatch(patch)
@@ -267,7 +280,6 @@ function stopHelper(helper: Helper): void {
   helper.pending = null
   if (pending) {
     clearTimeout(pending.timer)
-    replyFallbacks += 1
     pending.resolve(null)
   }
   const queued = helper.queue
@@ -280,29 +292,17 @@ function drain(helper: Helper): void {
   for (;;) {
     const pending = helper.pending
     if (!pending || helper.closed) return
-    const overlap = Math.max(0, pending.marker.length - 1)
-    if (pending.firstOffset < 0) {
-      const searchFrom = Math.max(0, pending.scannedBytes - overlap)
-      const first = findMarkerInChunks(helper.chunks, helper.bufferedBytes, pending.marker, searchFrom)
-      if (first < 0) {
-        pending.scannedBytes = helper.bufferedBytes
-        return
-      }
-      if (first > 0) dropLeadingBytes(helper, first)
-      pending.firstOffset = 0
-      pending.scannedBytes = pending.marker.length
-    }
-    const minSecond = pending.firstOffset + pending.marker.length
-    const searchFrom = Math.max(minSecond, pending.scannedBytes - overlap)
-    const second = findMarkerInChunks(helper.chunks, helper.bufferedBytes, pending.marker, searchFrom)
-    if (second < 0) {
+    const overlap = Math.max(0, pending.sentinel.length - 1)
+    const searchFrom = Math.max(0, pending.scannedBytes - overlap)
+    const end = findMarkerInChunks(helper.chunks, helper.bufferedBytes, pending.sentinel, searchFrom)
+    if (end < 0) {
       pending.scannedBytes = helper.bufferedBytes
       return
     }
-    const reply = sliceChunks(helper.chunks, pending.firstOffset, second).toString('utf8')
-    // Everything before the next request's own marker is the duplicate reply this
-    // framing asked for; the next request drops it once its own marker lands.
-    dropLeadingBytes(helper, second)
+    const reply = sliceChunks(helper.chunks, 0, end).toString('utf8')
+    // Consume the reply together with its sentinel line so the next request
+    // starts on a clean buffer with zero leftover bytes.
+    dropLeadingBytes(helper, end + pending.sentinel.length)
     helper.pending = null
     clearTimeout(pending.timer)
     pending.resolve(reply)
@@ -323,6 +323,9 @@ function startHelper(key: string, root: string): Helper | undefined {
         '-r',
         '-M',
         '--no-color',
+        // Print the metadata header even for empty and merge commits so they
+        // never go silent on the pipe.
+        '--always',
         // The metadata rides in front of the reply; the rows and the patch after.
         '--pretty=format:%x00COMMIT%x1f%H%x1f%s%x1f%an%x1f%at%x1f%P%x1f%b%x00',
         '--numstat',
@@ -358,6 +361,9 @@ function startHelper(key: string, root: string): Helper | undefined {
     }
     drain(helper)
   })
+  child.stdin.on('error', () => stopHelper(helper))
+  child.stdout.on('error', () => stopHelper(helper))
+  child.stderr.on('error', () => stopHelper(helper))
   child.on('error', () => stopHelper(helper))
   child.on('exit', () => stopHelper(helper))
   // stderr is diagnostics, not protocol; drain it so a full pipe cannot stall.
@@ -377,37 +383,30 @@ function request(helper: Helper, hash: string): Promise<string | null> {
   return new Promise<string | null>((resolve) => {
     const run = (): void => {
       if (helper.closed) {
-        replyFallbacks += 1
         resolve(null)
         return
       }
-      const marker = Buffer.from(`${MARKER_PREFIX}${hash}\u001f`, 'utf8')
-      // Everything before this request's first marker is a duplicate reply or a
-      // reply nobody is waiting for any more: the request's own reply starts at
-      // its marker, so the prefix can go before more bytes arrive.
-      const start = findMarkerInChunks(helper.chunks, helper.bufferedBytes, marker, 0)
-      if (start > 0) dropLeadingBytes(helper, start)
-      const timer = setTimeout(() => {
-        if (helper.pending?.hash !== hash) return
-        stopHelper(helper)
-      }, REPLY_TIMEOUT_MS)
-      timer.unref?.()
-      helper.pending = {
+      const sentinelLine = `@@PI_END:${randomUUID()}@@`
+      const sentinel = Buffer.from(`${sentinelLine}\n`, 'utf8')
+      const entry: PendingRequest = {
         hash,
-        marker,
-        firstOffset: start >= 0 ? 0 : -1,
-        scannedBytes: start >= 0 ? marker.length : helper.bufferedBytes,
-        timer,
+        sentinel,
+        scannedBytes: 0,
+        timer: setTimeout(() => {
+          if (helper.pending !== entry) return
+          stopHelper(helper)
+        }, REPLY_TIMEOUT_MS),
         resolve: (reply) => {
-          if (reply === null) replyFallbacks += 1
-          else replyReads += 1
           resolve(reply)
           pump(helper)
         }
       }
+      entry.timer.unref?.()
+      helper.pending = entry
       try {
-        // The duplicate is the frame: the second reply's marker ends the first.
-        helper.child.stdin.write(`${hash}\n${hash}\n`)
+        // Git echoes the non-OID sentinel verbatim and flushes stdout right
+        // after the commit output (or immediately when the hash is unknown).
+        helper.child.stdin.write(`${hash}\n${sentinelLine}\n`)
       } catch {
         stopHelper(helper)
         return
@@ -425,6 +424,13 @@ export async function readCommitDiff(root: string, hash: string): Promise<Commit
   // An escape hatch for a machine where the child misbehaves: the spawned read is
   // then the only road, exactly as it was before this file existed.
   if (process.env.PI_DESKTOP_GIT_CHILDREN === 'off') return null
+  const normalized = hash.trim().toLowerCase()
+  // Short hashes are echoed verbatim by `diff-tree --stdin` instead of being
+  // expanded; bypass the warm child so the caller resolves them with `git show`.
+  if (!FULL_OID.test(normalized)) {
+    replyFallbacks += 1
+    return null
+  }
   const key = process.platform === 'win32' ? root.toLowerCase() : root
   let helper = helpers.get(key)
   if (!helper || helper.closed) helper = startHelper(key, root)
@@ -435,9 +441,14 @@ export async function readCommitDiff(root: string, hash: string): Promise<Commit
   if (helper.idle) clearTimeout(helper.idle)
   helper.idle = undefined
   try {
-    const reply = await request(helper, hash)
-    if (!reply) return null
-    return parseReply(reply, hash)
+    const reply = await request(helper, normalized)
+    const parsed = reply !== null ? parseReply(reply, normalized) : null
+    if (!parsed) {
+      replyFallbacks += 1
+      return null
+    }
+    replyReads += 1
+    return parsed
   } finally {
     if (!helper.closed) {
       helper.idle = setTimeout(() => stopHelper(helper), IDLE_MS)

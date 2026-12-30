@@ -34,11 +34,11 @@ test('the shell toggles both pages from the key, and the sidebar prints the chor
   const sidebar = read('src/renderer/src/components/Sidebar.tsx')
   assert.match(
     sidebar,
-    /title=\{withChordHint\(t\('Scheduled tasks'\), 'open-scheduled', shortcutBindings\)\}/
+    /title=\{withChordHint\(t\('Scheduled tasks'\), 'open-scheduled', shortcutBindings, platform\)\}/
   )
   assert.match(
     sidebar,
-    /title=\{withChordHint\(t\('Plugins & skills'\), 'open-marketplace', shortcutBindings\)\}/
+    /title=\{withChordHint\(t\('Plugins & skills'\), 'open-marketplace', shortcutBindings, platform\)\}/
   )
 })
 

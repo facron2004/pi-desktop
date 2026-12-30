@@ -22,6 +22,8 @@ export function DeviceSheet(): React.JSX.Element {
   const connection = useAppStore((state) => state.connection)
   const serverInfo = useAppStore((state) => state.serverInfo)
   const refreshHome = useAppStore((state) => state.refreshHome)
+  const loadStatus = useAppStore((state) => state.loadStatus)
+  const loadModels = useAppStore((state) => state.loadModels)
   const showToast = useAppStore((state) => state.showToast)
   const unpair = useAppStore((state) => state.unpair)
   const [confirming, setConfirming] = useState(false)
@@ -52,7 +54,12 @@ export function DeviceSheet(): React.JSX.Element {
     setReconnecting(true)
     setReconnectNote('正在重新连接…')
     try {
-      await refreshHome()
+      const state = useAppStore.getState()
+      await Promise.all([
+        refreshHome(),
+        loadStatus(),
+        ...(!state.modelsLoaded && !state.modelsLoading ? [loadModels()] : [])
+      ])
       if (!mountedRef.current) return
       const next = useAppStore.getState().connection
       setReconnectNote(next === 'online' ? '已刷新连接' : '暂时无法连接到工作电脑')

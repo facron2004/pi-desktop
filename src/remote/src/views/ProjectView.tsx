@@ -51,10 +51,22 @@ const ProjectComposer = memo(function ProjectComposer({ workspaceId }: { workspa
   const [images, setImages] = useState<DraftImage[]>(() => loadAttachments(draftKey))
   const [picking, setPicking] = useState(false)
   const [attachError, setAttachError] = useState('')
+  const activeKeyRef = useRef(draftKey)
+  const mountedRef = useRef(true)
+  activeKeyRef.current = draftKey
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   useEffect(() => {
     setImages(loadAttachments(draftKey))
     setAttachError('')
+    setPicking(false)
+    setBusy(false)
   }, [draftKey])
 
   const effectiveModelKey = selectedModel ?? defaultModel
@@ -69,16 +81,19 @@ const ProjectComposer = memo(function ProjectComposer({ workspaceId }: { workspa
   const canSend = text.length > 0 && !busy
 
   const addImages = async (files: File[]): Promise<void> => {
+    const targetKey = draftKey
     setPicking(true)
     setAttachError('')
     try {
-      const result = await prepareAttachments(files, draftImageLimit() - images.length)
+      const room = draftImageLimit() - loadAttachments(targetKey).length
+      const result = await prepareAttachments(files, room)
       if (result.images.length > 0) {
-        const next = [...images, ...result.images].slice(0, draftImageLimit())
-        saveAttachments(draftKey, next)
-        setImages(next)
+        const latest = loadAttachments(targetKey)
+        const next = [...latest, ...result.images].slice(0, draftImageLimit())
+        saveAttachments(targetKey, next)
+        if (mountedRef.current && activeKeyRef.current === targetKey) setImages(next)
       }
-      if (result.rejected > 0) {
+      if (result.rejected > 0 && mountedRef.current && activeKeyRef.current === targetKey) {
         setAttachError(
           result.rejected === 1
             ? '有一张图片无法添加：格式不支持，或压缩后仍然太大。'
@@ -86,32 +101,34 @@ const ProjectComposer = memo(function ProjectComposer({ workspaceId }: { workspa
         )
       }
     } finally {
-      setPicking(false)
+      if (mountedRef.current && activeKeyRef.current === targetKey) setPicking(false)
     }
   }
 
   const removeImage = (id: string): void => {
-    const next = images.filter((image) => image.id !== id)
+    const next = loadAttachments(draftKey).filter((image) => image.id !== id)
     saveAttachments(draftKey, next)
     setImages(next)
   }
 
   const submit = async (): Promise<void> => {
     if (!canSend) return
+    const targetKey = draftKey
+    const currentImages = loadAttachments(targetKey)
     setBusy(true)
     try {
-      const sentIds = images.map((image) => image.id).join(',')
-      const outgoing = images.map(({ data, mimeType }) => ({ data, mimeType }))
+      const sentIds = currentImages.map((image) => image.id).join(',')
+      const outgoing = currentImages.map(({ data, mimeType }) => ({ data, mimeType }))
       // The store clears the draft and navigates to the new conversation, so
       // this view is usually unmounted before the request settles. A failed
       // send leaves the draft and its pictures where they were.
       const result = await startConversation(workspaceId, draft, outgoing)
-      if (result !== null && loadAttachments(draftKey).map((image) => image.id).join(',') === sentIds) {
-        clearAttachments(draftKey)
-        setImages([])
+      if (result !== null && loadAttachments(targetKey).map((image) => image.id).join(',') === sentIds) {
+        clearAttachments(targetKey)
+        if (mountedRef.current && activeKeyRef.current === targetKey) setImages([])
       }
     } finally {
-      setBusy(false)
+      if (mountedRef.current && activeKeyRef.current === targetKey) setBusy(false)
     }
   }
 
@@ -300,7 +317,7 @@ export function ProjectView({ workspaceId }: ProjectViewProps): React.JSX.Elemen
           ) : null}
         </div>
 
-        <ProjectComposer workspaceId={workspaceId} />
+        <ProjectComposer key={workspaceId} workspaceId={workspaceId} />
 
         {error && rows.length === 0 ? (
           <div className="m-list__state" role="alert">

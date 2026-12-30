@@ -1,17 +1,19 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowDownWideNarrow, RefreshCw, Search, X } from 'lucide-react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { ArrowDownWideNarrow, ChevronRight, RefreshCw, Search, X } from 'lucide-react'
 import type { ContextAnchor, ContextBreakdown, ContextEntry, SessionContextSnapshot } from '@shared/types'
-import { categoryLabels, matchesContextFilter, type ContextFilter } from '../lib/context-stats'
+import { categoryLabels, type ContextFilter } from '../lib/context-stats'
+import { createContextSearch } from '../lib/context-search'
 import { contextRole, contextRoleCounts, type ContextRole } from '../lib/context-overview'
 import { useAppStore } from '../store/useAppStore'
 import { useSessionMetaSlice } from '../lib/conversation-scope'
 import { useT } from '../lib/i18n'
-import { formatNumber } from '../lib/intl'
+import { CopyButton } from './conversation/CopyButton'
+import { ContextCodeBlock } from './ContextCodeBlock'
 import { ContextPanel } from './ContextPanel'
 import { ContextOverview } from './ContextOverview'
 import { ContextStatistics } from './ContextStatistics'
 import { ContextUsageSummary } from './ContextUsage'
-import { ContextNavigate, ContextRowButton } from './ContextRowButton'
+import { ContextNavigate } from './ContextRowButton'
 import { CONTEXT_JUMP_EVENT, type ContextJumpRequest } from '../lib/context-jump'
 import '../styles/session-context.css'
 
@@ -27,46 +29,74 @@ const roleLabels: Record<ContextRole, string> = {
 /** The chips above the entry list, in reading order; empty roles stay out. */
 const roleOrder: ContextRole[] = ['user', 'assistant', 'tool', 'other']
 
-function ContextRow({ entry, label, hit }: { entry: ContextEntry; label: string; hit: number }) {
+function ContextMessageJson({ snapshotId, index }: { snapshotId: string; index: number }) {
+  const t = useT()
+  const [json, setJson] = useState<string | null>()
+  useEffect(() => {
+    let cancelled = false
+    void window.pi.sessions.contextMessageJson(snapshotId, index).then(
+      value => { if (!cancelled) setJson(value) },
+      () => { if (!cancelled) setJson(null) }
+    )
+    return () => { cancelled = true }
+  }, [snapshotId, index])
+
+  if (json === undefined) return <p role="status">{t('Loading…')}</p>
+  if (json === null) return <p role="alert">{t('Could not read session context')}</p>
+  return (
+    <div className="context-code context-message-json">
+      <div className="context-code__bar">
+        <span className="context-code__lang">JSON</span>
+        <span className="context-code__spacer" />
+        <CopyButton text={json} label="Copy" className="context-code__action context-code__copy" />
+      </div>
+      <pre tabIndex={0} aria-label="JSON">{json}</pre>
+    </div>
+  )
+}
+
+const ContextRow = memo(function ContextRow({ entry, label, hit, snapshotId }: {
+  entry: ContextEntry; label: string; hit: number; snapshotId?: string
+}) {
   const t = useT()
   const [open, setOpen] = useState(false)
   const role = contextRole(entry.category)
   const start = Math.max(0, hit - 24)
   const preview = entry.text.slice(start, start + 160).trim()
-  // A message row reads as the reference log does: the role, then the words.
-  // Only a named entry (a rule file, a tool call) spends a second line on its
-  // name, with the text under it.
-  const showsPreview = !open && preview
+  const snippet = preview ? (start > 0 ? '…' : '') + preview : ''
+  const images = entry.images ? t('Images') + ' × ' + entry.images : ''
   return (
     <div className="context-row" data-role={role}>
-      <ContextRowButton anchor={entry.anchor} open={open} toggle={() => setOpen(!open)}>
-        <span className="context-row__label">
-          <strong>
-            <span className="context-row__role" data-role={role}>
-              {t(roleLabels[role])}
-            </span>
-            {label || (showsPreview ? `${start > 0 ? '…' : ''}${preview}` : '')}
-          </strong>
-          {label && showsPreview ? <span>{start > 0 ? '…' : ''}{preview}</span> : null}
-        </span>
-        <span className="context-row__size">
-          {entry.images ? <span>{t('Images')} × {entry.images}</span> : null}
-          {entry.chars > 0 && <span>{formatNumber(entry.chars)} {t('chars')}</span>}
-        </span>
-      </ContextRowButton>
+      <div className="context-row__actions" data-pi-tip-ignore>
+        <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+          <span className="context-row__role" data-role={role}>{t(roleLabels[role])}</span>
+          <span className="context-row__label">{[label, snippet, images].filter(Boolean).join(' · ')}</span>
+          <ChevronRight size={14} aria-hidden="true" />
+        </button>
+      </div>
       {open && (
         <div className="context-row__body">
-          {entry.text && <pre>{entry.text}</pre>}
-          {entry.chars > entry.text.length && <p>{t('Only the beginning of this entry is shown.')}</p>}
+          {snapshotId && entry.messageIndex !== undefined ? (
+            <ContextMessageJson key={snapshotId + ':' + entry.messageIndex} snapshotId={snapshotId} index={entry.messageIndex} />
+          ) : (
+            <>
+              {entry.text && <ContextCodeBlock text={entry.text} />}
+              {entry.chars > entry.text.length && <p>{t('Only the beginning of this entry is shown.')}</p>}
+            </>
+          )}
           {entry.images ? <p>{t('Image data is omitted.')}</p> : null}
         </div>
       )}
     </div>
   )
-}
+})
+
+const Overview = memo(ContextOverview)
+const Usage = memo(ContextUsageSummary)
+const Statistics = memo(ContextStatistics)
 
 /**
- * The context page below the gauge: the used-context cards, the per-turn chart
+ * The context page below the gauge: the used-context blocks, the per-turn chart
  * and the two sections, then the message ledger and the entries themselves.
  *
  * One list serves every door: a section row presses a filter into it, a role
@@ -86,43 +116,25 @@ export function ContextList({ snapshot, breakdown, used }: {
   const [filter, setFilter] = useState<ContextFilter>()
   const searchRef = useRef<HTMLInputElement>(null)
   const [limit, setLimit] = useState(pageSize)
+  const [detailsLoaded, setDetailsLoaded] = useState(false)
   const term = query.trim().toLowerCase()
 
-  const rows = useMemo(() => {
-    const matches = snapshot.entries.flatMap((entry, index) => {
-      if (filter && !matchesContextFilter(entry, filter)) return []
-      // A message row wears its role chip and the message itself; only a
-      // harness entry (a rule file, a skill) needs a name beside the chip.
-      const label = entry.name ?? (entry.group === 'messages' ? '' : t(categoryLabels[entry.category]))
-      const hit = term ? entry.text.toLowerCase().indexOf(term) : -1
-      if (term && hit < 0 && !label.toLowerCase().includes(term)) return []
-      return [{ entry, index, label, hit }]
-    })
-    if (largest) matches.sort((a, b) => b.entry.chars - a.entry.chars)
-    return matches
-  }, [snapshot, term, largest, t, filter])
-
-  // The page opens on the conversation itself. A search or a pressed section
-  // row widens the scope to whatever it asks for; the chips and the list always
-  // describe the same rows.
-  const scope = useMemo(
-    () => (term || filter ? rows : rows.filter(({ entry }) => entry.group === 'messages')),
-    [rows, term, filter]
-  )
+  const search = useMemo(() => createContextSearch(snapshot.entries, filter, t), [snapshot.entries, filter, t])
+  const scope = useMemo(() => search(term), [search, term])
   const counts = useMemo(() => contextRoleCounts(scope.map((row) => row.entry)), [scope])
-  const selected = useMemo(
-    () => (role === 'all' ? scope : scope.filter(({ entry }) => contextRole(entry.category) === role)),
-    [scope, role]
-  )
+  const selected = useMemo(() => {
+    const rows = role === 'all' ? scope : scope.filter(({ entry }) => contextRole(entry.category) === role)
+    return largest ? [...rows].sort((a, b) => b.entry.chars - a.entry.chars) : rows
+  }, [scope, role, largest])
   const searchLabel = filter ? t('Search filtered entries') : t('Search all context')
 
-  function selectFilter(next?: ContextFilter) {
+  const selectFilter = useCallback((next?: ContextFilter) => {
     setFilter(next)
     setQuery('')
     setRole('all')
     setLimit(pageSize)
     if (next) searchRef.current?.focus({ preventScroll: true })
-  }
+  }, [])
   const filterLabel = filter
     ? 'tool' in filter
       ? filter.tool
@@ -133,18 +145,18 @@ export function ContextList({ snapshot, breakdown, used }: {
 
   return (
     <>
-      <ContextOverview snapshot={snapshot} breakdown={breakdown} used={used} onFilter={selectFilter} />
+      <Overview snapshot={snapshot} breakdown={breakdown} used={used} onFilter={selectFilter} />
       <section className="ctx-messages" aria-label={t('Messages')}>
         <header className="ctx-messages__head">
           <h3 className="ctx-section__title">{t('Messages')}</h3>
           <span className="ctx-messages__count">{t('Recorded')} · {scope.length}</span>
         </header>
-        <ContextUsageSummary />
+        <Usage />
         <div className="context-list__groups" role="group" aria-label={t('Messages')}>
           <button type="button" aria-pressed={role === 'all'} onClick={() => { setRole('all'); setLimit(pageSize) }}>
             {t('All')} <span>{counts.all}</span>
           </button>
-          {roleOrder.filter((kind) => counts[kind] > 0).map((kind) => (
+          {roleOrder.filter((kind) => counts[kind] > 0 || kind === role).map((kind) => (
             <button
               type="button"
               key={kind}
@@ -202,6 +214,7 @@ export function ContextList({ snapshot, breakdown, used }: {
           <ContextRow
             key={index + ':' + entry.category + ':' + entry.chars + ':' + entry.text.slice(0, 48)}
             entry={entry}
+            snapshotId={snapshot.snapshotId}
             label={label}
             hit={hit}
           />
@@ -212,9 +225,11 @@ export function ContextList({ snapshot, breakdown, used }: {
           </button>
         )}
       </section>
-      <details className="ctx-details">
+      <details className="ctx-details" onToggle={event => {
+        if (event.currentTarget.open) setDetailsLoaded(true)
+      }}>
         <summary>{t('Details')}</summary>
-        <ContextStatistics snapshot={snapshot} breakdown={breakdown} used={used} onFilter={selectFilter} />
+        {detailsLoaded && <Statistics snapshot={snapshot} breakdown={breakdown} used={used} onFilter={selectFilter} />}
       </details>
     </>
   )
@@ -232,16 +247,27 @@ export function SessionContextPanel({ onNavigate }: {
   const busy = !run.settled || Boolean(run.compaction)
 
   useEffect(() => {
+    const id = snapshot?.snapshotId
+    return () => { if (id) void window.pi.sessions.releaseContext(id) }
+  }, [snapshot?.snapshotId])
+
+  useLayoutEffect(() => {
     if (hydrating) return
     let cancelled = false
     // Read on open, explicit refresh, and settlement. A tool-heavy run
     // must not copy the whole context on each stats tick or streamed delta.
-    const timer = window.setTimeout(async () => {
+    // Start the async read alongside the first paint. A discarded mount
+    // still gets to cancel before a get_messages request leaves the window.
+    queueMicrotask(async () => {
+      if (cancelled) return
       setReading(true)
       setFailed(false)
       try {
         const result = await window.pi.sessions.context(sessionKey)
-        if (cancelled) return
+        if (cancelled) {
+          if (result.snapshotId) void window.pi.sessions.releaseContext(result.snapshotId)
+          return
+        }
         if (result.source === 'live') useAppStore.getState().refreshLiveStats(sessionKey)
         setSnapshot(result)
       } catch {
@@ -251,10 +277,9 @@ export function SessionContextPanel({ onNavigate }: {
       } finally {
         if (!cancelled) setReading(false)
       }
-    }, 0)
+    })
     return () => {
       cancelled = true
-      window.clearTimeout(timer)
     }
   }, [sessionKey, hydrating, busy, refresh])
 

@@ -260,6 +260,7 @@ export function HooksSettings() {
     const ok = await persist(hooks.filter((candidate) => candidate.id !== target.id))
     setRemoveTarget(null)
     if (ok) {
+      setDraft((current) => (current?.id === target.id ? null : current))
       requestAnimationFrame(() => {
         const root = pageRef.current
         const nextDelete = nextHookId
@@ -284,7 +285,11 @@ export function HooksSettings() {
   const resetFile = () => {
     if (saving) return
     setResetting(true)
-    void persist([]).finally(() => setResetting(false))
+    void persist([])
+      .then((ok) => {
+        if (ok) setDraft(null)
+      })
+      .finally(() => setResetting(false))
   }
 
   const eventOptions: SettingsSelectOption[] = HOOK_EVENT_OPTIONS.map((event) => ({

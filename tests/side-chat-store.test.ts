@@ -41,14 +41,25 @@ import { APP_COMMANDS, APP_COMMAND_ZH_NAMES } from '../src/renderer/src/lib/app-
 type EventPayload = { ownerId: string; event: PiEvent }
 type RekeyPayload = { from: string; to: string; replace?: boolean }
 type StatusPayload = { ownerId: string; status: RuntimeStatus }
+type QueuePayload = {
+  ownerId: string
+  cwd: string
+  queued: boolean
+  position: number
+  holderOwnerId?: string
+  holderCwd?: string
+  externalHolder?: boolean
+}
 
 const eventListeners = new Set<(payload: EventPayload) => void>()
 const rekeyListeners = new Set<(change: RekeyPayload) => void>()
 const statusListeners = new Set<(payload: StatusPayload) => void>()
+const queueListeners = new Set<(payload: QueuePayload) => void>()
 const windowListeners = new Map<string, Set<(event: Event) => void>>()
 
 const emit = (payload: EventPayload) => eventListeners.forEach((handler) => handler(payload))
 const rekey = (change: RekeyPayload) => rekeyListeners.forEach((handler) => handler(change))
+const emitQueue = (payload: QueuePayload) => queueListeners.forEach((handler) => handler(payload))
 
 function subscribe<T>(listeners: Set<T>, handler: T): () => void {
   listeners.add(handler)
@@ -224,6 +235,7 @@ const bridge = {
     onEvent: (handler: (payload: EventPayload) => void) => subscribe(eventListeners, handler),
     onRekey: (handler: (change: RekeyPayload) => void) => subscribe(rekeyListeners, handler),
     onStatus: (handler: (payload: StatusPayload) => void) => subscribe(statusListeners, handler),
+    onQueue: (handler: (payload: QueuePayload) => void) => subscribe(queueListeners, handler),
     request: async (
       command: string,
       payload?: Record<string, unknown>,
@@ -273,10 +285,13 @@ const {
   enforceSessionLru,
   touchSessionLru,
   resolveEffectiveSessionModel,
-  resolveEffectiveThinkingLevel
+  resolveEffectiveThinkingLevel,
+  editableComposerDraft
 } = await import('../src/renderer/src/store/useAppStore')
 
 await useAppStore.getState().bootstrap()
+
+const tick = () => new Promise<void>((resolve) => setImmediate(resolve))
 
 function resetTestState(): void {
   rpcCalls.length = 0
@@ -1253,4 +1268,66 @@ test('/side command, shortcuts, presets, prompt extraction, and main sync summar
   assert.equal(summary.turnCount, 1)
   assert.equal(summary.dirtyWorktreeCount, 2)
   assert.equal(summary.activeVerb, 'Editing a file')
+})
+
+test('a Side Chat prompt leaves the box when its bubble is on screen, not when Pi answers', async () => {
+  resetTestState()
+  const mainKey = '/sessions/main-side-queued.jsonl'
+  const sideKey = 'draft:side:queued-1'
+  const draft = { text: 'check the background task', images: [] }
+  useAppStore.setState({
+    activeSessionFile: mainKey,
+    sideChatOpen: true,
+    sideSessionKey: sideKey,
+    sideByMainKey: { [mainKey]: sideKey },
+    sideParentByKey: { [sideKey]: mainKey },
+    drafts: { [sideKey]: draft }
+  })
+
+  // Pi cannot take the prompt yet: the working folder is held by the main
+  // conversation's run, so the `prompt` RPC stays open for minutes.
+  const taken = Promise.withResolvers<unknown>()
+  rpcImpl = async (command, _payload, key) => {
+    if (command === 'prompt') return taken.promise
+    if (command === 'get_state') return { sessionFile: key, isStreaming: false }
+    return {}
+  }
+  const submission = { draft, text: draft.text, kind: 'steer' as const }
+  const sending = useAppStore.getState().submitComposerDraft(sideKey, submission)
+  await tick()
+
+  // Nothing of the reader's is on screen yet, so the box is where those words
+  // still live: it holds them.
+  assert.equal(
+    editableComposerDraft(useAppStore.getState(), sideKey)?.text,
+    'check the background task'
+  )
+
+  // The supervisor reports the wait and the store puts the bubble in the
+  // transcript. From that moment the box is spare, and keeping the words in it
+  // read as a prompt that never left.
+  emitQueue({
+    ownerId: sideKey,
+    cwd: '/repo/demo',
+    queued: true,
+    position: 1,
+    holderOwnerId: mainKey,
+    holderCwd: '/repo/demo',
+    externalHolder: false
+  })
+  await tick()
+  assert.equal(useAppStore.getState().threads[sideKey]?.items.length, 1)
+  assert.equal(
+    editableComposerDraft(useAppStore.getState(), sideKey)?.text,
+    '',
+    'the box kept words that are already in the transcript'
+  )
+
+  // A second Enter is not a second send while the first one waits.
+  assert.equal(await useAppStore.getState().submitComposerDraft(sideKey, submission), false)
+
+  taken.resolve({ disposition: 'started' })
+  assert.equal(await sending, true)
+  await tick()
+  assert.equal(editableComposerDraft(useAppStore.getState(), sideKey)?.text, '')
 })

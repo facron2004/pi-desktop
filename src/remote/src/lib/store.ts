@@ -29,6 +29,7 @@ import type { ThreadItem } from '@renderer/lib/thread'
 import { api, ApiError, type DialogResponse, type MessageImage, type MessageOptions } from './api'
 import { clearAllAttachments } from './attachments'
 import { shouldClearSubmittedMessage } from './format'
+import { clearListMemory } from './list-memory'
 import { deviceName } from './mobile'
 import { formatRoute, HOME_ROUTE, parentRoute, parseRoute, routeEquals, type Route } from './route'
 import * as storage from './storage'
@@ -276,6 +277,7 @@ export interface AppStore {
   goBack: () => void
   // data
   loadAccount: () => Promise<void>
+  loadStatus: () => Promise<void>
   loadModels: () => Promise<void>
   refreshWorkspaces: () => Promise<void>
   refreshAllSessions: () => Promise<void>
@@ -359,6 +361,12 @@ interface PhoneHistoryState {
 
 const sessionModelRequestSeq = new Map<string, number>()
 const sessionModelInFlight = new Map<string, number>()
+/** A fresh `#pair=<secret>` scanned while holding a possibly-revoked token. */
+let retainedPairSecret = ''
+/** Set when initial status/model fetches fail over the network, for automatic recovery. */
+let statusNeedsRecovery = false
+let modelsNeedsRecovery = false
+let statusUnavailable = false
 
 export const useAppStore = create<AppStore>((set, get) => {
   /** Report a failure; a 401 drops the pairing instead of retrying it. */
@@ -376,13 +384,25 @@ export const useAppStore = create<AppStore>((set, get) => {
     set((state) => ({ sessions: { ...state.sessions, [workspaceId]: update(current) } }))
   }
 
+  const isViewingConversation = (workspaceId: string, sessionId: string): boolean => {
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return false
+    const route = get().route
+    return (
+      route.view === 'conversation' &&
+      route.workspaceId === workspaceId &&
+      route.sessionId === sessionId
+    )
+  }
+
   /**
    * First sight of a conversation is not "unread".
    *
    * The desktop's `updatedAt` is when the session file last changed, which on a
    * phone that has never seen it is every row — a column of dots that mean
    * nothing. So the first observation of a conversation records what was seen,
-   * and only a later change to it leaves the mark.
+   * and only a later change to it leaves the mark. When the reader is actively
+   * viewing a conversation on screen, fresh session timestamps advance its seen
+   * mark so a turn watched live never flips unread after the refresh lands.
    */
   const seedSeen = (rows: { workspaceId: string; sessionId: string; updatedAt: number }[]): void => {
     if (rows.length === 0) return
@@ -390,13 +410,25 @@ export const useAppStore = create<AppStore>((set, get) => {
     let changed = false
     for (const row of rows) {
       const key = conversationKey(row.workspaceId, row.sessionId)
-      if (seenAt[key] !== undefined) continue
-      seenAt[key] = row.updatedAt
-      changed = true
+      const current = seenAt[key]
+      if (current === undefined) {
+        seenAt[key] = row.updatedAt
+        changed = true
+      } else if (isViewingConversation(row.workspaceId, row.sessionId) && row.updatedAt > current) {
+        seenAt[key] = row.updatedAt
+        changed = true
+      }
     }
     if (!changed) return
     set({ seenAt })
     storage.saveSeen(seenAt)
+  }
+
+  const recoverMetadataIfNeeded = (): void => {
+    const state = get()
+    if (!state.token) return
+    if (statusNeedsRecovery) void state.loadStatus()
+    if (modelsNeedsRecovery && !state.modelsLoading) void state.loadModels()
   }
 
   /**
@@ -493,8 +525,12 @@ export const useAppStore = create<AppStore>((set, get) => {
         })
         return
       }
-      // Scanning a QR while already paired is not a place to stay: the token is
-      // what the scan would have produced, so the launch continues home.
+      // Scanning a QR while already paired strips the secret from the URL, but
+      // retains it in memory until `loadAccount()` confirms the existing token
+      // is still valid; if the desktop revoked it, 401 automatically re-pairs.
+      if (fromHash.view === 'pair' && fromHash.secret) {
+        retainedPairSecret = fromHash.secret
+      }
       const startRoute = fromHash.view === 'pair' ? HOME_ROUTE : launchRoute
       // Paint the library this phone saw last before asking for it. A launch
       // in a lift then opens on the reader's projects and conversations
@@ -518,7 +554,7 @@ export const useAppStore = create<AppStore>((set, get) => {
       })
       get().navigate(startRoute, { replace: true })
       await get().loadAccount()
-      if (startRoute.view === 'project' || startRoute.view === 'conversation') {
+      if (get().token && (startRoute.view === 'project' || startRoute.view === 'conversation')) {
         await get().loadSessions(startRoute.workspaceId)
       }
     },
@@ -527,14 +563,19 @@ export const useAppStore = create<AppStore>((set, get) => {
       const route = parseRoute(window.location.hash)
       if (route.view === 'pair') {
         if (get().token) {
+          if (route.secret) retainedPairSecret = route.secret
           get().navigate(HOME_ROUTE, { replace: true })
+          if (route.secret) void get().loadAccount()
           return
         }
-        set({ route })
+        set({ route, sheet: null })
         return
       }
-      if (routeEquals(route, get().route)) return
-      set({ route })
+      if (routeEquals(route, get().route)) {
+        if (get().sheet !== null) set({ sheet: null })
+        return
+      }
+      set({ route, sheet: null })
       if (route.view === 'project') void get().loadSessions(route.workspaceId)
       if (route.view === 'conversation') {
         void get().loadSessions(route.workspaceId)
@@ -577,9 +618,14 @@ export const useAppStore = create<AppStore>((set, get) => {
         toastTimer = undefined
       }
       clearAllAttachments()
+      clearListMemory()
       storage.clearLocalData()
       writeSelectedModel(null)
       writeSelectedThinkingLevel('default')
+      retainedPairSecret = ''
+      statusNeedsRecovery = false
+      modelsNeedsRecovery = false
+      statusUnavailable = false
       set({
         token: '',
         serverInfo: null,
@@ -590,6 +636,7 @@ export const useAppStore = create<AppStore>((set, get) => {
         pairing: false,
         workspaces: [],
         sessions: {},
+        sessionsTruncated: {},
         sessionsLoading: {},
         sessionsError: {},
         workspacesError: '',
@@ -598,6 +645,7 @@ export const useAppStore = create<AppStore>((set, get) => {
         activityError: '',
         activityLoading: false,
         activityEtag: '',
+        seenAt: {},
         conversations: {},
         drafts: {},
         startConversationErrors: {},
@@ -632,10 +680,14 @@ export const useAppStore = create<AppStore>((set, get) => {
         // A pushed entry remembers the screen it came from. `location.hash =`
         // pushed without that memory, so Back recomputed a parent from the
         // route's shape and a conversation opened from Home went to a Project
-        // page the reader had never seen.
-        const state: PhoneHistoryState = { piFrom: formatRoute(get().route) }
-        if (options.replace) window.history.replaceState(state, '', hash)
-        else window.history.pushState(state, '', hash)
+        // page the reader had never seen. A replacement has no pushed parent
+        // behind it, so it clears `state` instead of stamping a fake `piFrom`.
+        if (options.replace) {
+          window.history.replaceState(null, '', hash)
+        } else {
+          const state: PhoneHistoryState = { piFrom: formatRoute(get().route) }
+          window.history.pushState(state, '', hash)
+        }
       }
       set({ route: next, sheet: null, pairError: '' })
       storage.writeLastRoute(next)
@@ -680,6 +732,7 @@ export const useAppStore = create<AppStore>((set, get) => {
     async loadAccount() {
       const token = get().token
       if (!token) return
+      const candidateSecret = retainedPairSecret
       set({ workspacesLoading: true, workspacesError: '' })
       // The home answer carries the projects, their conversations and what is
       // moving, from one listing per project: the first connection of the session
@@ -688,8 +741,18 @@ export const useAppStore = create<AppStore>((set, get) => {
       // no such route; the 404 falls back to the road this screen used to take.
       const [info, home] = await Promise.allSettled([api.status(token), api.home(token)])
       if (get().token !== token) return
-      if (info.status === 'fulfilled') set({ serverInfo: info.value })
+      if (info.status === 'fulfilled') {
+        statusNeedsRecovery = false
+        statusUnavailable = false
+        set({ serverInfo: info.value })
+      } else if (info.reason instanceof ApiError && info.reason.status === 404) {
+        statusNeedsRecovery = false
+        statusUnavailable = true
+      } else if (!(info.reason instanceof ApiError && info.reason.status === 401)) {
+        statusNeedsRecovery = true
+      }
       if (home.status === 'fulfilled') {
+        if (retainedPairSecret === candidateSecret) retainedPairSecret = ''
         const value = home.value
         const truncated = value.sessionsTruncated ?? {}
         set({
@@ -725,6 +788,7 @@ export const useAppStore = create<AppStore>((set, get) => {
         const list = await Promise.allSettled([api.workspaces(token)])
         if (get().token !== token) return
         if (list[0]!.status === 'fulfilled') {
+          if (retainedPairSecret === candidateSecret) retainedPairSecret = ''
           set({
             workspaces: list[0]!.value.workspaces,
             workspacesError: '',
@@ -749,12 +813,45 @@ export const useAppStore = create<AppStore>((set, get) => {
           connection: get().token ? (get().connection === 'connecting' ? 'offline' : get().connection) : 'unauthorized'
         })
       }
+      if (get().token === token && info.status === 'rejected' && info.reason instanceof ApiError && info.reason.status === 401) {
+        get().unpair()
+      }
+      if (!get().token && candidateSecret) {
+        set({ route: { view: 'pair', secret: candidateSecret } })
+        await get().connectPairing(candidateSecret)
+        return
+      }
       if (info.status === 'rejected' && home.status === 'fulfilled') {
         // `/api/status` is the newer endpoint; an older desktop answers 404 but
         // the rest of the app still works, so only remember that we lack it.
         set({ serverInfo: null })
       }
       if (get().token === token) void get().loadModels()
+    },
+
+    async loadStatus() {
+      const token = get().token
+      if (!token) return
+      try {
+        const info = await api.status(token)
+        if (get().token !== token) return
+        statusNeedsRecovery = false
+        statusUnavailable = false
+        set({ serverInfo: info })
+      } catch (cause) {
+        if (get().token !== token) return
+        if (cause instanceof ApiError && cause.status === 401) {
+          get().unpair()
+          return
+        }
+        if (cause instanceof ApiError && cause.status === 404) {
+          statusNeedsRecovery = false
+          statusUnavailable = true
+          set({ serverInfo: null })
+          return
+        }
+        statusNeedsRecovery = true
+      }
     },
 
     async loadModels() {
@@ -764,6 +861,7 @@ export const useAppStore = create<AppStore>((set, get) => {
       try {
         const result = await api.models(token)
         if (get().token !== token) return
+        modelsNeedsRecovery = false
         const models = Array.isArray(result.models) ? result.models : []
         const defaultModel = typeof result.defaultModel === 'string' && result.defaultModel.trim()
           ? result.defaultModel.trim()
@@ -794,9 +892,11 @@ export const useAppStore = create<AppStore>((set, get) => {
         if (cause instanceof ApiError && cause.status === 404) {
           // An older desktop has no `/api/models`: leave models empty cleanly
           // without raising an error banner.
+          modelsNeedsRecovery = false
           set({ modelsLoading: false, modelsLoaded: true })
           return
         }
+        modelsNeedsRecovery = true
         set({ modelsLoading: false })
       }
     },
@@ -1013,6 +1113,7 @@ export const useAppStore = create<AppStore>((set, get) => {
         // loaded is read again instead; one that did load (rows on screen) keeps
         // its error until a project read of its own succeeds.
         recoverHomeIfEmpty()
+        recoverMetadataIfNeeded()
       } catch (cause) {
         if (get().token !== token) return
         const message = report(cause, '无法读取运行状态。')
@@ -1067,8 +1168,11 @@ export const useAppStore = create<AppStore>((set, get) => {
             updatedAt: run.updatedAt
           }))
         ])
+        if (!get().serverInfo && !statusUnavailable) void get().loadStatus()
+        if (!get().modelsLoaded && !get().modelsLoading) void get().loadModels()
         return
       } catch (cause) {
+        if (get().token !== token) return
         if ((cause as { status?: number }).status !== 404) {
           const message = report(cause, '无法加载项目。')
           const offline = get().token !== '' && isNetworkFailure(cause)
@@ -1082,7 +1186,9 @@ export const useAppStore = create<AppStore>((set, get) => {
       }
       // An older desktop answers 404 for the route: ask the three the slow way.
       await get().refreshWorkspaces()
-      if (!get().token) return
+      if (get().token !== token) return
+      if (!get().serverInfo && !statusUnavailable) void get().loadStatus()
+      if (!get().modelsLoaded && !get().modelsLoading) void get().loadModels()
       await get().refreshAllSessions()
       await get().refreshActivity()
     },
@@ -1136,6 +1242,7 @@ export const useAppStore = create<AppStore>((set, get) => {
             ...current,
             conversationEpoch: current.conversationEpoch + 1,
             loading: true,
+            gone: false,
             error: ''
           }
         }
@@ -1168,7 +1275,10 @@ export const useAppStore = create<AppStore>((set, get) => {
       // `session.updatedAt` is the desktop's file mtime, and a phone whose
       // clock runs a little slow would otherwise mark every answer unread.
       const row = get().sessions[workspaceId]?.find((session) => session.id === sessionId)
-      const seenAt = { ...get().seenAt, [key]: row?.updatedAt ?? Date.now() }
+      const previous = get().seenAt[key] ?? 0
+      const target = Math.max(previous, row?.updatedAt ?? Date.now())
+      if (target === previous && get().seenAt[key] !== undefined) return
+      const seenAt = { ...get().seenAt, [key]: target }
       set({ seenAt })
       storage.saveSeen(seenAt)
     },
@@ -1212,14 +1322,14 @@ export const useAppStore = create<AppStore>((set, get) => {
       if (get().conversations[key]?.gone) return false
       // The bubble is painted before the request: on a LAN the round trip is
       // short, but a reader who pressed send should see their words at once.
+      const at = Date.now()
       get().patchConversation(key, {
         sending: true,
         error: '',
-        pendingUser: { text: trimmed, at: Date.now(), ...(images.length ? { images } : {}) }
+        pendingUser: { text: trimmed, at, ...(images.length ? { images } : {}) }
       })
       // A stream that never echoes (a stopped Pi, a lost connection) must not
       // leave a ghost bubble in the transcript for the rest of the session.
-      const at = Date.now()
       const timer = setTimeout(() => {
         const current = get().conversations[key]?.pendingUser
         if (current?.at === at) get().patchConversation(key, { pendingUser: null })

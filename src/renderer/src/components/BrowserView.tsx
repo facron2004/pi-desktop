@@ -279,7 +279,10 @@ export function BrowserView({ request }: { request?: BrowserRequest | null } = {
     }
   }, [syncNavigation, requestSeq])
 
+  const navSeqRef = useRef(0)
+
   const loadAddress = useCallback((url: string) => {
+    const seq = ++navSeqRef.current
     setFailure(null)
     setAddress(url)
     setLoading(true)
@@ -289,12 +292,14 @@ export function BrowserView({ request }: { request?: BrowserRequest | null } = {
       setCanBack(false)
       setCanForward(false)
       setActiveSrc(url)
-      setMountSeq((seq) => seq + 1)
+      setMountSeq((mountSeq) => mountSeq + 1)
       return
     }
     void view.loadURL(url).catch((error: unknown) => {
       const errno = (error as { errno?: number } | null)?.errno
-      if (errno !== -3) setLoading(false)
+      if (errno === -3) return
+      if (navSeqRef.current !== seq) return
+      setLoading(false)
       // The event carries Chromium's reason; keep it when it already arrived.
       setFailure((current) => current ?? { url, reason: '' })
     })
@@ -506,8 +511,10 @@ export function BrowserView({ request }: { request?: BrowserRequest | null } = {
             onChange={(event) => setAddress(event.target.value)}
             onFocus={(event) => event.currentTarget.select()}
             onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
               if (event.key !== 'Escape') return
               event.preventDefault()
+              event.stopPropagation()
               setAddress(loaded)
               event.currentTarget.blur()
             }}

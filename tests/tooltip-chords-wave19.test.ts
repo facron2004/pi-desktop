@@ -42,8 +42,9 @@ test('the same hint helper serves the sidebar controls', () => {
   const sidebar = read('src/renderer/src/components/Sidebar.tsx')
   assert.match(sidebar, /import \{ withChordHint \} from '\.\.\/lib\/shortcuts'/)
   assert.match(sidebar, /const shortcutBindings = useAppStore\(\(state\) => state\.settings\.shortcutBindings\)/)
-  assert.match(sidebar, /title=\{withChordHint\(t\('New chat'\), 'new-chat', shortcutBindings\)\}/)
-  assert.match(sidebar, /title=\{withChordHint\(t\('Settings'\), 'open-settings', shortcutBindings\)\}/)
+  assert.match(sidebar, /const platform = useAppStore\(\(state\) => state\.info\?\.platform\)/)
+  assert.match(sidebar, /title=\{withChordHint\(t\('New chat'\), 'new-chat', shortcutBindings, platform\)\}/)
+  assert.match(sidebar, /title=\{withChordHint\(t\('Settings'\), 'open-settings', shortcutBindings, platform\)\}/)
   // Accessible names stay the plain verb.
   assert.match(sidebar, /aria-label=\{t\('New chat'\)\}/)
 

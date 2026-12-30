@@ -187,7 +187,7 @@ export const BranchMenu = memo(function BranchMenu({
           data-active={open}
           aria-expanded={open}
           aria-haspopup="menu"
-          aria-label={t('Branch: {name}').replace('{name}', git.branch ?? (git.head ? `#${git.head}` : t('Repository')))}
+          aria-label={t('Branch: {name}').replace('{name}', () => git.branch ?? (git.head ? `#${git.head}` : t('Repository')))}
           onClick={(event) => {
             if (!open) {
               setSearchQuery('')

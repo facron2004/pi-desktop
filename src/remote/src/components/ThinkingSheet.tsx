@@ -41,7 +41,7 @@ export function ThinkingSheet(): React.JSX.Element {
 
   const inConversation = route.view === 'conversation'
   const activeModelKey = inConversation
-    ? sessionState?.model ?? selectedModel ?? defaultModel
+    ? sessionState?.model ?? defaultModel
     : selectedModel ?? defaultModel
   const activeModel = resolveModelOption(activeModelKey, models)
   const reasoningUnsupported = activeModel ? !activeModel.reasoning : false
@@ -52,8 +52,7 @@ export function ThinkingSheet(): React.JSX.Element {
       : THINKING_LEVELS
 
   const currentLevel: ThinkingLevel | 'default' = inConversation
-    ? sessionState?.thinkingLevel ??
-      (selectedThinkingLevel !== 'default' ? selectedThinkingLevel : defaultThinkingLevel)
+    ? sessionState?.thinkingLevel ?? defaultThinkingLevel
     : selectedThinkingLevel
 
   const defaultSubtitle =
@@ -61,20 +60,19 @@ export function ThinkingSheet(): React.JSX.Element {
       ? `跟随电脑端默认（${formatThinkingLabel(defaultThinkingLevel)}）`
       : THINKING_DESCRIPTIONS.default
 
-  const showDefaultRow = !inConversation || defaultThinkingLevel !== 'default'
+  const defaultSelected = inConversation
+    ? sessionState?.thinkingLevel == null
+    : currentLevel === 'default'
 
   const pick = async (level: ThinkingLevel | 'default'): Promise<void> => {
     if (saving) return
     setError('')
     if (inConversation) {
-      const targetLevel = level === 'default' ? defaultThinkingLevel : level
-      if (targetLevel === 'default') {
-        openSheet(null)
-        return
-      }
       setSaving(true)
       try {
-        await updateSessionModel(route.workspaceId, route.sessionId, { thinkingLevel: targetLevel })
+        await updateSessionModel(route.workspaceId, route.sessionId, {
+          thinkingLevel: level === 'default' ? null : level
+        })
         openSheet(null)
       } catch (cause) {
         setError(cause instanceof Error && cause.message ? cause.message : '无法调整思考强度。')
@@ -112,37 +110,28 @@ export function ThinkingSheet(): React.JSX.Element {
         ) : null}
 
         <div className="m-sheet__menu" data-thinking-list>
-          {showDefaultRow ? (
-            <button
-              type="button"
-              className="m-sheet__option"
-              data-thinking-option="default"
-              aria-current={
-                (!inConversation && currentLevel === 'default') ||
-                (inConversation && sessionState?.thinkingLevel == null && currentLevel === defaultThinkingLevel)
-                  ? 'true'
-                  : undefined
-              }
-              disabled={saving}
-              onClick={() => void pick('default')}
-            >
-              <span className="m-sheet__option-body">
-                <span className="m-sheet__option-title">默认</span>
-                <span className="m-sheet__option-sub">{defaultSubtitle}</span>
+          <button
+            type="button"
+            className="m-sheet__option"
+            data-thinking-option="default"
+            aria-current={defaultSelected ? 'true' : undefined}
+            disabled={saving}
+            onClick={() => void pick('default')}
+          >
+            <span className="m-sheet__option-body">
+              <span className="m-sheet__option-title">默认</span>
+              <span className="m-sheet__option-sub">{defaultSubtitle}</span>
+            </span>
+            {defaultSelected ? (
+              <span className="m-sheet__menu-check" aria-hidden="true">
+                <Check size={16} />
               </span>
-              {(!inConversation && currentLevel === 'default') ||
-              (inConversation && sessionState?.thinkingLevel == null && currentLevel === defaultThinkingLevel) ? (
-                <span className="m-sheet__menu-check" aria-hidden="true">
-                  <Check size={16} />
-                </span>
-              ) : null}
-            </button>
-          ) : null}
+            ) : null}
+          </button>
 
           {levels.map((level) => {
             const selected = inConversation
-              ? sessionState?.thinkingLevel === level ||
-                (sessionState?.thinkingLevel == null && !showDefaultRow && currentLevel === level)
+              ? sessionState?.thinkingLevel === level
               : currentLevel === level
             return (
               <button

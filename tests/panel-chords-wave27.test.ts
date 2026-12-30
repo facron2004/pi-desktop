@@ -35,6 +35,6 @@ test('the panel derives each page chord from the one shortcut table', () => {
   }
   assert.match(panel, /const id = PAGE_SHORTCUT\[entry\.view\]\n\s+return id \? keysFor\(id, shortcutBindings\)\.join\('\+'\) : entry\.shortcut/)
   assert.match(panel, /const tabTitle = \(view: Exclude<ToolPanelView, 'start'> \| null, text: string\) => \{/)
-  assert.match(panel, /return id \? withChordHint\(text, id, shortcutBindings\) : text/)
+  assert.match(panel, /return id \? withChordHint\(text, id, shortcutBindings, platform\) : text/)
   assert.match(panel, /title=\{tabTitle\(tab\.view, t\(meta\?\.description \?\? 'New tab'\)\)\}/)
 })

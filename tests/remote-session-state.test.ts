@@ -135,10 +135,63 @@ test('remote reconnect matches a partial tool call by call identity without comp
     stopReason: 'toolUse'
   }
 
-  const restored = restoreRemoteSessionItems([snapshotMessage], [], sessionKey, previousItems)
+  const restored = restoreRemoteSessionItems(
+    [snapshotMessage],
+    [],
+    sessionKey,
+    previousItems
+  )
   const assistants = restored.filter((item) => item.kind === 'assistant')
   assert.equal(assistants.length, 1)
   assert.equal(assistants[0].kind === 'assistant' && assistants[0].blocks[0]?.type, 'toolCall')
+})
+
+test('remote reconnect does not crash when snapshot thinking or text fields are stripped or undefined', () => {
+  beginStream(sessionKey)
+  // Live streaming assistant with a server-sanitized thinking block (empty text)
+  // followed by text, matching what the phone receives during reasoning runs.
+  const previousEvents: PiEvent[] = [
+    { type: 'message_start', message: { role: 'assistant', content: [], timestamp: 222 } },
+    { type: 'message_update', assistantMessageEvent: { type: 'thinking_start', contentIndex: 0 } },
+    { type: 'message_update', assistantMessageEvent: { type: 'thinking_end', contentIndex: 0 } },
+    { type: 'message_update', assistantMessageEvent: { type: 'text_start', contentIndex: 1 } },
+    { type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 1, delta: 'ans' } }
+  ]
+  const previousItems = previousEvents.reduce(
+    (items, event) => applyEvent(items, event, { sessionKey }),
+    [] as ThreadItem[]
+  )
+
+  // Server `sanitizeRemoteValue` strips `thinking` and `thinkingSignature` from
+  // every `{ type: 'thinking' }` block in `GET /api/session`.
+  const strippedSnapshot: AgentMessage = {
+    role: 'assistant',
+    content: [
+      { type: 'thinking' } as unknown as { type: 'thinking'; thinking: string },
+      { type: 'text', text: 'answer complete' }
+    ],
+    timestamp: 222,
+    stopReason: 'stop'
+  }
+
+  const restored = restoreRemoteSessionItems([strippedSnapshot], [], sessionKey, previousItems)
+  const assistants = restored.filter((item) => item.kind === 'assistant')
+  assert.equal(assistants.length, 1, 'stripped thinking snapshot matches live partial assistant without throwing or duplicating')
+  assert.equal(textOf(assistants[0]), 'answer complete')
+
+  // Malformed snapshot with non-string `text` must also never throw TypeError.
+  const malformedSnapshot: AgentMessage = {
+    role: 'assistant',
+    content: [
+      { type: 'thinking' } as unknown as { type: 'thinking'; thinking: string },
+      { type: 'text', text: undefined } as unknown as { type: 'text'; text: string }
+    ],
+    timestamp: 222,
+    stopReason: 'stop'
+  }
+  assert.doesNotThrow(() => {
+    restoreRemoteSessionItems([malformedSnapshot], [], sessionKey, previousItems)
+  })
 })
 
 test('remote reconnect preserves a partial assistant when a resumed tool update has no new message_start', () => {
@@ -471,7 +524,7 @@ test('a periodic snapshot cannot settle a run the live stream has since changed'
   const captured = stream.indexOf('const generationAtRead = liveGeneration')
   assert.ok(captured >= 0, 'the periodic read captures the generation')
   const awaited = stream.indexOf(
-    'await api.session(token, workspace, session, controller.signal)',
+    'await api.session(token, workspace, session, readController.signal)',
     captured
   )
   assert.ok(awaited > captured, 'the generation is captured before the answer is awaited')
@@ -480,6 +533,19 @@ test('a periodic snapshot cannot settle a run the live stream has since changed'
   // items still apply either way — that is what the refresh is for.
   assert.match(stream, /applySnapshot\(snapshot, \[\], liveGeneration === generationAtRead\)/)
   assert.match(stream, /const runState: Partial<ConversationState> = runtime/)
+
+  // Reconnect hygiene: abort the previous attempt in `finally`, exit cleanly on
+  // snapshot 404, guard fallback snapshots with a monotonic sequence + abortable
+  // controller outside the retry loop, replay runtime state on snapshot error,
+  // and avoid overwriting `stream: 'offline'` with `'retrying'`.
+  assert.match(stream, /finally \{\s*\n\s*attempt\.abort\(\)/)
+  assert.match(stream, /let fallbackSnapshotAttempted = false[\s\S]{0,200}?while \(!controller\.signal\.aborted\)/)
+  assert.match(stream, /let snapshotSeq = 0/)
+  assert.match(stream, /const seq = \+\+snapshotSeq/)
+  assert.match(stream, /abortPendingSnapshot\(\)/)
+  assert.match(stream, /if \(controller\.signal\.aborted \|\| snapshotEndedWatch\) return/)
+  assert.match(stream, /if \(!lastOffline\) \{\s*\n\s*patch\(\{ stream: navigator\.onLine \? 'retrying' : 'offline' \}\)/)
+  assert.match(stream, /for \(const event of events\) applyRuntimeState\(event\)/)
 
   // The reconnect buffer path is untouched.
   assert.match(stream, /carryOver\.push\(\.\.\.buffered\)/)

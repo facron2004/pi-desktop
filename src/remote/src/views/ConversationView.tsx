@@ -137,7 +137,7 @@ export function ConversationView({ workspaceId, sessionId, conversationEpoch }: 
           </button>
         </div>
       ) : (
-        <ConversationDock workspaceId={workspaceId} sessionId={sessionId} running={running} />
+        <ConversationDock key={key} workspaceId={workspaceId} sessionId={sessionId} running={running} />
       )}
     </>
   )
@@ -166,6 +166,17 @@ function Transcript({ workspaceId, sessionId }: ConversationIdProps) {
   const [atBottom, setAtBottom] = useState(true)
   const scrollRef = useRef<HTMLDivElement>(null)
   const stick = useRef(true)
+  const jumpingToBottom = useRef(false)
+  const jumpTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const lastScrollTopRef = useRef(0)
+
+  const clearJumpGuard = () => {
+    jumpingToBottom.current = false
+    if (jumpTimerRef.current !== undefined) {
+      clearTimeout(jumpTimerRef.current)
+      jumpTimerRef.current = undefined
+    }
+  }
 
   // The rows memoize on this set: it must keep its identity while a text block
   // grows, or every row re-renders on every frame of a streaming answer.
@@ -213,7 +224,9 @@ function Transcript({ workspaceId, sessionId }: ConversationIdProps) {
   useEffect(() => {
     const element = scrollRef.current
     if (!element || !stick.current) return
+    clearJumpGuard()
     element.scrollTop = element.scrollHeight
+    lastScrollTopRef.current = element.scrollTop
   }, [items, loading, pendingUser])
 
   // Keep the latest answer pinned above the composer when the soft keyboard
@@ -237,10 +250,12 @@ function Transcript({ workspaceId, sessionId }: ConversationIdProps) {
   useEffect(() => {
     // A new conversation starts at its bottom and fresh page window, whatever
     // the previous one left.
+    clearJumpGuard()
     stick.current = true
     setAtBottom(true)
     setOlderState({ key, pages: 0 })
     windowStartRef.current = null
+    return () => clearJumpGuard()
   }, [key])
 
   const jumpToBottom = () => {
@@ -249,7 +264,27 @@ function Transcript({ workspaceId, sessionId }: ConversationIdProps) {
     stick.current = true
     setAtBottom(true)
     const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true
-    element.scrollTo({ top: element.scrollHeight, behavior: reduce ? 'auto' : 'smooth' })
+    if (reduce) {
+      clearJumpGuard()
+      element.scrollTo({ top: element.scrollHeight, behavior: 'auto' })
+      lastScrollTopRef.current = element.scrollTop
+      return
+    }
+    clearJumpGuard()
+    jumpingToBottom.current = true
+    lastScrollTopRef.current = element.scrollTop
+    jumpTimerRef.current = setTimeout(() => {
+      jumpTimerRef.current = undefined
+      if (!jumpingToBottom.current) return
+      jumpingToBottom.current = false
+      const target = scrollRef.current
+      if (!target) return
+      const distance = target.scrollHeight - target.scrollTop - target.clientHeight
+      const next = distance < 80
+      stick.current = next
+      setAtBottom((current) => (current === next ? current : next))
+    }, 900)
+    element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' })
   }
 
   // A row's element is reused while its item (and, for an assistant row, the
@@ -276,8 +311,23 @@ function Transcript({ workspaceId, sessionId }: ConversationIdProps) {
         ref={scrollRef}
         onScroll={(event) => {
           const element = event.currentTarget
-          const distance = element.scrollHeight - element.scrollTop - element.clientHeight
+          const currentTop = element.scrollTop
+          const distance = element.scrollHeight - currentTop - element.clientHeight
           const next = distance < 80
+          if (jumpingToBottom.current) {
+            if (next) {
+              clearJumpGuard()
+              stick.current = true
+              setAtBottom((current) => (current ? current : true))
+            } else if (currentTop < lastScrollTopRef.current - 2) {
+              clearJumpGuard()
+              stick.current = false
+              setAtBottom((current) => (current ? false : current))
+            }
+            lastScrollTopRef.current = currentTop
+            return
+          }
+          lastScrollTopRef.current = currentTop
           stick.current = next
           setAtBottom((current) => (current === next ? current : next))
         }}
@@ -433,8 +483,6 @@ function ConversationDock({
   const models = useAppStore((state) => state.models)
   const defaultModel = useAppStore((state) => state.defaultModel)
   const defaultThinkingLevel = useAppStore((state) => state.defaultThinkingLevel)
-  const selectedModel = useAppStore((state) => state.selectedModel)
-  const selectedThinkingLevel = useAppStore((state) => state.selectedThinkingLevel)
   const sessionModel = useAppStore((state) => state.sessionModels[key])
   const openSheet = useAppStore((state) => state.openSheet)
   const setDraft = useAppStore((state) => state.setDraft)
@@ -445,24 +493,37 @@ function ConversationDock({
   const [images, setImages] = useState<DraftImage[]>(() => loadAttachments(key))
   const [picking, setPicking] = useState(false)
   const [attachError, setAttachError] = useState('')
+  const activeKeyRef = useRef(key)
+  const mountedRef = useRef(true)
+  activeKeyRef.current = key
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   useEffect(() => {
     setImages(loadAttachments(key))
     setAttachError('')
+    setPicking(false)
   }, [key])
 
   const addImages = async (files: File[]): Promise<void> => {
+    const targetKey = key
     setPicking(true)
     setAttachError('')
     try {
-      const room = draftImageLimit() - images.length
+      const room = draftImageLimit() - loadAttachments(targetKey).length
       const result = await prepareAttachments(files, room)
       if (result.images.length > 0) {
-        const next = [...images, ...result.images].slice(0, draftImageLimit())
-        saveAttachments(key, next)
-        setImages(next)
+        const latest = loadAttachments(targetKey)
+        const next = [...latest, ...result.images].slice(0, draftImageLimit())
+        saveAttachments(targetKey, next)
+        if (mountedRef.current && activeKeyRef.current === targetKey) setImages(next)
       }
-      if (result.rejected > 0) {
+      if (result.rejected > 0 && mountedRef.current && activeKeyRef.current === targetKey) {
         setAttachError(
           result.rejected === 1
             ? '有一张图片无法添加：格式不支持，或压缩后仍然太大。'
@@ -470,32 +531,32 @@ function ConversationDock({
         )
       }
     } finally {
-      setPicking(false)
+      if (mountedRef.current && activeKeyRef.current === targetKey) setPicking(false)
     }
   }
 
   const removeImage = (id: string): void => {
-    const next = images.filter((image) => image.id !== id)
+    const next = loadAttachments(key).filter((image) => image.id !== id)
     saveAttachments(key, next)
     setImages(next)
   }
 
   const send = async (): Promise<void> => {
-    const sentIds = images.map((image) => image.id).join(',')
-    const outgoing = images.map(({ data, mimeType }) => ({ data, mimeType }))
+    const targetKey = key
+    const currentImages = loadAttachments(targetKey)
+    const sentIds = currentImages.map((image) => image.id).join(',')
+    const outgoing = currentImages.map(({ data, mimeType }) => ({ data, mimeType }))
     const ok = await sendMessage(workspaceId, sessionId, draft, outgoing)
     // Pictures the reader added while the prompt was in flight belong to the
     // next one; only the pile that was actually sent is cleared.
-    if (ok && loadAttachments(key).map((image) => image.id).join(',') === sentIds) {
-      clearAttachments(key)
-      setImages([])
+    if (ok && loadAttachments(targetKey).map((image) => image.id).join(',') === sentIds) {
+      clearAttachments(targetKey)
+      if (mountedRef.current && activeKeyRef.current === targetKey) setImages([])
     }
   }
 
-  const activeModelKey = sessionModel?.model ?? selectedModel ?? defaultModel
-  const activeThinking =
-    sessionModel?.thinkingLevel ??
-    (selectedThinkingLevel !== 'default' ? selectedThinkingLevel : defaultThinkingLevel)
+  const activeModelKey = sessionModel?.model ?? defaultModel
+  const activeThinking = sessionModel?.thinkingLevel ?? defaultThinkingLevel
   const activeModelOption = useMemo(
     () => resolveModelOption(activeModelKey, models),
     [activeModelKey, models]

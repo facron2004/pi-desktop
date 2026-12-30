@@ -21,6 +21,8 @@
  */
 import { useEffect, useState, type ComponentType } from 'react'
 import { LoaderCircle } from 'lucide-react'
+import { HOME_ROUTE } from './route'
+import { useAppStore } from './store'
 
 export function lazyView<P extends object>(
   load: () => Promise<{ default: ComponentType<P> }>
@@ -53,13 +55,36 @@ export function lazyView<P extends object>(
         return (
           <div className="m-view-loading m-view-loading--failed" role="alert">
             <p>对话没能打开。</p>
-            <button
-              type="button"
-              className="m-button m-button--primary"
-              onClick={() => setAttempt((value) => value + 1)}
-            >
-              重试
-            </button>
+            <div className="m-view-loading__actions">
+              <button
+                type="button"
+                className="m-button m-button--primary"
+                onClick={() => setAttempt((value) => value + 1)}
+              >
+                重试
+              </button>
+              <button
+                type="button"
+                className="m-button"
+                onClick={() => window.location.reload()}
+              >
+                重新加载
+              </button>
+              <button
+                type="button"
+                className="m-button m-button--ghost"
+                onClick={() => {
+                  const state = useAppStore.getState()
+                  if (state.route.view === 'conversation' || state.route.view === 'project') {
+                    state.goBack()
+                  } else {
+                    state.navigate(HOME_ROUTE, { replace: true })
+                  }
+                }}
+              >
+                返回
+              </button>
+            </div>
           </div>
         )
       }
