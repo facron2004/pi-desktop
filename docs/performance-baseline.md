@@ -3904,6 +3904,23 @@ was measured once, on an otherwise busy machine where noted.
   Moving those writes to the threadpool was measured and did not help (see
   *Closed leads*): what they wait on is the CPU, not the disk.
 
+  **A locked read serves the proven cache.** `readLedger(true)` / `readEntries(true)`
+  mean "the caller holds the store lock": `readJson` must not re-acquire the
+  entries-file lock a writer already holds (a corrupt record inside the lock
+  quarantines instead of deadlocking), and an unreadable file must throw rather
+  than fall back to a stale view. They never meant "skip the read cache" — the
+  cache is proven by the record's and the journal's file identity, which is the
+  same proof inside the lock as outside it, and a locked caller that mutates
+  what it is handed works on the clone either way. When the generation-file
+  fallback started passing `locked=true` for quarantine safety, every in-lock
+  generation check on a store without a generation file — the shape every store
+  had before that file existed, and the one `memory-store.mjs` measures — parsed
+  all 205 KB again: the gate read **a committing turn parsed the learning record
+  1 times**. The cache now answers inside the lock too, and
+  `tests/memory.test.ts` pins it with a primed cache answering a locked
+  `commitExtraction` at **0 record reads** (it reads 1 without the fix) while the
+  quarantine and read-error tests that built the flag keep passing.
+
 ### A conversation switch does not write settings
 
 Every conversation switch records which conversation is open in its project
