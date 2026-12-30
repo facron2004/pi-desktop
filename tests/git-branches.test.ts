@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { existsSync, linkSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
-import { rm } from 'node:fs/promises'
+import fsPromises, { rm } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { addWorktree, createBranch, getGitStats, readBranches, readStatus, readFileDiff, removeWorktree, switchBranch, stopGitHelpers } from '../src/main/git'
+import { addWorktree, createBranch, getGitStats, readBranches, readCommitDetail, readCommitPatch, readStatus, readFileDiff, removeWorktree, switchBranch, stopGitHelpers } from '../src/main/git'
 
 function createTempDir(prefix: string): { dir: string; cleanup: () => Promise<void> } {
   const temp = realpathSync(os.tmpdir())
@@ -410,4 +411,111 @@ test('a branch list is kept until a ref moves, and a working-tree edit costs not
   } finally {
     rmSync(second, { recursive: true, force: true })
   }
+})
+
+test('readFileDiff refuses outside-worktree and UNC paths before invoking lstat', async (t) => {
+  const { root, git, cleanup } = gitRepoFixture()
+  t.after(cleanup)
+  writeFileSync(path.join(root, 'tracked.txt'), 'ok\n')
+  git('add', '.')
+  git('commit', '-qm', 'init')
+
+  const lstatPaths: string[] = []
+  const origLstat = fsPromises.lstat
+  const mocked = t.mock.method(fsPromises, 'lstat', (target: Parameters<typeof origLstat>[0], ...rest: unknown[]) => {
+    lstatPaths.push(String(target))
+    return (origLstat as (...a: unknown[]) => unknown)(target, ...rest)
+  })
+  syncBuiltinESMExports()
+  try {
+    const escaped = await readFileDiff(root, '../outside-probe.txt')
+    assert.match(escaped.error ?? '', /outside the project/i)
+    const unc = await readFileDiff(root, '\\\\attacker.invalid\\share\\secret.txt')
+    assert.match(unc.error ?? '', /outside the project/i)
+    assert.equal(
+      lstatPaths.some((p) => p.includes('outside-probe') || p.includes('attacker.invalid')),
+      false,
+      `lstat must never be called on untrusted outside paths: ${lstatPaths.join(', ')}`
+    )
+  } finally {
+    mocked.mock.restore()
+    syncBuiltinESMExports()
+  }
+})
+
+test('readFileDiff refuses readlink on a symlink inside an escaping directory link', async (t) => {
+  const { root, cleanup } = gitRepoFixture()
+  const outside = mkdtempSync(path.join(path.dirname(root), 'pi-desktop-git-symparent-'))
+  try {
+    const secretTarget = path.join(outside, 'secret-target.txt')
+    writeFileSync(secretTarget, 'secret\n')
+    try {
+      symlinkSync(secretTarget, path.join(outside, 'inner-link.txt'), 'file')
+      symlinkSync(outside, path.join(root, 'linked-dir'), process.platform === 'win32' ? 'junction' : 'dir')
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'EPERM' || code === 'EACCES' || code === 'ENOTSUP') {
+        t.diagnostic(`symlinks unavailable (${code})`)
+        return
+      }
+      throw error
+    }
+
+    const diff = await readFileDiff(root, path.join('linked-dir', 'inner-link.txt'))
+    assert.equal(diff.newText, '')
+    assert.doesNotMatch(diff.newText, /secret-target/)
+  } finally {
+    await cleanup()
+    rmSync(outside, { recursive: true, force: true })
+  }
+})
+
+test('readBranches detects a new slashed branch under an already-existing prefix', async (t) => {
+  const { root, git, cleanup } = gitRepoFixture()
+  t.after(cleanup)
+  writeFileSync(path.join(root, 'file.txt'), 'one\n')
+  git('add', '.')
+  git('commit', '-qm', 'init')
+  git('branch', 'feat/alpha')
+
+  const first = await readBranches(root)
+  assert.equal(first.branches.some((b) => b.name === 'feat/alpha'), true)
+  const beforeSecond = getGitStats().spawns
+  const cached = await readBranches(root)
+  assert.equal(getGitStats().spawns - beforeSecond, 0)
+  assert.equal(cached.branches.some((b) => b.name === 'feat/beta'), false)
+
+  // Creating `feat/beta` only touches `refs/heads/feat/`, not top-level `refs/heads/`.
+  git('branch', 'feat/beta')
+  const updated = await readBranches(root)
+  assert.equal(updated.branches.some((b) => b.name === 'feat/beta'), true)
+})
+
+test('readCommitDetail and readCommitPatch accept 64-character SHA-256 commit hashes', async (t) => {
+  const { dir: root, cleanup } = createTempDir('pi-desktop-git-sha256-')
+  t.after(cleanup)
+  const runGit = (...args: string[]) =>
+    execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+  try {
+    runGit('init', '--quiet', '--object-format=sha256', '-b', 'main')
+  } catch {
+    t.skip('git on this machine does not support --object-format=sha256')
+    return
+  }
+  runGit('config', 'user.name', 'Pi Desktop test')
+  runGit('config', 'user.email', 'test@example.invalid')
+  writeFileSync(path.join(root, 'hello.txt'), 'sha256\n')
+  runGit('add', '.')
+  runGit('commit', '-qm', 'sha256 commit')
+  const hash = runGit('rev-parse', 'HEAD').trim()
+  assert.equal(hash.length, 64)
+
+  const detail = await readCommitDetail(root, hash)
+  assert.ok(detail, 'SHA-256 commit detail must not be rejected by isHash')
+  assert.equal(detail.hash, hash)
+  assert.equal(detail.subject, 'sha256 commit')
+
+  const patch = await readCommitPatch(root, hash)
+  assert.ok(patch, 'SHA-256 commit patch must not be rejected by isHash')
+  assert.match(patch.text, /\+sha256/)
 })

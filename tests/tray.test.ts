@@ -1,8 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { app, Tray } from 'electron'
+import { app, BrowserWindow, screen, Tray } from 'electron'
 import {
   claimSingleInstance,
   isQuitting,
@@ -144,6 +145,106 @@ test('the tray rows use real icons, not text glyphs', () => {
   assert.match(source, /<AppWindow\b/)
   assert.match(source, /<Power\b/)
   assert.doesNotMatch(source, /[▣⏻]/, 'a text glyph is still used for a tray action')
+})
+
+test('tray popup recovers after render-process-gone by destroying the crashed window and recreating on next right-click', (t) => {
+  const proto = BrowserWindow.prototype as unknown as Record<string, unknown>
+  const saved = {
+    on: proto.on,
+    once: proto.once,
+    destroy: proto.destroy,
+    isDestroyed: proto.isDestroyed,
+    isVisible: proto.isVisible,
+    show: proto.show,
+    hide: proto.hide,
+    focus: proto.focus,
+    loadFile: proto.loadFile,
+    getContentSize: proto.getContentSize,
+    setPosition: proto.setPosition,
+    webContents: proto.webContents
+  }
+  const popups: Array<{
+    emitter: EventEmitter
+    webContents: EventEmitter & { send: () => void; isDestroyed: () => boolean }
+    destroyed: boolean
+    shown: number
+  }> = []
+  const stateByInstance = new WeakMap<object, (typeof popups)[number]>()
+  const ensure = (instance: object) => {
+    let entry = stateByInstance.get(instance)
+    if (!entry) {
+      const wc = Object.assign(new EventEmitter(), {
+        send: () => {},
+        isDestroyed: () => entry!.destroyed
+      })
+      entry = { emitter: new EventEmitter(), webContents: wc, destroyed: false, shown: 0 }
+      stateByInstance.set(instance, entry)
+      popups.push(entry)
+    }
+    return entry
+  }
+  proto.on = function (this: object, event: string, fn: (...args: unknown[]) => void) {
+    ensure(this).emitter.on(event, fn)
+  }
+  proto.once = function (this: object, event: string, fn: (...args: unknown[]) => void) {
+    ensure(this).emitter.once(event, fn)
+  }
+  proto.destroy = function (this: object) {
+    const entry = ensure(this)
+    if (!entry.destroyed) {
+      entry.destroyed = true
+      entry.emitter.emit('closed')
+    }
+  }
+  proto.isDestroyed = function (this: object) {
+    return ensure(this).destroyed
+  }
+  proto.isVisible = () => false
+  proto.show = function (this: object) { ensure(this).shown += 1 }
+  proto.hide = () => {}
+  proto.focus = () => {}
+  proto.loadFile = async () => {}
+  proto.getContentSize = () => [300, 120]
+  proto.setPosition = () => {}
+  Object.defineProperty(proto, 'webContents', {
+    configurable: true,
+    get() { return ensure(this).webContents }
+  })
+  const savedGetCursor = (screen as unknown as Record<string, unknown>).getCursorScreenPoint
+  ;(screen as unknown as Record<string, unknown>).getCursorScreenPoint = () => ({ x: 500, y: 500 })
+  t.after(() => {
+    for (const entry of popups) {
+      if (!entry.destroyed) {
+        entry.destroyed = true
+        entry.emitter.emit('closed')
+      }
+    }
+    if (savedGetCursor === undefined) delete (screen as unknown as Record<string, unknown>).getCursorScreenPoint
+    else (screen as unknown as Record<string, unknown>).getCursorScreenPoint = savedGetCursor
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete proto[k]
+      else Object.defineProperty(proto, k, { configurable: true, writable: true, value: v })
+    }
+  })
+
+  syncTray(options())
+  ;(lastTray() as unknown as { getBounds?: () => { x: number; y: number; width: number; height: number } }).getBounds =
+    () => ({ x: 1000, y: 700, width: 24, height: 24 })
+  // First right-click builds popup #1 and marks it ready.
+  lastTray()?.emit('right-click')
+  assert.equal(popups.length, 1)
+  popups[0]!.emitter.emit('ready-to-show')
+  assert.equal(popups[0]!.destroyed, false)
+
+  // Renderer crashes while hidden -> popup #1 must be destroyed and cleared.
+  popups[0]!.webContents.emit('render-process-gone', {}, { reason: 'crashed' })
+  assert.equal(popups[0]!.destroyed, true, 'crashed tray popup must be destroyed')
+
+  // Next right-click must recreate a fresh popup #2 instead of showing a blank crashed window.
+  lastTray()?.emit('right-click')
+  assert.equal(popups.length, 2, 'next right-click must create a fresh tray popup window')
+  popups[1]!.emitter.emit('ready-to-show')
+  assert.equal(popups[1]!.shown, 1)
 })
 
 test('a quit destroys the icon and stops anything from rebuilding it', () => {

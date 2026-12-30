@@ -711,3 +711,87 @@ test('a persisted parent keeps its draft side key across a restart, and clear re
     rmSync(userData, { recursive: true, force: true })
   }
 })
+
+test('handleRekey migrates draftKeys on startup replace and persists draftKeys on draft-main promotion, and clear refreshes activeSideFile post-stop', async () => {
+  const temp = mkdtempSync(path.join(tmpdir(), 'pi-side-rekey-draftkeys-'))
+  const userData = path.join(temp, 'userData')
+  const sessionRoot = path.join(temp, 'sessions')
+  const sideDir = path.join(sessionRoot, SIDE_CHAT_DIR_NAME, '--proj--')
+  const mainDir = path.join(sessionRoot, '--proj--')
+  mkdirSync(userData, { recursive: true })
+  mkdirSync(sideDir, { recursive: true })
+  mkdirSync(mainDir, { recursive: true })
+
+  const promotedMain = path.join(mainDir, 'promoted-main.jsonl')
+  const replacedMain = path.join(mainDir, 'replaced-main.jsonl')
+  const noopFrom = path.join(mainDir, 'noop-from.jsonl')
+  const noopTo = path.join(mainDir, 'noop-to.jsonl')
+  const lateSide = path.join(sideDir, 'late-side.jsonl')
+  writeFileSync(promotedMain, '{"type":"session","id":"pm"}\n')
+  writeFileSync(replacedMain, '{"type":"session","id":"rm"}\n')
+  writeFileSync(noopFrom, '{"type":"session","id":"nf"}\n')
+  writeFileSync(noopTo, '{"type":"session","id":"nt"}\n')
+  writeFileSync(lateSide, '{"type":"session","id":"ls"}\n')
+
+  try {
+    const supervisor = makeSupervisor([])
+    const bindings = new SideChatBindingService({
+      userData,
+      supervisor,
+      getSessionRoots: () => [sessionRoot]
+    })
+
+    // 1. Draft-main promotion with an unsent draft:side:<s> persists draftKeys[toParentKey] across restarts.
+    const draftResolved = await bindings.resolve('draft:main-promo', 'C:/proj', [sessionRoot])
+    assert.equal(draftResolved.activeSideKey.startsWith(SIDE_DRAFT_PREFIX), true)
+    supervisor.emit('rekey', { from: 'draft:main-promo', to: promotedMain })
+
+    const reloadedAfterPromote = new SideChatBindingService({ userData, getSessionRoots: () => [sessionRoot] })
+    const afterPromote = await reloadedAfterPromote.resolve(promotedMain, 'C:/proj', [sessionRoot])
+    assert.equal(afterPromote.activeSideKey, draftResolved.activeSideKey, 'unsent side draft key must persist after draft-main promotion')
+    reloadedAfterPromote.dispose()
+
+    // 2. Startup replace (`replace: true`) migrates draftKeys[fromParentKey] -> draftKeys[toParentKey] across restarts.
+    supervisor.emit('rekey', { from: promotedMain, to: replacedMain, replace: true })
+    const reloadedAfterReplace = new SideChatBindingService({ userData, getSessionRoots: () => [sessionRoot] })
+    const afterReplace = await reloadedAfterReplace.resolve(replacedMain, 'C:/proj', [sessionRoot])
+    assert.equal(afterReplace.activeSideKey, draftResolved.activeSideKey, 'unsent side draft key must migrate on startup replace')
+    reloadedAfterReplace.dispose()
+
+    // 3. No-op startup replace on an unbound parent must NOT rewrite side-chats.json.
+    const rawBeforeNoop = readFileSync(bindings.file, 'utf8')
+    supervisor.emit('rekey', { from: noopFrom, to: noopTo, replace: true })
+    assert.equal(readFileSync(bindings.file, 'utf8'), rawBeforeNoop)
+
+    // 4. clear() refreshes activeSideFile from disk after supervisor.stop() even when pendingBeforeStop was undefined.
+    const fakeSup = Object.assign(new EventEmitter(), {
+      sideKeysForParent: (parent: string) => (parent === noopTo ? ['draft:side:stop-race'] : []),
+      sessionInfo: () => undefined,
+      has: () => true,
+      stop: async () => {
+        // Simulate a side chat flushing/binding to disk while stopping.
+        const peer = new SideChatBindingService({ userData, getSessionRoots: () => [sessionRoot] })
+        peer.noteSideAssociation('draft:side:stop-race', noopTo, 'C:/proj')
+        peer.handleRekey({ from: 'draft:side:stop-race', to: lateSide })
+        peer.dispose()
+      }
+    })
+    const clearService = new SideChatBindingService({
+      userData,
+      supervisor: fakeSup as unknown as SessionSupervisor,
+      getSessionRoots: () => [sessionRoot]
+    })
+    const removedFiles: string[] = []
+    await clearService.clear(noopTo, 'C:/proj', async (file) => {
+      removedFiles.push(file)
+      return true
+    }, [sessionRoot])
+    assert.deepEqual(removedFiles.map((f) => path.resolve(f)), [path.resolve(lateSide)], 'clear() must remove activeSideFile saved during stop even without pendingBeforeStop')
+
+    clearService.dispose()
+    bindings.dispose()
+    await supervisor.stop()
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+})

@@ -10,6 +10,7 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
 import path from 'node:path'
 import { tmpdir } from 'node:os'
 import type { AppSettings, Workspace } from '../src/shared/types'
@@ -115,4 +116,51 @@ test('deleting workspace trust returns an explicit choice back to the Settings d
   delete reset.trust
   assert.equal(effectiveTrust(settings([reset], true), alphaPath), true)
   assert.equal(effectiveTrust(settings([reset], false), alphaPath), false)
+})
+
+test('per-project trust: false still matches when a workspace root traverses a symlink or junction', (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'pi-desktop-trust-link-'))
+  try {
+    const realProj = path.join(dir, 'real-project')
+    const linkProj = path.join(dir, 'link-project')
+    const realExtra = path.join(dir, 'real-extra')
+    const linkExtra = path.join(dir, 'link-extra')
+    mkdirSync(realProj, { recursive: true })
+    mkdirSync(realExtra, { recursive: true })
+    try {
+      const linkType = process.platform === 'win32' ? 'junction' : 'dir'
+      symlinkSync(realProj, linkProj, linkType)
+      symlinkSync(realExtra, linkExtra, linkType)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'EPERM' || code === 'EACCES' || code === 'ENOTSUP') {
+        t.skip(`directory links unavailable (${code})`)
+        return
+      }
+      throw error
+    }
+
+    const canonicalRealProj = realpathSync(realProj)
+    const canonicalRealExtra = realpathSync(realExtra)
+
+    // Registered via symlink/junction with trust: false while global trustProject: true;
+    // resolveRuntimeCwd passes the realpath to PiRuntime and readAgentPresets.
+    const linkedWs = workspace({
+      id: 'linked',
+      path: linkProj,
+      folders: [linkExtra],
+      trust: false
+    })
+    assert.equal(workspaceForCwd([linkedWs], canonicalRealProj)?.id, 'linked')
+    assert.equal(effectiveTrust(settings([linkedWs], true), canonicalRealProj), false)
+    assert.equal(workspaceForCwd([linkedWs], canonicalRealExtra)?.id, 'linked')
+    assert.equal(effectiveTrust(settings([linkedWs], true), canonicalRealExtra), false)
+
+    // Reverse direction: registered via real path, queried via symlink/junction.
+    const realWs = workspace({ id: 'real', path: canonicalRealProj, trust: false })
+    assert.equal(workspaceForCwd([realWs], linkProj)?.id, 'real')
+    assert.equal(effectiveTrust(settings([realWs], true), linkProj), false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

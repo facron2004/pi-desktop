@@ -628,30 +628,60 @@ export class SideChatBindingService {
         this.mutateStore((draft) => {
           const oldEntry = draft.bindings[fromParentKey]
           const existingNew = draft.bindings[toParentKey]
-          if (!oldEntry && !pending?.activeSideFile && !(pending?.sideFiles.length)) return
-          delete draft.bindings[fromParentKey]
-          const activeSideFile = pending?.activeSideFile ?? oldEntry?.activeSideFile ?? existingNew?.activeSideFile
-          const sideFiles = deduplicateFiles([
-            ...(activeSideFile ? [activeSideFile] : []),
-            ...(pending?.sideFiles ?? []),
-            ...(oldEntry?.sideFiles ?? []),
-            ...(existingNew?.sideFiles ?? [])
-          ])
-          draft.bindings[toParentKey] = {
-            parentSessionKey: to,
-            ...(oldEntry?.parentSessionId ?? pending?.parentSessionId
-              ? { parentSessionId: oldEntry?.parentSessionId ?? pending?.parentSessionId }
-              : {}),
-            cwd: pending?.cwd || oldEntry?.cwd || existingNew?.cwd || '',
-            ...(activeSideFile ? { activeSideFile } : {}),
-            sideFiles,
-            updatedAt: Date.now()
-          }
-          for (const sideFile of sideFiles) {
-            this.parentBySide.set(sideLookupKey(sideFile), {
+          const oldDraftKey = draft.draftKeys?.[fromParentKey]
+          const hasBindingMigration = Boolean(
+            oldEntry || pending?.activeSideFile || pending?.sideFiles.length
+          )
+          const pendingDraftSideKey =
+            !hasBindingMigration && pending?.activeSideKey.startsWith(SIDE_DRAFT_PREFIX)
+              ? pending.activeSideKey
+              : undefined
+          const hasDraftKeyMigration = Boolean(oldDraftKey || pendingDraftSideKey)
+          if (!hasBindingMigration && !hasDraftKeyMigration) return false
+
+          if (hasBindingMigration) {
+            delete draft.bindings[fromParentKey]
+            const activeSideFile = pending?.activeSideFile ?? oldEntry?.activeSideFile ?? existingNew?.activeSideFile
+            const sideFiles = deduplicateFiles([
+              ...(activeSideFile ? [activeSideFile] : []),
+              ...(pending?.sideFiles ?? []),
+              ...(oldEntry?.sideFiles ?? []),
+              ...(existingNew?.sideFiles ?? [])
+            ])
+            draft.bindings[toParentKey] = {
               parentSessionKey: to,
-              cwd: draft.bindings[toParentKey]!.cwd
-            })
+              ...(oldEntry?.parentSessionId ?? pending?.parentSessionId
+                ? { parentSessionId: oldEntry?.parentSessionId ?? pending?.parentSessionId }
+                : {}),
+              cwd: pending?.cwd || oldEntry?.cwd || existingNew?.cwd || '',
+              ...(activeSideFile ? { activeSideFile } : {}),
+              sideFiles,
+              updatedAt: Date.now()
+            }
+            for (const sideFile of sideFiles) {
+              this.parentBySide.set(sideLookupKey(sideFile), {
+                parentSessionKey: to,
+                cwd: draft.bindings[toParentKey]!.cwd
+              })
+            }
+            if (draft.draftKeys?.[fromParentKey]) delete draft.draftKeys[fromParentKey]
+            if (draft.draftKeys?.[toParentKey]) delete draft.draftKeys[toParentKey]
+          } else if (hasDraftKeyMigration) {
+            draft.draftKeys = { ...(draft.draftKeys ?? {}) }
+            if (oldDraftKey) delete draft.draftKeys[fromParentKey]
+            if (!draft.bindings[toParentKey]?.activeSideFile) {
+              const migratedSideKey = pendingDraftSideKey ?? oldDraftKey!.sideKey
+              const migratedCwd = pending?.cwd || oldDraftKey?.cwd || ''
+              draft.draftKeys[toParentKey] = {
+                sideKey: migratedSideKey,
+                cwd: migratedCwd,
+                updatedAt: Date.now()
+              }
+              this.parentBySide.set(sideLookupKey(migratedSideKey), {
+                parentSessionKey: to,
+                cwd: migratedCwd
+              })
+            }
           }
         })
       } catch (error) {
@@ -695,11 +725,28 @@ export class SideChatBindingService {
       }
     } else {
       // Side is still a `draft:side:<s>` -> keep in-memory under promoted `<main>.jsonl` key
+      // and persist `draftKeys[toParentKey]` so the saved side composer draft survives restarts.
+      const now = Date.now()
       this.pendingDraftBindings.set(toParentKey, {
         ...pending,
         parentSessionKey: to,
-        updatedAt: Date.now()
+        updatedAt: now
       })
+      if (pending.activeSideKey.startsWith(SIDE_DRAFT_PREFIX)) {
+        try {
+          this.mutateStore((draft) => {
+            if (draft.bindings[toParentKey]?.activeSideFile) return false
+            draft.draftKeys = { ...(draft.draftKeys ?? {}) }
+            draft.draftKeys[toParentKey] = {
+              sideKey: pending.activeSideKey,
+              cwd: pending.cwd,
+              updatedAt: now
+            }
+          })
+        } catch (error) {
+          console.error('[pi-desktop] could not persist draft side chat key on main promotion:', error)
+        }
+      }
     }
   }
 
@@ -748,16 +795,13 @@ export class SideChatBindingService {
     const supervisor = this.supervisor
     if (supervisor) await Promise.all([...runtimeKeys].map((key) => supervisor.stop(key)))
 
-    // A draft can acquire its session file while the runtime is stopping.
+    // A draft or running side chat can acquire or update its session file while
+    // the runtime is stopping, so always refresh from disk after stopping.
     const pending = this.pendingDraftBindings.get(pKey)
-    let activeSideFile = savedBeforeStop
-    if (pendingBeforeStop) {
-      activeSideFile = pending
-        ? pending.activeSideFile
-        : persistedParent
-          ? this.refreshFromDisk().bindings[pKey]?.activeSideFile
-          : undefined
-    }
+    const savedAfterStop = persistedParent ? this.refreshFromDisk().bindings[pKey]?.activeSideFile : undefined
+    const activeSideFile = pending
+      ? (pending.activeSideFile ?? savedAfterStop)
+      : (savedAfterStop ?? savedBeforeStop)
     if (activeSideFile && !(await remover(activeSideFile, sessionRoots))) {
       throw new Error('Could not clear the side chat.')
     }

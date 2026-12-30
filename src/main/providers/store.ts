@@ -427,22 +427,33 @@ export class ProviderStore {
     if (!Object.hasOwn(providers, id)) return disk
     const rawModels = record(providers[id]).models
     if (!Array.isArray(rawModels) || !rawModels.length) return disk
-    const diskById = new Map(disk.map(model => [model.id, model]))
-    const seen = new Set<string>()
-    const models: ProviderModel[] = []
+    // The sidecar is a lookup table, never the order. models.json is both the
+    // list Pi offers and the order the upstream publishes it in, so a model the
+    // upstream has just gained takes its own place there instead of being
+    // appended behind every row this app saved before it — the sidecar lists
+    // models in the order they were edited, which is not the provider's order.
+    const parked = new Map<string, { model: ProviderModel; enabled: boolean }>()
     for (const value of rawModels) {
       const parsed = parseModel(value, 'saved')
-      if (!parsed || seen.has(parsed.id)) continue
-      seen.add(parsed.id)
-      const onDisk = diskById.get(parsed.id)
+      if (!parsed || parked.has(parsed.id)) continue
+      parked.set(parsed.id, { model: parsed, enabled: record(value).enabled !== false })
+    }
+    const models: ProviderModel[] = []
+    const seen = new Set<string>()
+    for (const model of disk) {
+      if (seen.has(model.id)) continue
+      seen.add(model.id)
+      const sidecar = parked.get(model.id)
       // Presence in models.json is what Pi actually offers. A sidecar flag cannot
       // outvote that, and a model missing there is not selectable yet.
       // Pi's schema has no tools or output-modality fields, so those live only in the sidecar.
-      if (record(value).enabled !== false && onDisk) models.push(withDesktopCapabilities(onDisk, parsed))
-      else models.push({ ...parsed, enabled: false })
+      const merged = sidecar ? withDesktopCapabilities(model, sidecar.model) : model
+      models.push(sidecar?.enabled === false ? { ...merged, enabled: false } : merged)
     }
-    for (const model of disk) {
-      if (!seen.has(model.id)) models.push(model)
+    // A row only the sidecar knows is not offered by Pi, so it is parked disabled at the end.
+    for (const [key, sidecar] of parked) {
+      if (seen.has(key)) continue
+      models.push({ ...sidecar.model, enabled: false })
     }
     return models
   }

@@ -362,10 +362,18 @@ export function createFeishuAdapter(
     async send(text: string, target?: string): Promise<void> {
       if (stopped || !client) throw new Error('The Feishu channel is not running.')
       // The chat that asked comes first; a push nobody asked for (a desktop run
-      // finishing) falls back to the last chat, then the first allowed one.
-      const chatId = target ?? lastChatId ?? config.allowedChatIds[0]
+      // finishing) falls back to the last chat (if still allowed), then the first allowed one.
+      const fallbackChatId =
+        lastChatId && (config.allowedChatIds.length === 0 || config.allowedChatIds.includes(lastChatId))
+          ? lastChatId
+          : config.allowedChatIds[0]
+      const chatId = target ?? fallbackChatId
       if (!chatId) {
         logError(channelId, new Error('No Feishu chat to reply to yet.'))
+        return
+      }
+      if (config.allowedChatIds.length > 0 && !config.allowedChatIds.includes(chatId)) {
+        logError(channelId, new Error('Feishu chat is not in the allowed list.'))
         return
       }
       const delivery = buildTextDelivery(text.slice(0, MAX_IM_MESSAGE_CHARS))
@@ -388,7 +396,11 @@ export function createFeishuAdapter(
       if (next.kind !== 'feishu' || !next.feishu) return false
       if (next.feishu.appId !== config.appId || next.feishu.appSecret !== config.appSecret) return false
       if ((next.feishu.domain ?? 'feishu') !== (config.domain ?? 'feishu')) return false
-      config = { ...config, allowedChatIds: next.feishu.allowedChatIds }
+      const allowedChatIds = [...next.feishu.allowedChatIds]
+      config = { ...config, allowedChatIds }
+      if (allowedChatIds.length > 0 && lastChatId && !allowedChatIds.includes(lastChatId)) {
+        lastChatId = undefined
+      }
       return true
     },
 

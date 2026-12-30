@@ -42,6 +42,8 @@ import {
   restorePersistedAppUpdate,
   restoreUpdateCheckStamps,
   resetUpdateCheckClocks,
+  runAutomaticAppUpdateCheck,
+  runAutomaticPiCliUpdateCheck,
   startAppUpdateDownload,
   subscribeAppUpdateCheck,
   subscribeAvailableAppUpdate,
@@ -66,6 +68,10 @@ import {
   fetchLatestAppVersion,
   isNewerVersion
 } from '../src/main/app-updates'
+import {
+  persistAppReleaseUpdateState,
+  persistPiCliUpdateState
+} from '../src/main/ipc'
 
 test('reads and normalizes the latest GitHub release redirect', async () => {
   const version = await fetchLatestAppVersion(async (url, options) => {
@@ -1266,4 +1272,150 @@ test('an app-only reading decides the app release and leaves the CLI slot alone'
     'the app-only reading replaced the CLI half with a made-up version'
   )
   assert.equal(piCliUpdate()?.current, '1.12.0', 'an app-only reading overwrote the CLI slot')
+})
+
+test('persistAppReleaseUpdateState drops obsolete piCli across app upgrades and persistPiCliUpdateState refreshes current version', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'pi-desktop-update-reanchor-'))
+  try {
+    // Previous app version 0.17.10 stored an obsolete CLI update notice.
+    writeUpdateState(dir, {
+      app: { current: '0.17.10', latest: '0.18.0', hasUpdate: true },
+      piCli: { current: '1.10.0', latest: '1.11.0', hasUpdate: true },
+      checkedAt: 1000
+    })
+
+    // After upgrading to 0.18.0, hourly app-only check sees 0.18.1: must NOT carry
+    // over 0.17.10's obsolete piCli reading into the 0.18.0-anchored snapshot.
+    persistAppReleaseUpdateState(dir, {
+      current: '0.18.0',
+      latest: '0.18.1',
+      hasUpdate: true
+    })
+    const upgraded = readUpdateStateForVersion(dir, '0.18.0')
+    assert.equal(upgraded?.app?.latest, '0.18.1')
+    assert.equal(upgraded?.piCli, undefined, 'obsolete piCli from 0.17.10 must not be re-anchored to 0.18.0')
+
+    // A fresh CLI check for 0.18.0 populates piCli on the active snapshot.
+    persistPiCliUpdateState(dir, '0.18.0', {
+      current: '1.12.0',
+      latest: '1.12.1',
+      hasUpdate: true
+    })
+    assert.deepEqual(readUpdateStateForVersion(dir, '0.18.0')?.piCli, {
+      current: '1.12.0',
+      latest: '1.12.1',
+      hasUpdate: true
+    })
+
+    // Another app-only check on the SAME running version 0.18.0 preserves its piCli.
+    persistAppReleaseUpdateState(dir, {
+      current: '0.18.0',
+      latest: '0.18.2',
+      hasUpdate: true
+    })
+    assert.deepEqual(readUpdateStateForVersion(dir, '0.18.0')?.piCli, {
+      current: '1.12.0',
+      latest: '1.12.1',
+      hasUpdate: true
+    })
+
+    // Upgrading the CLI clears the stale CLI update flag in update-state.json.
+    persistPiCliUpdateState(dir, '0.18.0', {
+      current: '1.12.1',
+      latest: '1.12.1',
+      hasUpdate: false
+    })
+    assert.deepEqual(readUpdateStateForVersion(dir, '0.18.0')?.piCli, {
+      current: '1.12.1',
+      latest: '1.12.1',
+      hasUpdate: false
+    })
+
+    // Failed CLI checks or mismatched app versions never overwrite disk state.
+    persistPiCliUpdateState(dir, '0.18.0', { current: '1.12.1', hasUpdate: false, error: 'offline' })
+    persistPiCliUpdateState(dir, '0.19.0', { current: '1.13.0', latest: '1.13.0', hasUpdate: false })
+    assert.deepEqual(readUpdateStateForVersion(dir, '0.18.0')?.piCli, {
+      current: '1.12.1',
+      latest: '1.12.1',
+      hasUpdate: false
+    })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('automatic checks coalesce at module scope and manual checks sync the recheck clocks', async () => {
+  const previousWindow = globalThis.window
+  let appCalls = 0
+  let cliCalls = 0
+  let resolveApp!: (value: { current: string; hasUpdate: boolean }) => void
+  let resolveCli!: (value: { current: string; latest: string; hasUpdate: boolean }) => void
+  const bridge = {
+    app: {
+      checkAppUpdate: () => {
+        appCalls += 1
+        return new Promise<{ current: string; hasUpdate: boolean }>((resolve) => {
+          resolveApp = resolve
+        })
+      },
+      checkPiCliUpdate: () => {
+        cliCalls += 1
+        return new Promise<{ current: string; latest: string; hasUpdate: boolean }>((resolve) => {
+          resolveCli = resolve
+        })
+      },
+      checkUpdate: async () => ({
+        app: { current: '0.18.0', hasUpdate: false },
+        piCli: { current: '1.12.0', latest: '1.12.0', hasUpdate: false }
+      })
+    }
+  }
+  Object.assign(globalThis, { window: Object.assign(new EventTarget(), { pi: bridge }) })
+  try {
+    // 1. Concurrent automatic app checks share one in-flight request (even across effect rebuilds).
+    resetUpdateCheckClocks()
+    const firstApp = runAutomaticAppUpdateCheck()
+    const secondApp = runAutomaticAppUpdateCheck()
+    assert.equal(firstApp, secondApp)
+    assert.equal(appCalls, 1)
+    resolveApp({ current: '0.18.0', hasUpdate: false })
+    await firstApp
+    assert.equal(appUpdateCheckDue(), false)
+
+    // 2. Concurrent automatic CLI checks share one in-flight request.
+    resetUpdateCheckClocks()
+    const firstCli = runAutomaticPiCliUpdateCheck()
+    const secondCli = runAutomaticPiCliUpdateCheck()
+    assert.equal(firstCli, secondCli)
+    assert.equal(cliCalls, 1)
+    resolveCli({ current: '1.12.0', latest: '1.12.0', hasUpdate: false })
+    await firstCli
+    assert.equal(piCliUpdateCheckDue(), false)
+
+    // 3. A successful manual check updates both renderer recheck clocks so
+    // automatic tickers do not immediately fire redundant network requests.
+    resetUpdateCheckClocks()
+    assert.equal(appUpdateCheckDue(), true)
+    assert.equal(piCliUpdateCheckDue(), true)
+    await checkForAppUpdates()
+    assert.equal(appUpdateCheckDue(), false)
+    assert.equal(piCliUpdateCheckDue(), false)
+    assert.equal(await runAutomaticAppUpdateCheck(), null)
+    assert.equal(await runAutomaticPiCliUpdateCheck(), null)
+    assert.equal(appCalls, 1)
+    assert.equal(cliCalls, 1)
+
+    // 4. A manual check with errors leaves the failed half's clock unadvanced.
+    resetUpdateCheckClocks()
+    bridge.app.checkUpdate = async () => ({
+      app: { current: '0.18.0', hasUpdate: false, error: 'offline' },
+      piCli: { current: '1.12.0', hasUpdate: false, error: 'offline' }
+    }) as any
+    await checkForAppUpdates()
+    assert.equal(appUpdateCheckedAt(), 0)
+    assert.equal(piCliUpdateCheckedAt(), 0)
+  } finally {
+    dismissAppUpdateResult()
+    Object.assign(globalThis, { window: previousWindow })
+  }
 })

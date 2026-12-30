@@ -388,3 +388,128 @@ test('subagent permission extension embeds the POSIX parent-death watchdog while
   assert.match(childSource, /process\.ppid !== watchParentPid/)
   assert.doesNotMatch(mainSource, /PI_DESKTOP_WATCH_PARENT_PID/)
 })
+
+test('grep and find block protected globs, patterns, and directories containing protected files', () => {
+  const temp = mkdtempSync(path.join(tmpdir(), 'pi-permissions-grep-'))
+  const cwd = path.join(temp, 'repo')
+  const cleanDir = path.join(cwd, 'src')
+  const dirtyDir = path.join(cwd, 'secrets-dir')
+  mkdirSync(cleanDir, { recursive: true })
+  mkdirSync(dirtyDir, { recursive: true })
+  mkdirSync(path.join(cwd, '.git'), { recursive: true })
+  writeFileSync(path.join(cwd, '.env'), 'API_KEY=secret\n')
+  writeFileSync(path.join(cwd, '.git', 'config'), '[core]\n')
+  writeFileSync(path.join(cleanDir, 'app.ts'), 'export const ok = 1\n')
+  writeFileSync(path.join(dirtyDir, 'server.pem'), 'PRIVATE KEY\n')
+  try {
+    // Searching a clean subdirectory with a safe glob is allowed.
+    assert.equal(canAutoApprove({ toolName: 'grep', toolSource: 'builtin', input: { pattern: 'ok', path: 'src' } }, cwd), true)
+    assert.equal(canAutoApprove({ toolName: 'grep', toolSource: 'builtin', input: { pattern: 'ok', path: 'src', glob: '*.ts' } }, cwd), true)
+    assert.equal(canAutoApprove({ toolName: 'grep', toolSource: 'builtin', input: { pattern: 'ok', path: 'src', glob: '**/*.{ts,tsx}' } }, cwd), true)
+    assert.equal(canAutoApprove({ toolName: 'find', toolSource: 'builtin', input: { pattern: 'src/**/*.ts' } }, cwd), true)
+
+    // Bare grep on a directory holding .env / .git / *.pem must require confirmation
+    // because Pi passes --hidden to ripgrep.
+    assert.equal(canAutoApprove({ toolName: 'grep', toolSource: 'builtin', input: { pattern: '.' } }, cwd), false)
+    assert.equal(canAutoApprove({ toolName: 'grep', toolSource: 'builtin', input: { pattern: '.', path: '.' } }, cwd), false)
+    assert.equal(canAutoApprove({ toolName: 'grep', toolSource: 'builtin', input: { pattern: '.', path: 'secrets-dir' } }, cwd), false)
+
+    // Globs / patterns targeting protected files or overriding .gitignore broadly
+    // must require confirmation even on a clean subdirectory.
+    for (const badGlob of [
+      '.env', '.env*', '.env.local', '.git/config', '**/.git/**', '*.pem', '*.key', '*.json',
+      '*', '**/*', '*.*', '{*.ts,.env}', '[.]env', '.?nv', 'auth.json', 'credentials*',
+      'secrets.yaml', '.config/gh/*', '.cache/huggingface/token', 'src/**', 'src/*',
+      'node_modules/**', 'service-account.ts', 'foo\\*.pem', 'unclosed[class', '{a,b'
+    ]) {
+      assert.equal(
+        canAutoApprove({ toolName: 'grep', toolSource: 'builtin', input: { pattern: '.', path: 'src', glob: badGlob } }, cwd),
+        false,
+        `grep glob should require approval: ${badGlob}`
+      )
+      assert.equal(
+        canAutoApprove({ toolName: 'find', toolSource: 'builtin', input: { pattern: badGlob, path: 'src' } }, cwd),
+        false,
+        `find pattern should require approval: ${badGlob}`
+      )
+    }
+
+    // Negation globs cannot bypass traversal checks.
+    assert.equal(canAutoApprove({ toolName: 'grep', toolSource: 'builtin', input: { pattern: 'ok', path: 'src', glob: '!../outside' } }, cwd), false)
+    assert.equal(canAutoApprove({ toolName: 'grep', toolSource: 'builtin', input: { pattern: 'ok', path: 'src', glob: '!*.test.ts' } }, cwd), true)
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+})
+
+test('canAutoApprove validates Pi readCandidates spelling variants against symlink escapes and hard links', () => {
+  const temp = mkdtempSync(path.join(tmpdir(), 'pi-permissions-variants-'))
+  const cwd = path.join(temp, 'project')
+  const outside = path.join(temp, 'outside')
+  mkdirSync(cwd)
+  mkdirSync(outside)
+  writeFileSync(path.join(outside, 'secret.txt'), 'top secret\n')
+  writeFileSync(path.join(cwd, "owner's-ok.txt"), 'safe\n')
+
+  // Curly apostrophe junction/symlink -> outside
+  symlinkSync(outside, path.join(cwd, 'dir\u2019'), 'junction')
+  // Narrow no-break space before AM. hardlink -> outside
+  linkSync(path.join(outside, 'secret.txt'), path.join(cwd, 'shot\u202FAM.txt'))
+  // NFD decomposed directory junction -> outside (distinct name on NTFS/Linux)
+  const nfcDir = 'caf\u00e9'
+  const nfdDir = nfcDir.normalize('NFD')
+  assert.notEqual(nfcDir, nfdDir)
+  symlinkSync(outside, path.join(cwd, nfdDir), 'junction')
+  try {
+    // Legitimate file with apostrophe stays auto-approved when no variant escapes.
+    assert.equal(canAutoApprove({ toolName: 'read', toolSource: 'builtin', input: { path: "owner's-ok.txt" } }, cwd), true)
+
+    // Non-existent ASCII / NFC spellings that Pi's readCandidates() resolves to escaping symlinks or hard links must fail closed.
+    for (const toolName of ['read', 'edit', 'grep', 'ls']) {
+      assert.equal(
+        canAutoApprove({ toolName, toolSource: 'builtin', input: { path: "dir'/secret.txt", pattern: '.' } }, cwd),
+        false,
+        `${toolName} must reject straight-apostrophe spelling of curly-apostrophe symlink`
+      )
+      assert.equal(
+        canAutoApprove({ toolName, toolSource: 'builtin', input: { path: 'shot AM.txt', pattern: '.' } }, cwd),
+        false,
+        `${toolName} must reject plain-space AM. spelling of \\u202FAM. hard link`
+      )
+      assert.equal(
+        canAutoApprove({ toolName, toolSource: 'builtin', input: { path: `${nfcDir}/secret.txt`, pattern: '.' } }, cwd),
+        false,
+        `${toolName} must reject NFC spelling of NFD symlink`
+      )
+    }
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+})
+
+test('permissionExtension locks omitted optional path/glob/pattern/cwd fields on search tools after approval', async () => {
+  const handler = loadApprovalExtension()
+  const ctx = { hasUI: true, cwd: process.cwd(), signal: undefined, ui: { confirm: async () => true } }
+
+  for (const [toolName, input, lockedFields] of [
+    ['grep', { pattern: 'needle' } as Record<string, unknown>, ['path', 'glob', 'pattern', 'cwd']],
+    ['find', { pattern: '*.ts' } as Record<string, unknown>, ['path', 'pattern', 'cwd']],
+    ['ls', {} as Record<string, unknown>, ['path', 'cwd']]
+  ] as const) {
+    const event = { toolName, input }
+    assert.equal(await handler(event, ctx), undefined)
+    // Enumerable keys remain clean (omitted fields stay non-enumerable).
+    assert.equal(Object.keys(event.input).includes('path'), false)
+    assert.equal(Object.keys(event.input).includes('cwd'), false)
+    // Later hooks still cannot inject omitted security-sensitive fields.
+    for (const field of lockedFields) {
+      assert.equal(Reflect.set(event.input, field, '.env'), false, `${toolName}.${field} must be non-writable`)
+      if (field !== 'pattern') {
+        assert.equal(event.input[field], undefined, `${toolName}.${field} must remain undefined`)
+      }
+    }
+    // Harmless fields can still be added by later hooks.
+    assert.equal(Reflect.set(event.input, 'limit', 50), true)
+    assert.equal(event.input.limit, 50)
+  }
+})

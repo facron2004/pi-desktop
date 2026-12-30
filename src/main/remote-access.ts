@@ -126,6 +126,10 @@ const MAX_DIALOG_OPTIONS = 12
 const MAX_DIALOG_OPTIONS_CHARS = 4_000
 /** A stream whose socket has been idle this long is considered dead. */
 const REMOTE_STREAM_IDLE_MS = 60_000
+/** TCP keep-alive probe interval for SSE sockets (independent of app-level writes). */
+const REMOTE_STREAM_KEEPALIVE_MS = 15_000
+/** Application-level SSE comment cadence to keep proxies from buffering or dropping idle streams. */
+const REMOTE_STREAM_HEARTBEAT_MS = 20_000
 const MAX_DIALOG_ANSWER_CHARS = 32_000
 /** A phone may attach a few pictures to one prompt; the prompt API takes them inline. */
 const MAX_REMOTE_IMAGE_COUNT = 4
@@ -395,6 +399,8 @@ interface EventStream {
   fileKey: string
   response: ServerResponse
   heartbeat: ReturnType<typeof setInterval>
+  drainTimer?: ReturnType<typeof setTimeout>
+  cleanup?: () => void
 }
 
 class HttpError extends Error {
@@ -2097,25 +2103,48 @@ export class RemoteAccessService {
       this.closeStream(stream, true)
       return
     }
-    stream.response.write(chunk)
+    const ok = stream.response.write(chunk)
     if (
       typeof stream.response.writableLength === 'number' &&
       stream.response.writableLength > MAX_REMOTE_STREAM_BUFFER_BYTES
     ) {
       this.closeStream(stream, true)
+      return
+    }
+    // If the write hit backpressure (`ok === false`), enforce a hard drain
+    // deadline that is NOT reset by later writes: a wedged peer receiving 14 B
+    // heartbeats every 20 s would otherwise hold its SSE slot for days.
+    if (ok === false && !stream.drainTimer) {
+      stream.drainTimer = setTimeout(() => {
+        stream.drainTimer = undefined
+        this.closeStream(stream, true)
+      }, REMOTE_STREAM_IDLE_MS)
+      stream.drainTimer.unref?.()
     }
   }
 
   private closeStream(stream: EventStream, force = false): void {
     if (!this.streams.delete(stream)) return
     clearInterval(stream.heartbeat)
+    if (stream.drainTimer) {
+      clearTimeout(stream.drainTimer)
+      stream.drainTimer = undefined
+    }
+    stream.cleanup?.()
+    stream.cleanup = undefined
     if (![...this.streams].some((active) => active.fileKey === stream.fileKey)) {
       this.sessionRefs.delete(stream.fileKey)
       this.pendingEvents.delete(stream.fileKey)
     }
     stream.response.end()
-    if (force && typeof stream.response.destroy === 'function') {
-      stream.response.destroy()
+    if (force) {
+      if (typeof stream.response.destroy === 'function') {
+        stream.response.destroy()
+      }
+      const socket = stream.response.socket
+      if (socket && !socket.destroyed && typeof socket.destroy === 'function') {
+        socket.destroy()
+      }
     }
   }
 
@@ -3092,29 +3121,64 @@ export class RemoteAccessService {
       // transcript once the run ends instead of while it is written.
       'X-Accel-Buffering': 'no'
     })
-    response.write('retry: 2000\n\n')
-    // eslint-disable-next-line prefer-const -- its single assignment is below; the heartbeat above reads it first.
+    const socket = response.socket
+    // Enable OS-level TCP keep-alive probes so a peer that vanishes without a
+    // TCP FIN is detected even while 20 s SSE comments still fit in the kernel
+    // send buffer (Node's socket.setTimeout resets on every write).
+    if (socket && typeof socket.setKeepAlive === 'function') {
+      socket.setKeepAlive(true, REMOTE_STREAM_KEEPALIVE_MS)
+    }
+    // eslint-disable-next-line prefer-const -- its single assignment is below; the callbacks above read it first.
     let stream: EventStream | undefined
+    const onClose = (): void => {
+      if (stream) this.closeStream(stream)
+    }
+    const onDrain = (): void => {
+      if (!stream?.drainTimer) return
+      clearTimeout(stream.drainTimer)
+      stream.drainTimer = undefined
+    }
+    const onTimeout = (): void => {
+      if (stream) this.closeStream(stream, true)
+    }
     const heartbeat = setInterval(() => {
-      if (stream) this.writeStream(stream, ': keep-alive\n\n')
-    }, 20_000)
+      if (!stream) return
+      // Never pile keep-alive frames behind an already-backpressured socket
+      // (doing so also avoids resetting the socket timeout on a wedged peer).
+      if (stream.drainTimer || stream.response.writableNeedDrain) return
+      this.writeStream(stream, ': keep-alive\n\n')
+    }, REMOTE_STREAM_HEARTBEAT_MS)
     stream = {
       deviceId,
       workspaceId: ref.workspaceId,
       sessionId: ref.sessionId,
       fileKey: pathKey(ref.file),
       response,
-      heartbeat
+      heartbeat,
+      cleanup: () => {
+        if (typeof response.removeListener === 'function') {
+          response.removeListener('close', onClose)
+          response.removeListener('drain', onDrain)
+        }
+        if (socket) {
+          if (typeof socket.removeListener === 'function') {
+            socket.removeListener('timeout', onTimeout)
+          }
+          if (!socket.destroyed && typeof socket.setTimeout === 'function') {
+            socket.setTimeout(0)
+          }
+        }
+      }
     }
     stream.heartbeat.unref?.()
     this.streams.add(stream)
     this.sessionRefs.set(stream.fileKey, ref)
-    response.on('close', () => this.closeStream(stream))
-    // A phone that leaves the network without a FIN keeps a socket the server
-    // still believes in, and each one holds one of the 24 stream slots. An
-    // idle socket is closed so a dead peer cannot lock the live stream out for
-    // the rest of the session.
-    response.socket?.setTimeout(REMOTE_STREAM_IDLE_MS, () => this.closeStream(stream))
+    response.on('close', onClose)
+    if (typeof response.on === 'function') response.on('drain', onDrain)
+    // Force-destroy on socket timeout so half-open sockets are actually reaped
+    // instead of hanging in response.end().
+    socket?.setTimeout?.(REMOTE_STREAM_IDLE_MS, onTimeout)
+    this.writeStream(stream, 'retry: 2000\n\n')
   }
 
   /**

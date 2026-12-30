@@ -1085,8 +1085,12 @@ export function createWechatAdapter(
       const active = session
       const transport = accountTransport
       if (!active || !transport) throw new Error('WeChat is not logged in yet — scan the QR code in settings first.')
-      const to = (target ?? lastFrom ?? '').trim()
+      const fallback = lastFrom && (allowed.size === 0 || allowed.has(lastFrom)) ? lastFrom : ''
+      const to = (target ?? fallback).trim()
       if (!to) throw new Error('No WeChat chat to reply to yet.')
+      if (allowed.size > 0 && !allowed.has(to)) {
+        throw new Error('WeChat chat is not in the allowed list.')
+      }
       const contextToken = contextTokens.get(to)
       // WeChat smears markdown over CJK prose; the filter keeps what renders.
       const filtered = filterMarkdownForWechat(text)
@@ -1147,6 +1151,12 @@ export function createWechatAdapter(
       if (nextToken !== currentToken) return false
       config = next
       allowed = new Set(next.wechat.allowedChatIds)
+      if (allowed.size > 0) {
+        if (lastFrom && !allowed.has(lastFrom)) lastFrom = undefined
+        for (const userId of [...contextTokens.keys()]) {
+          if (!allowed.has(userId)) contextTokens.delete(userId)
+        }
+      }
       return true
     },
 

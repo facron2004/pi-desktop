@@ -7,6 +7,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import {
   commitWorkingTree,
+  createBranch,
   getGitStats,
   readChangeGraph,
   readCommitDetail,
@@ -343,6 +344,41 @@ test('a spawned commit file view takes the parent from the kept detail instead o
   } finally {
     if (previousChildren === undefined) delete process.env.PI_DESKTOP_GIT_CHILDREN
     else process.env.PI_DESKTOP_GIT_CHILDREN = previousChildren
+    await cleanup()
+  }
+})
+
+test('readChangeGraph invalidates on slashed branches, new remote branches, and in-app branch mutations', async () => {
+  const { root, git, cleanup } = fixture()
+  try {
+    const head = git('rev-parse', 'HEAD').trim()
+    git('branch', 'feat/one')
+    mkdirSync(path.join(root, '.git', 'refs', 'remotes', 'origin'), { recursive: true })
+    writeFileSync(path.join(root, '.git', 'refs', 'remotes', 'origin', 'main'), `${head}\n`)
+
+    const initial = await readChangeGraph(root, 50)
+    assert.equal(initial[0]?.refs?.some((r) => r.kind === 'branch' && r.name === 'feat/one'), true)
+    assert.equal((await readCost(() => readChangeGraph(root, 50))).spawns, 0)
+
+    // Creating a sibling slashed branch under an existing prefix must bust graphCache.
+    git('branch', 'feat/two')
+    const afterSlashed = await readCost(() => readChangeGraph(root, 50))
+    assert.ok(afterSlashed.spawns > 0, 'new slashed branch under existing prefix did not invalidate graphCache')
+    assert.equal(afterSlashed.value[0]?.refs?.some((r) => r.kind === 'branch' && r.name === 'feat/two'), true)
+
+    // Adding a new remote-tracking branch under refs/remotes/origin/ must bust graphCache.
+    writeFileSync(path.join(root, '.git', 'refs', 'remotes', 'origin', 'release'), `${head}\n`)
+    const afterRemote = await readCost(() => readChangeGraph(root, 50))
+    assert.ok(afterRemote.spawns > 0, 'new remote branch did not invalidate graphCache')
+    assert.equal(afterRemote.value[0]?.refs?.some((r) => r.kind === 'remote' && r.name === 'origin/release'), true)
+
+    // In-app createBranch(..., false) runs invalidateGitReadCache and must clear graphCache too.
+    const created = await createBranch(root, 'feat/three', false)
+    assert.equal(created.ok, true)
+    const afterMutation = await readCost(() => readChangeGraph(root, 50))
+    assert.ok(afterMutation.spawns > 0, 'createBranch did not clear graphCache')
+    assert.equal(afterMutation.value[0]?.refs?.some((r) => r.kind === 'branch' && r.name === 'feat/three'), true)
+  } finally {
     await cleanup()
   }
 })

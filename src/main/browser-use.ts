@@ -816,6 +816,25 @@ class BrowserSession {
     this.connection.onMessage((message) => this.handleEvent(message))
     this.connection.onClose(() => {
       this.closed = true
+      this.attached.clear()
+    })
+  }
+
+  private delayWhileOpen(ms: number): Promise<void> {
+    if (this.closed || ms <= 0) return Promise.resolve()
+    return new Promise((resolve) => {
+      let done = false
+      const finish = (): void => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        offClose()
+        resolve()
+      }
+      const timer = setTimeout(finish, ms)
+      timer.unref?.()
+      const offClose = this.connection.onClose(finish)
+      if (this.closed) finish()
     })
   }
 
@@ -837,8 +856,29 @@ class BrowserSession {
   }
 
   private handleEvent(message: CdpMessage): void {
-    if (!this.inApp && !message.sessionId) return
     const params = message.params ?? {}
+    // Target lifecycle detach/destroy events arrive at the browser level (with
+    // no top-level `sessionId`); prune `this.attached` before the session guard.
+    if (!this.inApp && message.method === 'Target.detachedFromTarget') {
+      const detachedTargetId = asString(params.targetId)
+      const detachedSessionId = asString(params.sessionId)
+      if (detachedTargetId) this.attached.delete(detachedTargetId)
+      if (detachedSessionId) {
+        for (const [targetId, sessionId] of this.attached) {
+          if (sessionId === detachedSessionId) this.attached.delete(targetId)
+        }
+      }
+      return
+    }
+    if (!this.inApp && message.method === 'Target.targetDestroyed') {
+      const destroyedTargetId = asString(params.targetId)
+      if (destroyedTargetId) {
+        this.attached.delete(destroyedTargetId)
+        if (this.activeTargetId === destroyedTargetId) this.activeTargetId = ''
+      }
+      return
+    }
+    if (!this.inApp && !message.sessionId) return
     if (message.method === 'Runtime.consoleAPICalled') {
       const args = Array.isArray(params.args) ? params.args : []
       const text = args
@@ -1032,23 +1072,26 @@ class BrowserSession {
   }
 
   private waitForLoad(sessionId: string): Promise<void> {
+    if (this.closed) return Promise.resolve()
     return new Promise((resolve) => {
       let done = false
-      const timer = setTimeout(() => {
-        if (done) return
-        done = true
-        off()
-        resolve()
-      }, NAV_TIMEOUT_MS)
-      const off = this.connection.onMessage((message) => {
-        if (!this.inApp && message.sessionId !== sessionId) return
-        if (message.method !== 'Page.loadEventFired' && message.method !== 'Page.frameStoppedLoading') return
+      const finish = (): void => {
         if (done) return
         done = true
         clearTimeout(timer)
-        off()
+        offMessage()
+        offClose()
         resolve()
+      }
+      const timer = setTimeout(finish, NAV_TIMEOUT_MS)
+      timer.unref?.()
+      const offMessage = this.connection.onMessage((message) => {
+        if (!this.inApp && message.sessionId !== sessionId) return
+        if (message.method !== 'Page.loadEventFired' && message.method !== 'Page.frameStoppedLoading') return
+        finish()
       })
+      const offClose = this.connection.onClose(finish)
+      if (this.closed) finish()
     })
   }
 
@@ -1233,6 +1276,7 @@ class BrowserSession {
   async closeTarget(targetId: string): Promise<void> {
     if (this.inApp) throw new Error('The in-app Browser panel has one page. Use open to navigate it.')
     await this.connection.send('Target.closeTarget', { targetId })
+    this.attached.delete(targetId)
     if (this.activeTargetId === targetId) this.activeTargetId = ''
     await this.refreshTargets()
   }
@@ -1266,25 +1310,39 @@ class BrowserSession {
   }
 
   async waitFor(params: Record<string, unknown>): Promise<BrowserSnapshot> {
+    if (this.closed) throw new Error('The browser connection is closed.')
     const ms = Math.max(0, Math.min(10_000, Number(params.ms) || 0))
     const selector = typeof params.selector === 'string' ? params.selector.trim() : ''
     const text = typeof params.text === 'string' ? params.text.trim() : ''
     const timeout = Math.max(250, Math.min(30_000, Number(params.timeoutMs) || 10_000))
     const started = Date.now()
     if (selector || text) {
-      while (Date.now() - started < timeout) {
-        const found = await this.evaluate<boolean>(
-          `(() => {
-            ${selector ? `if (document.querySelector(${JSON.stringify(selector)})) return true;` : ''}
-            ${text ? `if ((document.body ? document.body.innerText : '').includes(${JSON.stringify(text)})) return true;` : ''}
-            return false;
-          })()`
-        ).catch(() => false)
+      while (!this.closed && Date.now() - started < timeout) {
+        let found = false
+        try {
+          found = await this.evaluate<boolean>(
+            `(() => {
+              ${selector ? `if (document.querySelector(${JSON.stringify(selector)})) return true;` : ''}
+              ${text ? `if ((document.body ? document.body.innerText : '').includes(${JSON.stringify(text)})) return true;` : ''}
+              return false;
+            })()`
+          )
+        } catch (error) {
+          if (
+            this.closed ||
+            (error instanceof Error && /connection (?:is )?closed|page is closed/i.test(error.message))
+          ) {
+            throw error
+          }
+        }
         if (found) break
-        await delay(250)
+        if (this.closed) throw new Error('The browser connection is closed.')
+        await this.delayWhileOpen(250)
       }
+      if (this.closed) throw new Error('The browser connection is closed.')
     } else if (ms > 0) {
-      await delay(ms)
+      await this.delayWhileOpen(ms)
+      if (this.closed) throw new Error('The browser connection is closed.')
     }
     return this.snapshot()
   }

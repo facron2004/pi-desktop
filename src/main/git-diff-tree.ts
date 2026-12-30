@@ -175,18 +175,18 @@ function parseReply(raw: string, hash: string): CommitDiffReply | null {
   // never arbitrary bytes before our commit marker.
   if (start < 0 || raw.slice(0, start).replace(/\u0000/g, '') !== '') return null
   const reply = raw.slice(start)
-  // `-z` terminates commit output with NULs; strip trailing ones before slicing.
-  const text = reply.replace(/\u0000+$/, '')
-  const metaEnd = text.indexOf('\u0000', marker.length)
+  // Locate the metadata terminator before stripping trailing `-z` NULs so an
+  // empty commit (whose output ends right at `%x00`) still frames cleanly.
+  const metaEnd = reply.indexOf('\u0000', marker.length)
   if (metaEnd < 0) return null
   // The frame carries the hash; the meta keeps it as its first field, so the
   // field layout is the one the spawned `--format=%H%x1f…` read produces.
-  const meta = `${hash}\u001f${text.slice(marker.length, metaEnd)}`
+  const meta = `${hash}\u001f${reply.slice(marker.length, metaEnd)}`
   // Merge commits (2+ parents) have combined diffs in `git show`; let the
   // caller fall back to `git show` immediately instead of returning empty files.
   const parents = (meta.split('\u001f')[4] ?? '').trim().split(/\s+/).filter(Boolean)
   if (parents.length > 1) return null
-  const body = text.slice(metaEnd + 1).replace(/^[\0\n]+/, '')
+  const body = reply.slice(metaEnd + 1).replace(/\u0000+$/, '').replace(/^[\0\n]+/, '')
   const { rows, patch } = splitRowsAndPatch(body)
   const statuses = statusesOfPatch(patch)
   // The rows and the patch's blocks are one list printed twice: a disagreement

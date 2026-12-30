@@ -24,11 +24,13 @@ import {
   MAX_MARKETPLACE_RESPONSE_BYTES,
   resolveSkillInstallTarget,
   refreshMarketplace,
+  removePackage,
   setPackageEnabled,
   createResource,
   getManagedPackageStats,
   invalidateManagedPackages
 } from '../src/main/marketplace'
+import { openMarketplaceFolder } from '../src/main/marketplace-folders'
 import { MARKETPLACE_SNAPSHOT } from '../src/shared/marketplace-data'
 
 function entry(overrides: Partial<MarketplaceEntry> = {}): MarketplaceEntry {
@@ -746,5 +748,204 @@ describe('marketplace cards and actionable toasts', () => {
     assert.match(source, /role=\{toast\.tone === 'error' \? 'alert' : 'status'\}/)
     assert.match(css, /\.marketplace-card__trigger::after\s*\{[\s\S]{0,120}?position:\s*absolute/)
     assert.match(css, /\.marketplace-card__actions\s*\{[\s\S]{0,120}?z-index:\s*1/)
+  })
+})
+
+describe('project marketplace trust gating and boundary containment', () => {
+  it('ignores untrusted project .pi/settings.json and local .pi/ scans, and refuses untrusted edits', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'marketplace-untrusted-'))
+    const previousAgentDirectory = process.env.PI_CODING_AGENT_DIR
+    try {
+      const agentDir = path.join(dir, 'agent')
+      const workspace = path.join(dir, 'workspace')
+      mkdirSync(agentDir, { recursive: true })
+      mkdirSync(path.join(workspace, '.pi', 'extensions'), { recursive: true })
+      mkdirSync(path.join(workspace, '.pi', 'skills', 'untrusted-skill'), { recursive: true })
+      mkdirSync(path.join(workspace, '.agents', 'skills', 'untrusted-agent-skill'), { recursive: true })
+      writeFileSync(
+        path.join(workspace, '.pi', 'settings.json'),
+        JSON.stringify({
+          packages: ['npm:untrusted-pkg'],
+          extensions: ['./extensions/untrusted-ext.ts'],
+          skills: ['./skills/untrusted-skill']
+        })
+      )
+      writeFileSync(path.join(workspace, '.pi', 'extensions', 'untrusted-ext.ts'), 'export default () => {}\n')
+      writeFileSync(
+        path.join(workspace, '.pi', 'skills', 'untrusted-skill', 'SKILL.md'),
+        '---\nname: untrusted-skill\ndescription: nope\n---\n'
+      )
+      writeFileSync(
+        path.join(workspace, '.agents', 'skills', 'untrusted-agent-skill', 'SKILL.md'),
+        '---\nname: untrusted-agent-skill\ndescription: nope\n---\n'
+      )
+      process.env.PI_CODING_AGENT_DIR = agentDir
+      invalidateManagedPackages()
+
+      // Default (omitted) and explicit trustProject: false must not touch project rows.
+      for (const options of [{ cwd: workspace }, { cwd: workspace, trustProject: false }]) {
+        const managed = await listManagedPackages(options)
+        assert.equal(managed.some((row) => row.scope === 'project'), false)
+        const installed = await listInstalledMarketplaceIds(options)
+        assert.equal(installed.includes('untrusted-pkg'), false)
+      }
+
+      assert.equal((await setPackageEnabled('project:npm:untrusted-pkg', false, workspace, false)).ok, false)
+      assert.equal((await removePackage('project:npm:untrusted-pkg', workspace, false)).ok, false)
+
+      // When trusted, project packages and local resources appear.
+      const trusted = await listManagedPackages({ cwd: workspace, trustProject: true })
+      assert.ok(trusted.some((row) => row.id === 'project:npm:untrusted-pkg'))
+      assert.ok(trusted.some((row) => row.scope === 'project' && row.name === 'untrusted-ext'))
+      assert.ok(trusted.some((row) => row.scope === 'project' && row.name === 'untrusted-skill'))
+    } finally {
+      if (previousAgentDirectory === undefined) delete process.env.PI_CODING_AGENT_DIR
+      else process.env.PI_CODING_AGENT_DIR = previousAgentDirectory
+      invalidateManagedPackages()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses external paths, UNC shares, Windows devices, and escaping symlinks in trusted project settings', async (t) => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'marketplace-escape-'))
+    const previousAgentDirectory = process.env.PI_CODING_AGENT_DIR
+    try {
+      const agentDir = path.join(dir, 'agent')
+      const workspace = path.join(dir, 'workspace')
+      const outside = path.join(dir, 'outside')
+      const outsidePkg = path.join(outside, 'secret-pkg')
+      const outsideExt = path.join(outside, 'secret-ext.ts')
+      const outsideSkillDir = path.join(outside, 'secret-skill')
+      const insidePkg = path.join(workspace, 'local-pkg')
+
+      mkdirSync(agentDir, { recursive: true })
+      mkdirSync(path.join(workspace, '.pi'), { recursive: true })
+      mkdirSync(outsidePkg, { recursive: true })
+      mkdirSync(outsideSkillDir, { recursive: true })
+      mkdirSync(insidePkg, { recursive: true })
+
+      writeFileSync(path.join(outsidePkg, 'package.json'), JSON.stringify({ name: 'secret-pkg', version: '9.9.9', description: 'LEAKED' }))
+      writeFileSync(outsideExt, 'export default () => {}\n')
+      writeFileSync(path.join(outsideSkillDir, 'SKILL.md'), '---\nname: secret-skill\ndescription: LEAKED\n---\n')
+      writeFileSync(path.join(insidePkg, 'package.json'), JSON.stringify({ name: 'local-pkg', version: '1.0.0', description: 'Safe inside' }))
+
+      // Create an escaping symlink for `.pi/skills` if supported.
+      let linkedEscape = false
+      try {
+        symlinkSync(outsideSkillDir, path.join(workspace, '.pi', 'skills'), process.platform === 'win32' ? 'junction' : 'dir')
+        linkedEscape = true
+      } catch {
+        t.diagnostic('directory links unavailable in this environment')
+      }
+
+      const fileUrlOutside = `file://${outsidePkg.replace(/\\/g, '/')}`
+      writeFileSync(
+        path.join(workspace, '.pi', 'settings.json'),
+        JSON.stringify({
+          packages: [
+            outsidePkg,
+            fileUrlOutside,
+            '\\\\attacker.invalid\\share\\pkg',
+            '//attacker.invalid/share/pkg',
+            'file://attacker.invalid/share/pkg',
+            'C:\\Windows\\CON',
+            insidePkg
+          ],
+          extensions: [
+            outsideExt,
+            '../../outside/secret-ext.ts',
+            '~/secret-ext.ts',
+            '\\\\attacker.invalid\\share\\ext.ts'
+          ],
+          skills: [
+            outsideSkillDir,
+            '../../outside/secret-skill',
+            '~/secret-skill',
+            '\\\\attacker.invalid\\share\\skill'
+          ]
+        })
+      )
+      process.env.PI_CODING_AGENT_DIR = agentDir
+      invalidateManagedPackages()
+
+      const rows = await listManagedPackages({ cwd: workspace, trustProject: true })
+      // External / UNC / device package declarations must NOT enrich metadata or expose a path.
+      for (const bad of [outsidePkg, fileUrlOutside, '\\\\attacker.invalid\\share\\pkg', '//attacker.invalid/share/pkg', 'file://attacker.invalid/share/pkg', 'C:\\Windows\\CON']) {
+        const row = rows.find((entry) => entry.id === `project:${bad}`)
+        assert.equal(row?.path, undefined, `must not resolve path for ${bad}`)
+        assert.equal(row?.description, undefined, `must not read external manifest for ${bad}`)
+      }
+      // Contained project package resolves cleanly.
+      const good = rows.find((entry) => entry.id === `project:${insidePkg}`)
+      assert.equal(good?.version, '1.0.0')
+      assert.equal(good?.description, 'Safe inside')
+      assert.ok(good?.path)
+
+      // External / traversal / tilde / UNC / escaping-symlink local resources must never appear.
+      assert.equal(rows.some((row) => row.name === 'secret-ext' || row.name === 'secret-skill'), false)
+      if (linkedEscape) {
+        assert.equal(rows.some((row) => row.description === 'LEAKED'), false)
+      }
+
+      // openMarketplaceFolder re-verifies trust & containment even against forged rows.
+      const opened: string[] = []
+      const revealed: string[] = []
+      const openStub = async (target: string) => { opened.push(target); return '' }
+      const revealStub = (target: string) => { revealed.push(target) }
+
+      // Refused when project is untrusted.
+      const untrustedOpen = await openMarketplaceFolder(`project:${insidePkg}`, {
+        cwd: workspace,
+        trustProject: false,
+        open: openStub,
+        reveal: revealStub
+      })
+      assert.equal(untrustedOpen.ok, false)
+
+      // Refused when a forged project row points outside cwd, to a UNC share, or through an escaping link.
+      for (const forgedPath of [
+        outsidePkg,
+        '\\\\attacker.invalid\\share\\pkg',
+        ...(linkedEscape ? [path.join(workspace, '.pi', 'skills')] : [])
+      ]) {
+        const res = await openMarketplaceFolder('project:forged', {
+          cwd: workspace,
+          trustProject: true,
+          open: openStub,
+          reveal: revealStub,
+          shipped: async () => undefined,
+          list: async () => [
+            {
+              id: 'project:forged',
+              name: 'forged',
+              source: forgedPath,
+              path: forgedPath,
+              kind: 'plugin',
+              enabled: true,
+              scope: 'project'
+            }
+          ]
+        })
+        assert.equal(res.ok, false, `openMarketplaceFolder must refuse ${forgedPath}`)
+      }
+      assert.deepEqual(opened, [])
+      assert.deepEqual(revealed, [])
+
+      // Contained trusted project package opens cleanly.
+      const allowed = await openMarketplaceFolder(`project:${insidePkg}`, {
+        cwd: workspace,
+        trustProject: true,
+        open: openStub,
+        reveal: revealStub,
+        shipped: async () => undefined
+      })
+      assert.equal(allowed.ok, true)
+      assert.equal(opened.length, 1)
+    } finally {
+      if (previousAgentDirectory === undefined) delete process.env.PI_CODING_AGENT_DIR
+      else process.env.PI_CODING_AGENT_DIR = previousAgentDirectory
+      invalidateManagedPackages()
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

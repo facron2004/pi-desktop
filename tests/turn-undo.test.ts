@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { test, type TestContext } from 'node:test'
 import { createTwoFilesPatch } from 'diff'
 import { undoTurnFiles } from '../src/main/git'
@@ -288,4 +289,156 @@ test('a truncated verification read never drops protection over an externally ch
 test('turn-undo read loop handles partial reads up to EOF', () => {
   assert.match(TURN_UNDO_HOOKS, /while\s*\(bytesRead\s*<\s*buffer\.length\)/)
   assert.match(TURN_UNDO_HOOKS, /if\s*\(chunk\.bytesRead\s*===\s*0\)\s*break/)
+})
+
+test('recentDesktopWrites merges case-variant paths on Windows and never keeps stale duplicate entries', async t => {
+  const repo = await worktree(t)
+  const ctx = { cwd: repo.root }
+  const tools = ['read', 'edit', 'write']
+  const hooks = new Function('builtinTools', 'pi',
+    `${TURN_UNDO_HOOKS}\nreturn { recordUndoBefore, recordUndoAfter, resetUndoRecording };`
+  )(() => new Set(tools), { getActiveTools: () => tools })
+
+  const first = { toolName: 'write', toolCallId: 'w1', input: { path: 'Report.txt', content: 'v1\n' } }
+  await hooks.recordUndoBefore(first, ctx)
+  await repo.write('Report.txt', 'v1\n')
+  await hooks.recordUndoAfter(first)
+
+  const edited = {
+    toolName: 'edit',
+    toolCallId: 'e1',
+    input: { path: process.platform === 'win32' ? 'report.txt' : 'Report.txt' },
+    details: { patch: createTwoFilesPatch('report.txt', 'report.txt', 'v1\n', 'v2\n') }
+  }
+  await hooks.recordUndoBefore(edited, ctx)
+  await repo.write('Report.txt', 'v2\n')
+  await hooks.recordUndoAfter(edited)
+  hooks.resetUndoRecording()
+
+  // Rewriting with original casing must match the latest v2 snapshot, not stale v1.
+  const third = { toolName: 'write', toolCallId: 'w2', input: { path: 'Report.txt', content: 'v3\n' } }
+  assert.equal(await hooks.recordUndoBefore(third, ctx), undefined)
+  await repo.write('Report.txt', 'v3\n')
+  await hooks.recordUndoAfter(third)
+
+  // An external edit must still block even when targeted with different casing on Windows.
+  await repo.write('Report.txt', 'external\n')
+  const blocked = await hooks.recordUndoBefore(
+    { toolName: 'write', toolCallId: 'w3', input: { path: process.platform === 'win32' ? 'REPORT.TXT' : 'Report.txt', content: 'overwrite\n' } },
+    ctx
+  )
+  assert.equal(blocked?.block, true)
+})
+
+test('acknowledgeDesktopRead unblocks writes for @path, file:// URL, and symlink/junction cwd spellings', async t => {
+  const repo = await worktree(t)
+  const linkParent = await mkdtemp(path.join(os.tmpdir(), 'pi-turn-undo-link-'))
+  t.after(() => rm(linkParent, { recursive: true, force: true }))
+  const linkedCwd = path.join(linkParent, 'workspace-link')
+  await symlink(repo.root, linkedCwd, process.platform === 'win32' ? 'junction' : 'dir')
+
+  const tools = ['read', 'edit', 'write']
+  const hooks = new Function('builtinTools', 'pi',
+    `${TURN_UNDO_HOOKS}\nreturn { recordUndoBefore, recordUndoAfter, resetUndoRecording };`
+  )(() => new Set(tools), { getActiveTools: () => tools })
+  const ctx = { cwd: linkedCwd }
+
+  const seed = { toolName: 'write', toolCallId: 'seed', input: { path: 'note.txt', content: 'v1\n' } }
+  await hooks.recordUndoBefore(seed, ctx)
+  await repo.write('note.txt', 'v1\n')
+  await hooks.recordUndoAfter(seed)
+  hooks.resetUndoRecording()
+
+  for (const [idx, readPath] of [
+    ['at', '@note.txt'],
+    ['junction', path.join(linkedCwd, 'note.txt')],
+    ['file-url', pathToFileURL(path.join(linkedCwd, 'note.txt')).href]
+  ] as const) {
+    const external = `external-${idx}\n`
+    await repo.write('note.txt', external)
+    const refused = await hooks.recordUndoBefore(
+      { toolName: 'write', toolCallId: `block-${idx}`, input: { path: 'note.txt', content: `next-${idx}\n` } },
+      ctx
+    )
+    assert.equal(refused?.block, true, `${idx}: expected stale write to block`)
+
+    await hooks.recordUndoAfter(
+      { toolName: 'read', input: { path: readPath }, content: [{ type: 'text', text: external }] },
+      ctx
+    )
+    const allowed = { toolName: 'write', toolCallId: `ok-${idx}`, input: { path: 'note.txt', content: `merged-${idx}\n` } }
+    assert.equal(await hooks.recordUndoBefore(allowed, ctx), undefined, `${idx}: read should unblock write`)
+    await repo.write('note.txt', allowed.input.content)
+    await hooks.recordUndoAfter(allowed, ctx)
+    hooks.resetUndoRecording()
+  }
+})
+
+test('turn-undo evicts stale recentDesktopWrites on overlapping, oversized, unverified, and subagent edits and enforces guard over undo budget', async t => {
+  const repo = await worktree(t)
+  const ctx = { cwd: repo.root }
+  const tools = ['read', 'edit', 'write']
+  const hooks = new Function('builtinTools', 'pi',
+    `${TURN_UNDO_HOOKS}\nreturn { recordUndoBefore, recordUndoAfter, resetUndoRecording };`
+  )(() => new Set(tools), { getActiveTools: () => tools })
+
+  const seed = async (name: string, text: string) => {
+    const ev = { toolName: 'write', toolCallId: `seed-${name}-${Math.random()}`, input: { path: name, content: text } }
+    await hooks.recordUndoBefore(ev, ctx)
+    await repo.write(name, text)
+    await hooks.recordUndoAfter(ev, ctx)
+  }
+
+  // 1. Overlapping writes evict the prior snapshot instead of leaving stale text behind.
+  await seed('overlap.txt', 'v1\n')
+  const a = { toolName: 'write', toolCallId: 'ov-a', input: { path: 'overlap.txt', content: 'v2a\n' } }
+  const b = { toolName: 'write', toolCallId: 'ov-b', input: { path: 'overlap.txt', content: 'v2b\n' } }
+  await hooks.recordUndoBefore(a, ctx)
+  await hooks.recordUndoBefore(b, ctx)
+  await repo.write('overlap.txt', 'v2b\n')
+  await hooks.recordUndoAfter(a, ctx)
+  await hooks.recordUndoAfter(b, ctx)
+  assert.equal(
+    await hooks.recordUndoBefore({ toolName: 'write', toolCallId: 'ov-next', input: { path: 'overlap.txt', content: 'v3\n' } }, ctx),
+    undefined
+  )
+
+  // 2. Oversized (>128 KB) write evicts the prior snapshot.
+  await seed('big.txt', 'small\n')
+  const huge = 'x'.repeat(128 * 1024 + 16)
+  const grow = { toolName: 'write', toolCallId: 'big-grow', input: { path: 'big.txt', content: huge } }
+  await hooks.recordUndoBefore(grow, ctx)
+  await repo.write('big.txt', huge)
+  await hooks.recordUndoAfter(grow, ctx)
+  await repo.write('big.txt', 'shrunk-again\n')
+  assert.equal(
+    await hooks.recordUndoBefore({ toolName: 'write', toolCallId: 'big-next', input: { path: 'big.txt', content: 'final\n' } }, ctx),
+    undefined
+  )
+
+  // 3. Subagent write (parentToolCallId set) evicts the prior snapshot.
+  await seed('sub.txt', 'parent-v1\n')
+  await repo.write('sub.txt', 'subagent-v2\n')
+  await hooks.recordUndoAfter({ toolName: 'edit', parentToolCallId: 'sub-1', input: { path: 'sub.txt' } }, ctx)
+  assert.equal(
+    await hooks.recordUndoBefore({ toolName: 'write', toolCallId: 'sub-next', input: { path: 'sub.txt', content: 'parent-v3\n' } }, ctx),
+    undefined
+  )
+
+  // 4. Exhausting the 768 KB per-turn undo budget still evaluates the conflict guard.
+  hooks.resetUndoRecording()
+  await seed('guarded.txt', 'baseline\n')
+  const chunk = 'a'.repeat(100 * 1024)
+  for (let i = 0; i < 8; i += 1) {
+    const filler = { toolName: 'write', toolCallId: `fill-${i}`, input: { path: `fill-${i}.txt`, content: chunk } }
+    await hooks.recordUndoBefore(filler, ctx)
+    await repo.write(`fill-${i}.txt`, chunk)
+    await hooks.recordUndoAfter(filler, ctx)
+  }
+  await repo.write('guarded.txt', 'external-after-budget\n')
+  const blockedAfterBudget = await hooks.recordUndoBefore(
+    { toolName: 'write', toolCallId: 'after-budget', input: { path: 'guarded.txt', content: 'stale-overwrite\n' } },
+    ctx
+  )
+  assert.equal(blockedAfterBudget?.block, true, 'conflict guard must still run once undoRecordedBytes >= undoTotalLimit')
 })

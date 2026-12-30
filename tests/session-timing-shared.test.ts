@@ -1,9 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import fsPromises from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { app, BrowserWindow } from 'electron'
 import { SessionTimingStore } from '../src/main/session-timing'
+import { readFileOriginTimingEntries } from '../src/main/session-timing-origin'
 import {
   exportSessionTimingSnapshot,
   flushTimingMirror,
@@ -521,4 +525,242 @@ test('a session keeps its newest 128 entries per field in the shared union', asy
   } finally {
     cleanup()
   }
+})
+
+test('SessionTimingStore.save serializes concurrent saves and preserves batches and header flags arriving mid-write', async (t) => {
+  const { file, cleanup } = freshTimingFile()
+  t.after(cleanup)
+
+  const store = new SessionTimingStore(file)
+  await store.load()
+
+  // 1. A batch pushed while `appendFile` is in flight must NOT be dropped by clearing pendingBatches.
+  const origAppend = fsPromises.appendFile
+  let appendIntercepted = false
+  let releaseAppend!: () => void
+  const appendGate = new Promise<void>((resolve) => { releaseAppend = resolve })
+  const appendEntered = new Promise<void>((resolve) => {
+    const mocked = t.mock.method(
+      fsPromises,
+      'appendFile',
+      async (target: Parameters<typeof origAppend>[0], data: Parameters<typeof origAppend>[1], opts?: Parameters<typeof origAppend>[2]) => {
+        if (!appendIntercepted && String(target).endsWith('.journal')) {
+          appendIntercepted = true
+          resolve()
+          await appendGate
+        }
+        return (origAppend as (...a: unknown[]) => Promise<void>)(target, data, opts)
+      }
+    )
+    t.after(() => { mocked.mock.restore(); syncBuiltinESMExports() })
+    syncBuiltinESMExports()
+  })
+
+  store.applyBatch({ samples: [{ sessionKey: 'C:/race.jsonl', field: 'ttftDurationsMs', id: 'b1', duration: 100 }] })
+  const firstSave = store.save()
+  await appendEntered
+
+  // Batch b2 arrives while b1 is mid-appendFile, and a concurrent save() is called.
+  store.applyBatch({ samples: [{ sessionKey: 'C:/race.jsonl', field: 'ttftDurationsMs', id: 'b2', duration: 200 }] })
+  const secondSave = store.save()
+  releaseAppend()
+  await Promise.all([firstSave, secondSave])
+
+  const afterJournal = new SessionTimingStore(file)
+  await afterJournal.load()
+  assert.deepEqual(afterJournal.snapshot()['C:/race.jsonl']?.ttftDurationsMs, { b1: 100, b2: 200 })
+
+  // 2. A batch AND header flag arriving while a whole-file `writeFile` is in flight must NOT be lost
+  //    or wiped when the first whole write finishes.
+  const origWrite = fsPromises.writeFile
+  let writeIntercepted = false
+  let releaseWrite!: () => void
+  const writeGate = new Promise<void>((resolve) => { releaseWrite = resolve })
+  const writeEntered = new Promise<void>((resolve) => {
+    const mocked = t.mock.method(
+      fsPromises,
+      'writeFile',
+      async (target: Parameters<typeof origWrite>[0], data: Parameters<typeof origWrite>[1], opts?: Parameters<typeof origWrite>[2]) => {
+        if (!writeIntercepted && String(target).includes('session-timing.json.') && String(target).endsWith('.tmp')) {
+          writeIntercepted = true
+          resolve()
+          await writeGate
+        }
+        return (origWrite as (...a: unknown[]) => Promise<void>)(target, data, opts)
+      }
+    )
+    t.after(() => { mocked.mock.restore(); syncBuiltinESMExports() })
+    syncBuiltinESMExports()
+  })
+
+  store.alignTimingVersion(10)
+  store.applyBatch({ samples: [{ sessionKey: 'C:/race.jsonl', field: 'ttftDurationsMs', id: 'w1', duration: 300 }] })
+  const wholeSave = store.save()
+  await writeEntered
+
+  // While whole-write #1 is suspended in writeFile, both a new batch and `markFileOriginSeeded` land.
+  store.applyBatch({ samples: [{ sessionKey: 'C:/race.jsonl', field: 'ttftDurationsMs', id: 'w2', duration: 400 }] })
+  store.markFileOriginSeeded()
+  const concurrentSave = store.save()
+  releaseWrite()
+  await Promise.all([wholeSave, concurrentSave])
+
+  const persisted = JSON.parse(readFileSync(file, 'utf8')) as { fileOriginSeeded?: boolean; timingVersion?: number }
+  assert.equal(persisted.timingVersion, 10)
+  assert.equal(persisted.fileOriginSeeded, true, 'header flag mutated mid-write must persist')
+  const reloaded = new SessionTimingStore(file)
+  await reloaded.load()
+  assert.deepEqual(reloaded.snapshot()['C:/race.jsonl']?.ttftDurationsMs, { w1: 300, w2: 400 })
+
+  // 3. Multiple queued save() waiters must loop on `while (this.inFlightSave)` so waiter #3
+  //    neither returns early while waiter #2 is still writing nor starts a concurrent write
+  //    when a mutation arrives after save #1 fails with `dirty === true`.
+  let activeWrites = 0
+  let maxConcurrentWrites = 0
+  let writeAttempt = 0
+  let releaseFail!: () => void
+  const failGate = new Promise<void>((resolve) => { releaseFail = resolve })
+  let markFirstEntered!: () => void
+  const firstEntered = new Promise<void>((resolve) => { markFirstEntered = resolve })
+  let releaseRetry!: () => void
+  const retryGate = new Promise<void>((resolve) => { releaseRetry = resolve })
+  let markRetryEntered!: () => void
+  const retryEntered = new Promise<void>((resolve) => { markRetryEntered = resolve })
+
+  const origMkdir = fsPromises.mkdir
+  let injectedBeforeThirdResumes = false
+  const mkdirMock = t.mock.method(
+    fsPromises,
+    'mkdir',
+    async (target: Parameters<typeof origMkdir>[0], opts?: Parameters<typeof origMkdir>[1]) => {
+      // On waiter #2's retry after attempt #1 failed, mutate `store` before waiter #3 resumes
+      // from `await run1` so `this.dirty` flips back to true while `run2` is in flight.
+      if (writeAttempt === 1 && !injectedBeforeThirdResumes) {
+        injectedBeforeThirdResumes = true
+        store.applyBatch({ samples: [{ sessionKey: 'C:/race.jsonl', field: 'ttftDurationsMs', id: 'w3', duration: 500 }] })
+      }
+      return (origMkdir as (...a: unknown[]) => Promise<string | undefined>)(target, opts)
+    }
+  )
+  const writeMock2 = t.mock.method(
+    fsPromises,
+    'writeFile',
+    async (target: Parameters<typeof origWrite>[0], data: Parameters<typeof origWrite>[1], opts?: Parameters<typeof origWrite>[2]) => {
+      if (String(target).includes('session-timing.json.') && String(target).endsWith('.tmp')) {
+        writeAttempt += 1
+        activeWrites += 1
+        maxConcurrentWrites = Math.max(maxConcurrentWrites, activeWrites)
+        try {
+          if (writeAttempt === 1) {
+            markFirstEntered()
+            await failGate
+            throw new Error('simulated transient write error')
+          }
+          if (writeAttempt === 2) {
+            markRetryEntered()
+            await retryGate
+          }
+          return await (origWrite as (...a: unknown[]) => Promise<void>)(target, data, opts)
+        } finally {
+          activeWrites -= 1
+        }
+      }
+      return (origWrite as (...a: unknown[]) => Promise<void>)(target, data, opts)
+    }
+  )
+  t.after(() => {
+    mkdirMock.mock.restore()
+    writeMock2.mock.restore()
+    syncBuiltinESMExports()
+  })
+  syncBuiltinESMExports()
+
+  store.alignTimingVersion(11)
+  const save1 = store.save()
+  await firstEntered
+  const save2 = store.save()
+  const save3 = store.save()
+  let save3Settled = false
+  void save3.then(() => { save3Settled = true })
+
+  // Fail save1 -> waiter #2 starts run2 and pauses inside writeFile #2.
+  releaseFail()
+  await retryEntered
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(save3Settled, false, 'waiter #3 must wait for waiter #2 run to finish')
+  assert.equal(maxConcurrentWrites, 1, 'waiter #3 must not start a concurrent write alongside waiter #2')
+
+  releaseRetry()
+  await Promise.all([save1, save2, save3])
+  assert.equal(save3Settled, true)
+  assert.equal(maxConcurrentWrites, 1)
+
+  const afterTriple = new SessionTimingStore(file)
+  await afterTriple.load()
+  assert.equal(afterTriple.snapshot()['C:/race.jsonl']?.ttftDurationsMs?.w3, 500)
+})
+
+test('readFileOriginTimingEntries does not emit an unhandled rejection when the 4s timeout destroys the window', async (t) => {
+  const prevUrl = process.env.ELECTRON_RENDERER_URL
+  const origGetPath = app.getPath
+  const temp = mkdtempSync(path.join(tmpdir(), 'pi-timing-origin-'))
+  process.env.ELECTRON_RENDERER_URL = 'http://localhost:5173'
+  ;(app as unknown as { getPath: (name: string) => string }).getPath = () => temp
+
+  const proto = BrowserWindow.prototype as unknown as Record<string, unknown>
+  const savedProto = {
+    loadFile: proto.loadFile,
+    destroy: proto.destroy,
+    isDestroyed: proto.isDestroyed,
+    webContents: proto.webContents
+  }
+  let rejectExecute!: (err: Error) => void
+  let markExecuted!: () => void
+  const executed = new Promise<void>((resolve) => {
+    markExecuted = resolve
+  })
+  let destroyed = false
+  proto.loadFile = async () => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+  }
+  proto.isDestroyed = () => destroyed
+  proto.destroy = () => {
+    destroyed = true
+    rejectExecute(new Error('Render frame was disposed before WebFrameMain could be accessed'))
+  }
+  proto.webContents = {
+    executeJavaScript: () =>
+      new Promise((_resolve, reject) => {
+        rejectExecute = reject
+        markExecuted()
+      })
+  }
+
+  const unhandled: unknown[] = []
+  const onUnhandled = (reason: unknown) => unhandled.push(reason)
+  process.on('unhandledRejection', onUnhandled)
+  t.after(() => {
+    t.mock.timers.reset()
+    process.off('unhandledRejection', onUnhandled)
+    if (prevUrl === undefined) delete process.env.ELECTRON_RENDERER_URL
+    else process.env.ELECTRON_RENDERER_URL = prevUrl
+    ;(app as unknown as { getPath: typeof origGetPath }).getPath = origGetPath
+    for (const [k, v] of Object.entries(savedProto)) {
+      if (v === undefined) delete proto[k]
+      else proto[k] = v
+    }
+    rmSync(temp, { recursive: true, force: true })
+  })
+
+  const reading = readFileOriginTimingEntries('pi-desktop:session-timing:v1:')
+  // Wait for mkdtemp/writeFile/loadFile/executeJavaScript to arm the 4s fake timeout.
+  await executed
+  assert.ok(rejectExecute, 'executeJavaScript should have started')
+  t.mock.timers.tick(4_500)
+  t.mock.timers.reset()
+  const result = await reading
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(result, undefined)
+  assert.equal(destroyed, true)
+  assert.deepEqual(unhandled, [], 'orphaned executeJavaScript rejection after timeout must not be unhandled')
 })

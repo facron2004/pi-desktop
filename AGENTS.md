@@ -579,6 +579,32 @@ pointer cannot trap the keyboard.
 `tests/ux-term-browser-wave4.test.ts` and `tests/webview-policy.test.ts` hold
 the resolver, the popup rule and the shortcut table.
 
+**An HTML preview is a document of its own, not a `srcdoc` frame.** The Files
+viewer renders `.html` as a page, and it used to hand the text to an
+`<iframe srcdoc>`. That frame could never run the page: `srcdoc` is a
+**local-scheme** document, so it inherits the policy of the document that
+embedded it, and the app shell's policy is `script-src 'self'`
+(`src/renderer/index.html`). Every inline `<script>` of a previewed page was
+blocked by the app's own CSP — the page painted, its controls did nothing, and
+the same file ran in Chrome, where no such policy applies. Nothing inside the
+frame can relax an inherited policy, so the document gets an address:
+`pi-preview://preview/<token>/`, served by `src/main/html-preview.ts` from the
+bytes `fs:previewUrl` read through the viewer's own gate (`fs:read`'s workspace
+and external doors, the same refusals). The store keeps the last eight
+documents at most and each read registers a new token, so a refresh shows what
+the file says now and an old address 404s; only the document is answered —
+a relative asset resolves under its folder and is refused by name, which is the
+same reach a `srcdoc` frame had. The frame keeps
+`sandbox="allow-scripts allow-forms"` (an opaque origin, so a page cannot read
+the app) and `frame-src` names the scheme; `registerSchemesAsPrivileged` has to
+run before `app` is ready, so it is module work in `app-main.ts`, not a step of
+`start()`. Measured with `output/audit/check-html-preview.mjs`, which opens a
+page whose script posts to its parent and animates on
+`requestAnimationFrame`: before the change the frame was `srcDoc`-only with
+`scriptRan: false` and `framesRan: 0`; after it the frame is
+`pi-preview://…` with `scriptRan: true` and `framesRan` in the high tens.
+`tests/html-preview.test.ts` holds the store, the address rules and the wiring.
+
 **The stylesheet a surface needs is part of its audit.** The accessibility probe
 now walks the Browser and Images pages too (both read zero on every check:
 unnamed controls, unlabeled fields, broken ARIA references, duplicate ids,

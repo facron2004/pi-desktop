@@ -921,15 +921,21 @@ export class MemoryStore {
       ...(mark.lastError ? { lastError: sanitizeMemoryError(mark.lastError) } : {})
     }
     const entry: RevisionLogEntry = { key, record, ...(key !== file ? { legacy: file } : {}) }
+    const versionBefore = this.ledgerCache ? this.ledgerVersion() : undefined
     ensureDirectory(this.root)
     appendFileSync(this.revisionsFile, `${JSON.stringify(entry)}\n`, 'utf8')
-    // The view this instance held is still true plus this mark: keep the cache
-    // and move its version with the journal, so the next read answers from it
-    // instead of parsing the record again.
+    // Only advance the cached view when disk still matched what this instance
+    // last read; otherwise another writer mutated the ledger and the cache must
+    // be discarded so the next read reloads from disk.
     if (this.ledgerCache) {
-      this.ledgerCache.sessions[key] = { ...record }
-      if (key !== file) delete this.ledgerCache.sessions[file]
-      this.ledgerFileVersion = this.ledgerVersion()
+      if (versionBefore !== undefined && versionBefore === this.ledgerFileVersion) {
+        this.ledgerCache.sessions[key] = { ...record }
+        if (key !== file) delete this.ledgerCache.sessions[file]
+        this.ledgerFileVersion = this.ledgerVersion()
+      } else {
+        this.ledgerCache = undefined
+        this.ledgerFileVersion = undefined
+      }
     }
     // A profile whose record has never been written gets one now, so the folder
     // always holds the record a backup or a reader expects; after that only the
@@ -965,7 +971,7 @@ export class MemoryStore {
     }
   }
 
-  generation(): number {
+  generation(locked = false): number {
     // The record's own small file answers without parsing 205 KB. A store from
     // before that file existed answers from the record, which is also the answer
     // whenever the file says something this version does not write.
@@ -976,7 +982,7 @@ export class MemoryStore {
     } catch {
       /* missing or unreadable: the record is the answer */
     }
-    return this.readLedger().generation ?? 0
+    return this.readLedger(locked).generation ?? 0
   }
 
   private writeLedger(ledger: MemoryLedgerFile): void {
@@ -1034,11 +1040,11 @@ export class MemoryStore {
       // The generation is its own small file, so a skip does not parse the
       // 205 KB record for one number: a short conversation is skipped on every
       // turn, and that read was most of the mark's ~13 ms.
-      if (expectedGeneration !== undefined && this.generation() !== expectedGeneration) return false
+      if (expectedGeneration !== undefined && this.generation(true) !== expectedGeneration) return false
       // An attempt count is the only thing a mark wants from the record, and only
       // a failed extraction asks for one (`tests/memory.test.ts` pins that a
       // repeat failure counts up).
-      const previous = skipped === 'error' ? this.sessionRecord(file) : undefined
+      const previous = skipped === 'error' ? this.sessionRecord(file, true) : undefined
       const attempts = skipped === 'error'
         ? (previous && this.wasProcessed(file, stats, previous) ? previous.attempts ?? 0 : 0) + 1
         : 0
@@ -1053,8 +1059,8 @@ export class MemoryStore {
     })
   }
 
-  sessionRecord(file: string): MemorySessionRecord | undefined {
-    const sessions = this.readLedger().sessions
+  sessionRecord(file: string, locked = false): MemorySessionRecord | undefined {
+    const sessions = this.readLedger(locked).sessions
     return sessions[canonicalSessionFile(file)] ?? sessions[file]
   }
 
@@ -1189,17 +1195,17 @@ export class MemoryStore {
       // common settled turn reads and writes no record at all — the mark lands
       // in the journal and the next real write folds it in.
       if (mark && payload.candidates.length === 0) {
-        if (this.generation() !== expectedGeneration) return null
+        if (this.generation(true) !== expectedGeneration) return null
         if (shouldCommit && !shouldCommit()) return null
         await this.writeRolloutSummaryUnlocked(sessionFile, payload)
         this.appendRevision(sessionFile, mark.stats)
-        return { added: 0, total: this.readEntries().length, marked: true }
+        return { added: 0, total: this.readEntries(true).length, marked: true }
       }
       // A turn that learned something still needs the *entries* (the merge) —
       // but not the learning record: its mark goes to the journal like any
       // other, and the generation comes from its own file. The record is
       // written by the fold, not by the turn.
-      if (this.generation() !== expectedGeneration || (shouldCommit && !shouldCommit())) return null
+      if (this.generation(true) !== expectedGeneration || (shouldCommit && !shouldCommit())) return null
       const entries = this.readEntries(true)
       await this.writeRolloutSummaryUnlocked(sessionFile, payload)
       const result = await this.mergeUnlocked(payload.candidates, entries)

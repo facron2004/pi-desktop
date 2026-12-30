@@ -680,3 +680,136 @@ test('the shortcuts dialog answers on its footer, with no second close control i
   assert.match(dialog, /<div className="modal__foot">[\s\S]*?onClick=\{onClose\}/, 'the footer still answers')
   assert.doesNotMatch(dialog, /from 'lucide-react'/, 'the X icon import left with the control')
 })
+
+test('desktop UI P1/P2 audit fixes hold across modals, settings, panels, chat, and replacers', () => {
+  // P1 #10: ImChannelSettings keys ConnectionDetails, clears secrets on save, and clears createKind
+  const im = read('src/renderer/src/components/ImChannelSettings.tsx')
+  assert.equal((im.match(/<ConnectionDetails key=\{selected\.id\}/g) ?? []).length, 2)
+  assert.match(im, /setCreateKind\(null\)[\s\S]{0,120}?setSelectedId\(channel\.id\)/)
+  assert.match(im, /if \(kind === 'wecom'\) \{[\s\S]{0,120}?return\s*\}\s*setCreateKind\(null\)/)
+  assert.match(im, /if \(saved\) \{\s*setAppSecret\(''\)\s*setBotSecret\(''\)\s*\}/)
+  assert.match(im, /\.replace\('\{appId\}', \(\) =>/)
+
+  // P1 #11: FileTree clears loading on root change and loads restored expanded dirs on workspaceSynced
+  const fileTree = read('src/renderer/src/components/FileTree.tsx')
+  assert.match(fileTree, /setLoading\(new Set\(\)\)/)
+  assert.match(fileTree, /const dirs = new Set<string>\(\[root, \.\.\.expandedRef\.current\]\)/)
+  assert.match(fileTree, /for \(const dir of dirs\) \{\s*void load\(dir, true\)/)
+
+  // P1 #12 & P2 #9: ImageViewer gates useProjectPictures on workspaceSynced and uses passive:false wheel
+  const imageViewer = read('src/renderer/src/components/ImageViewer.tsx')
+  assert.match(imageViewer, /const workspaceSynced = useAppStore\(/)
+  assert.match(imageViewer, /if \(!workspaceSynced\) return/)
+  assert.match(imageViewer, /\[workspace\?\.path, workspaceSynced, scanToken\]/)
+  assert.match(imageViewer, /node\.addEventListener\('wheel', onWheel, \{ passive: false \}\)/)
+  assert.doesNotMatch(imageViewer, /onWheel=\{/)
+
+  // P1 #13, #20, P2 #7, #8: Composer enter-image-mode target guard, discardQueueOpen reset, clientKey locks, replacers
+  const composer = read('src/renderer/src/components/Composer.tsx')
+  assert.match(
+    composer,
+    /const onEnter = \(event: Event\) => \{[\s\S]{0,180}?if \(isMainSurface \? detail\?\.target === 'side' : detail\?\.target !== 'side'\) return/
+  )
+  assert.match(composer, /if \(pendingQueue\.length === 0\) setDiscardQueueOpen\(false\)/)
+  assert.match(composer, /setDiscardQueueOpen\(false\)\s*\}, \[draftKey\]\)/)
+  assert.match(composer, /const addingFiles = \(addingKeys\[clientKey\] \?\? 0\) > 0/)
+  assert.match(composer, /if \(\(pendingAddsByKeyRef\.current\.get\(clientKeyRef\.current\) \?\? 0\) > 0\) return/)
+  assert.match(composer, /const activeAtApply = targetClientKey === clientKeyRef\.current/)
+  assert.match(composer, /\.replace\('\{text\}', \(\) => ghostSuggestion\)/)
+
+  // P1 #14: Portaled modals
+  for (const file of [
+    'src/renderer/src/components/CommitDialog.tsx',
+    'src/renderer/src/components/CommitDetailDialog.tsx',
+    'src/renderer/src/components/CommitHistoryDialog.tsx',
+    'src/renderer/src/components/Marketplace.tsx'
+  ]) {
+    const source = read(file)
+    assert.match(source, /import \{ createPortal \} from 'react-dom'/, `${file} missing createPortal import`)
+    assert.match(source, /createPortal\(\s*<div className="modal-layer"/, `${file} modal-layer is not portaled`)
+  }
+
+  // P1 #17: Thread compares turn.steers and passes scoped copiedUserId
+  const thread = read('src/renderer/src/components/Thread.tsx')
+  assert.match(thread, /sameReferences\(left\.steers, right\.steers\)/)
+  assert.match(thread, /const copiedUserId =/)
+  assert.match(thread, /copied=\{copiedUserId === turn\.user\.id \? turn\.user\.id : null\}/)
+  assert.match(thread, /copied=\{copiedUserId === item\.id \? item\.id : null\}/)
+
+  // P1 #19: BrowserView ignores errno === -3 and guards with navSeqRef
+  const browser = read('src/renderer/src/components/BrowserView.tsx')
+  assert.match(browser, /const navSeqRef = useRef\(0\)/)
+  assert.match(browser, /if \(errno === -3\) return\s*if \(navSeqRef\.current !== seq\) return/)
+
+  // P1 #20: Sidebar resets skipProjectRenameBlur on entering rename
+  const sidebar = read('src/renderer/src/components/Sidebar.tsx')
+  assert.match(sidebar, /skipProjectRenameBlur\.current = false\s*setProjectDraft\(project\.name\)\s*setRenamingProjectId\(projectId\)/)
+
+  // P2 #6: Launcher localizes command.description and gates piCommands on conversationAvailable !== false
+  const launcher = read('src/renderer/src/components/Launcher.tsx')
+  assert.match(launcher, /conversationAvailable=\{shell\.conversationAvailable\}/)
+  assert.match(launcher, /if \(tokens\.length && conversationAvailable !== false\)/)
+  assert.match(launcher, /command\.description \? t\(command\.description\) : undefined/)
+
+  // P2 #6 & #7: Error translation & safe replacer callbacks
+  const marketplace = read('src/renderer/src/components/Marketplace.tsx')
+  assert.match(marketplace, /truncateOutput\(t\(describeMarketplaceError\(errorMessage\(cause\)\)\)\)/)
+  assert.match(marketplace, /if \(append && seq === requestSeq\.current\) setLoadingMore\(false\)/)
+  assert.match(marketplace, /toast\.tone === 'error' \? t\(toast\.note\) : toast\.note/)
+  assert.match(marketplace, /t\('Install \{name\}\?'\)\.replace\('\{name\}', \(\) => pendingInstall\.name\)/)
+
+  const resource = read('src/renderer/src/components/ResourceManager.tsx')
+  assert.equal((resource.match(/className="marketplace-manage__row-error">\{t\(rowErrors\[key\]\)\}/g) ?? []).length, 2)
+  assert.match(resource, /t\('Installing \{name\}…'\)\.replace\('\{name\}', \(\) => installingLabel\)/)
+  assert.match(resource, /t\('Install \{name\}\?'\)\.replace\('\{name\}', \(\) => pendingInstall\.value\)/)
+  assert.match(resource, /t\('Remove \{name\}\?'\)\.replace\(\s*'\{name\}',\s*\(\) =>/)
+
+  const canvasSend = read('src/renderer/src/components/CanvasSend.tsx')
+  assert.match(canvasSend, /reason instanceof Error \? t\(reason\.message\)/)
+  assert.match(canvasSend, /: t\(error\)/)
+
+  const review = read('src/renderer/src/components/ReviewView.tsx')
+  assert.match(review, /\.replace\('\{file\}', \(\) => mentionPath\.replace\(\/\\\\\/g, '\/'\)\)/)
+
+  const branchMenu = read('src/renderer/src/components/BranchMenu.tsx')
+  assert.match(branchMenu, /t\('Branch: \{name\}'\)\.replace\('\{name\}', \(\) =>/)
+
+  const runStatus = read('src/renderer/src/components/RunStatusRow.tsx')
+  assert.match(runStatus, /\.replace\('\{session\}', \(\) => holderTitle\)/)
+  assert.match(runStatus, /\.replace\('\{folder\}', \(\) => folder\)/)
+
+  const fileViewer = read('src/renderer/src/components/FileViewer.tsx')
+  assert.match(fileViewer, /t\('Take a look at \{file\} and tell me'\)\.replace\('\{file\}', \(\) => target\)/)
+
+  // P2 #9: Polish fixes across ScheduledTasksDialog, TopBar, MessageItem, CommitDetailDialog, HooksSettings, AppearanceSettings, RemoteAccessSettings, PluginsSettings
+  const scheduled = read('src/renderer/src/components/ScheduledTasksDialog.tsx')
+  assert.match(scheduled, /const discardDraft = \(\) => \{\s*setBlockedSwitch\(null\)/)
+  assert.match(scheduled, /\[tasks, statusFilter, search, workspaces, now, t\]/)
+
+  const topBar = read('src/renderer/src/components/TopBar.tsx')
+  assert.match(topBar, /const closeModelList = useCallback\(/)
+  assert.equal((topBar.match(/event\.nativeEvent\.keyCode === 229/g) ?? []).length, 2)
+
+  const messageItem = read('src/renderer/src/components/MessageItem.tsx')
+  assert.match(messageItem, /if \(!editing\) \{\s*setSending\(false\)\s*setDraft\(item\.text\)/)
+  assert.match(messageItem, /if \(input\.value !== item\.text\)/)
+
+  const commitDetail = read('src/renderer/src/components/CommitDetailDialog.tsx')
+  assert.match(commitDetail, /requestAnimationFrame\(\(\) => filterInputRef\.current\?\.focus\(\)\)/)
+
+  const hooks = read('src/renderer/src/components/settings/HooksSettings.tsx')
+  assert.match(hooks, /setDraft\(\(current\) => \(current\?\.id === target\.id \? null : current\)\)/)
+
+  const appearance = read('src/renderer/src/components/settings/AppearanceSettings.tsx')
+  assert.match(appearance, /window\.setTimeout\(\(\) => URL\.revokeObjectURL\(url\), 1000\)/)
+  assert.doesNotMatch(appearance, /a\.click\(\)\s*URL\.revokeObjectURL\(url\)/)
+
+  const remote = read('src/renderer/src/components/RemoteAccessSettings.tsx')
+  assert.match(remote, /const statusGenRef = useRef\(0\)/)
+  assert.match(remote, /if \(inFlightMutationsRef\.current > 0 \|\| statusGenRef\.current !== gen\) return/)
+
+  const plugins = read('src/renderer/src/components/settings/PluginsSettings.tsx')
+  assert.match(plugins, /const browserGenRef = useRef\(0\)/)
+  assert.match(plugins, /if \(browserMutatingRef\.current > 0 \|\| browserGenRef\.current !== gen\) return/)
+  assert.match(plugins, /browserStatus\.error \? t\(browserStatus\.error\) : t\('Not connected'\)/)
+})

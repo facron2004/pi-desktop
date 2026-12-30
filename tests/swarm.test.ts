@@ -1444,3 +1444,51 @@ test('stopping a swarm worker cancels its open editor dialog and unblocks uiQueu
   )
   assert.equal(secondConfirmCalled, true, 'sibling worker confirm must unblock after alpha stops')
 })
+
+test('swarm worker spawn strips bridge bearer token environment variables', async () => {
+  let capturedEnv: Record<string, string | undefined> | undefined
+  const source = swarmExtension()
+    .replace(/^import .*;$/gm, '')
+    .replace('export default function', 'return function')
+  const children: WorkerProcess[] = []
+  const tools = new Map<string, {
+    name: string
+    execute: (id: string, params: object, signal: AbortSignal | undefined, update: undefined, ctx: unknown) => Promise<ToolResult>
+  }>()
+  const proc = Object.assign(new EventEmitter(), {
+    argv: ['node', 'fake-pi'],
+    execPath: 'node',
+    platform: 'linux',
+    pid: 12345,
+    env: {
+      PATH: '/usr/bin',
+      PI_DESKTOP_BROWSER_BRIDGE_URL: 'http://127.0.0.1:1',
+      PI_DESKTOP_BROWSER_BRIDGE_TOKEN: 'secret-browser',
+      PI_DESKTOP_SCHEDULE_BRIDGE_URL: 'http://127.0.0.1:2',
+      PI_DESKTOP_SCHEDULE_BRIDGE_TOKEN: 'secret-schedule',
+      PI_DESKTOP_SCHEDULE_BRIDGE_CWD: '/project'
+    },
+    kill: () => {}
+  })
+  const spawn = (_cmd: string, _args: string[], options?: { env?: Record<string, string | undefined> }) => {
+    capturedEnv = options?.env
+    const child = Object.assign(new WorkerProcess(), { pid: children.length + 1 })
+    children.push(child)
+    return child
+  }
+  const ctx = { cwd: process.cwd(), ui: { setStatus: () => {} } }
+  const load = new Function('spawn', 'existsSync', 'StringDecoder', 'Type', 'process', source)
+  load(spawn, () => true, StringDecoder, Type, proc)({
+    on: () => {},
+    registerCommand: () => {},
+    registerTool: (tool: NonNullable<ReturnType<typeof tools.get>>) => tools.set(tool.name, tool)
+  })
+  await tools.get('swarm_spawn')!.execute('s1', { name: 'alpha' }, undefined, undefined, ctx)
+  assert.ok(capturedEnv, 'spawn must receive explicit sanitized env')
+  assert.equal(capturedEnv!.PATH, '/usr/bin')
+  assert.equal(capturedEnv!.PI_DESKTOP_BROWSER_BRIDGE_URL, undefined)
+  assert.equal(capturedEnv!.PI_DESKTOP_BROWSER_BRIDGE_TOKEN, undefined)
+  assert.equal(capturedEnv!.PI_DESKTOP_SCHEDULE_BRIDGE_URL, undefined)
+  assert.equal(capturedEnv!.PI_DESKTOP_SCHEDULE_BRIDGE_TOKEN, undefined)
+  assert.equal(capturedEnv!.PI_DESKTOP_SCHEDULE_BRIDGE_CWD, undefined)
+})

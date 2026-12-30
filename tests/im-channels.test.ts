@@ -1651,3 +1651,148 @@ test('Feishu channels without an app accept the scan-pending state and refresh b
   assert.equal(status.feishu?.login, 'online')
   await instance.dispose()
 })
+
+test('Feishu reconfigure clears disallowed lastChatId and send enforces allowedChatIds', async () => {
+  let handler: ((data: unknown) => void) | undefined
+  const sent: Array<{ chatId: string; text: string }> = []
+  const adapter = createFeishuAdapter(
+    { ...FEISHU, feishu: { ...FEISHU.feishu!, allowedChatIds: ['oc_a', 'oc_b'] } },
+    { router: async () => {}, onState: () => {} },
+    {
+      createClient: () => ({
+        sendText: async (chatId, text) => { sent.push({ chatId, text }) },
+        sendCard: async (chatId, text) => { sent.push({ chatId, text }) }
+      }),
+      createWsClient: () => ({
+        async start(onMessage, handlers) {
+          handler = onMessage
+          handlers?.onReady()
+        },
+        close() {}
+      })
+    }
+  )
+  await adapter.start()
+  // oc_a speaks last, setting lastChatId = 'oc_a'.
+  handler?.({
+    message: { message_id: 'm_a', message_type: 'text', chat_id: 'oc_a', content: JSON.stringify({ text: 'hi' }) }
+  })
+  await settle()
+
+  // Revoke oc_a live via reconfigure -> only oc_b remains allowed.
+  assert.equal(
+    adapter.reconfigure!({ ...FEISHU, feishu: { ...FEISHU.feishu!, allowedChatIds: ['oc_b'] } }),
+    true
+  )
+
+  // Proactive push (target = undefined) must NOT go to revoked oc_a; it falls back to allowed oc_b.
+  await adapter.send('proactive update')
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0]!.chatId, 'oc_b')
+
+  // Explicit target to revoked oc_a must also be refused.
+  await adapter.send('blocked reply', 'oc_a')
+  assert.equal(sent.length, 1, 'revoked explicit target must not receive outbound messages')
+  await adapter.stop()
+})
+
+test('WeChat reconfigure clears disallowed lastFrom and contextTokens and send enforces allowedChatIds', async () => {
+  const transport = new ScriptedWechatTransport()
+  const { context, seen } = wechatContext()
+  const liveSession: WechatBotSession = {
+    accountId: 'bot-allow',
+    botToken: 'tok-allow',
+    baseUrl: 'https://ilinkai.weixin.qq.com',
+    userId: 'u-bot',
+    savedAt: 1
+  }
+  const channel: ImChannelConfig = {
+    id: 'wx-allow-live',
+    kind: 'wechat',
+    enabled: true,
+    binding: { workspaceId: 'ws-1', sessionId: 's-1' },
+    wechat: { allowedChatIds: ['user-a', 'user-b'], session: liveSession }
+  }
+  const adapter = createWechatAdapter(channel, context, {
+    createTransport: () => transport,
+    clientVersion: '9.9.9',
+    sleep: async () => {}
+  })
+  transport.respond('ilink/bot/getupdates', {
+    ret: 0,
+    get_updates_buf: 'buf-1',
+    msgs: [{
+      message_type: 1,
+      from_user_id: 'user-a',
+      msg_id: 'msg-a',
+      context_token: 'ctx-a',
+      item_list: [{ type: 1, text_item: { text: 'hello' } }]
+    }]
+  })
+  await adapter.start()
+  await untilWechat(() => seen.routed.length === 1, 'user-a message routed')
+
+  // Live-revoke user-a; only user-b remains allowed.
+  assert.equal(
+    adapter.reconfigure!({ ...channel, wechat: { allowedChatIds: ['user-b'], session: liveSession } }),
+    true
+  )
+
+  // Proactive push (target = undefined) must NOT deliver to revoked user-a.
+  await assert.rejects(() => adapter.send('private update'), /No WeChat chat/)
+  // Explicit send to revoked user-a must also be blocked.
+  await assert.rejects(() => adapter.send('blocked', 'user-a'), /not in the allowed list/)
+  assert.equal(transport.calls.filter((c) => c.endpoint === 'ilink/bot/sendmessage').length, 0)
+
+  // If user-a is re-allowed later, its pruned context_token must NOT be replayed.
+  assert.equal(
+    adapter.reconfigure!({ ...channel, wechat: { allowedChatIds: ['user-a', 'user-b'], session: liveSession } }),
+    true
+  )
+  transport.respond('ilink/bot/sendmessage', { ret: 0 })
+  await adapter.send('re-allowed', 'user-a')
+  const sent = transport.calls.filter((c) => c.endpoint === 'ilink/bot/sendmessage').at(-1)!
+  assert.equal((sent.body as { msg: { context_token?: string } }).msg.context_token, undefined)
+  await adapter.stop()
+})
+
+test('WeCom handshake timeout closes stalled socket, unwinds into retry, and resets state to connecting', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const transports: FakeWecomTransport[] = []
+  const states: string[] = []
+  const adapter = createWecomAdapter(
+    WECOM,
+    { router: async () => {}, onState: (state) => states.push(state) },
+    { createTransport: () => { const tr = fakeWecomTransport(); transports.push(tr); return tr } }
+  )
+  await adapter.start()
+  await settle()
+  assert.equal(transports.length, 1)
+
+  // 1st attempt stalls with no subscribe reply -> 20s settleTimer fires, closes transport, enters error.
+  t.mock.timers.tick(20_000)
+  await settle()
+  assert.equal(transports[0]!.closed, true, 'settleTimer must close stalled transport')
+  assert.equal(adapter.state().state, 'error')
+
+  // After 5s backoff, retry opens 2nd socket and resets state to connecting.
+  t.mock.timers.tick(5_000)
+  await settle()
+  assert.equal(transports.length, 2, 'adapter must reconnect after handshake timeout')
+  assert.equal(adapter.state().state, 'connecting', 'retry must reset state to connecting')
+
+  // 2nd attempt ALSO stalls -> settleTimer must fire again (not be skipped by stale error state).
+  t.mock.timers.tick(20_000)
+  await settle()
+  assert.equal(transports[1]!.closed, true, 'second stalled handshake must also time out and close')
+  assert.equal(adapter.state().state, 'error')
+
+  // After 10s backoff, 3rd attempt succeeds.
+  t.mock.timers.tick(10_000)
+  await settle()
+  assert.equal(transports.length, 3)
+  assert.equal(adapter.state().state, 'connecting')
+  transports[2]!.fire(JSON.stringify({ cmd: '', errcode: 0, errmsg: 'ok' }))
+  assert.equal(adapter.state().state, 'connected')
+  await adapter.stop()
+})

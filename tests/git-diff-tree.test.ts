@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { readCommitDetail, readCommitPatch, stopGitHelpers } from '../src/main/git'
-import { getDiffTreeStats, stopDiffTreeHelpers } from '../src/main/git-diff-tree'
+import { getDiffTreeStats, readCommitDiff, stopDiffTreeHelpers } from '../src/main/git-diff-tree'
 
 /**
  * A fixture whose history exercises the shapes a commit reading has to get right:
@@ -221,4 +221,70 @@ test('a large multi-chunk UTF-8 commit frames identically to git show, and metad
   assert.ok(patch)
   assert.equal(patch.truncated, false)
   assert.equal(patch.text, git('show', '--no-color', '--format=', '-M', hash))
+})
+
+test('merge commits, short hashes, uppercase hashes, and repeated same-hash reads never hang 10s or leak frames', async (t) => {
+  const { root, git, cleanup } = repository()
+  t.after(cleanup)
+
+  // Create a true 2-parent merge commit with a conflict resolution so `git show` has diff output.
+  git('checkout', '-q', '-b', 'side', 'HEAD~1')
+  writeFileSync(path.join(root, 'merge-file.txt'), 'from side\n')
+  git('add', 'merge-file.txt')
+  git('commit', '-qm', 'side branch work')
+  git('checkout', '-q', 'main')
+  writeFileSync(path.join(root, 'main-file.txt'), 'from main\n')
+  git('add', 'main-file.txt')
+  git('commit', '-qm', 'main branch work')
+  git('merge', '--no-ff', '-qm', 'merge side into main', 'side')
+
+  const mergeHash = git('rev-parse', 'HEAD').trim()
+  const normalHash = git('rev-parse', 'HEAD~1').trim()
+  const emptyHash = git('rev-parse', 'HEAD~2').trim()
+
+  // 1. Merge commit resolves well under the 10s REPLY_TIMEOUT_MS and keeps the warm helper healthy.
+  const startedMerge = Date.now()
+  const mergeDetail = await readCommitDetail(root, mergeHash)
+  const mergePatch = await readCommitPatch(root, mergeHash)
+  assert.ok(Date.now() - startedMerge < 5_000, 'merge commit read stalled on diff-tree timeout')
+  assert.ok(mergeDetail)
+  assert.equal(mergeDetail.subject, 'merge side into main')
+  assert.ok(mergePatch)
+  assert.equal(mergePatch.text, git('show', '--no-color', '--format=', '-M', mergeHash))
+
+  // 2. Empty commit resolves warmly without hanging.
+  const startedEmpty = Date.now()
+  const emptyReply = await readCommitDiff(root, emptyHash)
+  assert.ok(Date.now() - startedEmpty < 5_000, 'empty commit stalled on diff-tree')
+  assert.ok(emptyReply, 'empty commit should be answered warmly with --always')
+  assert.equal(emptyReply.rows, '')
+  assert.equal(emptyReply.patch, '')
+
+  // 3. Uppercase full hash is normalized and answered warmly; short hash falls back immediately.
+  const startedUpper = Date.now()
+  const upperReply = await readCommitDiff(root, normalHash.toUpperCase())
+  assert.ok(Date.now() - startedUpper < 5_000)
+  assert.ok(upperReply, 'uppercase full hash should be normalized and answered warmly')
+  assert.equal(upperReply.meta.startsWith(`${normalHash}\u001f`), true)
+
+  const startedShort = Date.now()
+  const shortDetail = await readCommitDetail(root, normalHash.slice(0, 8))
+  assert.ok(Date.now() - startedShort < 5_000, 'short hash stalled on diff-tree')
+  assert.ok(shortDetail)
+  assert.equal(shortDetail.hash, normalHash)
+
+  // 4. Repeated direct `readCommitDiff` calls for the exact same hash must return identical frames
+  // without restarting the helper or leaking duplicate replies into the buffer.
+  const helpersBefore = getDiffTreeStats().helpersStarted
+  const r1 = await readCommitDiff(root, normalHash)
+  const r2 = await readCommitDiff(root, normalHash)
+  const r3 = await readCommitDiff(root, normalHash)
+  assert.ok(r1 && r2 && r3)
+  assert.deepEqual(r2, r1)
+  assert.deepEqual(r3, r1)
+  assert.equal(getDiffTreeStats().helpersStarted, helpersBefore, 'same-hash repeat restarted helper')
+
+  // 5. Pin stdin error listener to prevent uncaught EPIPE crashes.
+  const src = readFileSync(path.resolve(process.cwd(), 'src/main/git-diff-tree.ts'), 'utf8')
+  assert.match(src, /child\.stdin\.on\('error',\s*\(\)\s*=>\s*stopHelper\(helper\)\)/)
 })

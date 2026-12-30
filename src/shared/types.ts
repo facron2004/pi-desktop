@@ -2711,6 +2711,17 @@ export interface PiDesktopBridge {
      */
     fileSize(file: string): Promise<number | null>
     /**
+     * The address an HTML file is previewed from: a document of the app's own
+     * `pi-preview:` scheme, read through the same doors as `read`.
+     *
+     * A preview cannot be an `<iframe srcdoc>` frame — a local-scheme document
+     * inherits the embedding page's CSP, and this app's `script-src 'self'`
+     * blocks every inline script a previewed page has, so the page paints and
+     * does nothing. `null` when the file is not an HTML document or the gate
+     * refuses it.
+     */
+    previewUrl(file: string): Promise<string | null>
+    /**
      * Open a file the viewer is showing with the app's default file opener
      * (the configured editor, or the OS association for a document or a
      * picture). Answers `''` or the reason it could not be opened; the path

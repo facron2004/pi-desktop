@@ -88,8 +88,15 @@ test('a skill card maps to the skill tab', () => {
 
 test('html entities in descriptions and attributes are decoded', () => {
   assert.equal(decodeHtml('A &amp; B &#39;quoted&#39;'), "A & B 'quoted'")
-  const parsed = parsePiCatalogHtml(CARD.replace('data-package-name="pi-web-access"', 'data-package-name="a&amp;b"'))
+  assert.equal(decodeHtml('&#x41; &#66; &#x1F680;'), 'A B 🚀')
+  // Out-of-range numeric entities (> 0x10FFFF or overflowing digits) must not throw RangeError.
+  assert.equal(decodeHtml('bad &#x110000; and &#99999999; and &#999999999999999999999; ok'), 'bad \uFFFD and \uFFFD and \uFFFD ok')
+  const parsed = parsePiCatalogHtml(
+    CARD.replace('data-package-name="pi-web-access"', 'data-package-name="a&amp;b"')
+      .replace('Web search, URL fetching &amp; more for Pi.', 'Emoji &#x110000; test &#99999999;')
+  )
   assert.equal(parsed.entries[0].id, 'a&b')
+  assert.equal(parsed.entries[0].description, 'Emoji \uFFFD test \uFFFD')
 })
 
 test('downloads are formatted the way the catalog states them', () => {

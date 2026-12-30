@@ -7,7 +7,7 @@ import { ipcMain } from 'electron'
 import { registerIpc, type IpcContext } from '../src/main/ipc'
 import type { AgentMessage } from '../src/shared/types'
 import { contextMessageRecords, contextSnapshot, savedContextMessages } from '../src/main/session-context'
-import { clearSessionCache, invalidateSessionCache, readSavedContext, readSavedContextSnapshot } from '../src/main/sessions'
+import { clearSessionCache, contextFileStamp, invalidateSessionCache, readSavedContext, readSavedContextSnapshot } from '../src/main/sessions'
 import { contextShareLabel, contextStats, contextTurnStats, matchesContextFilter, rankedTurnMessages } from '../src/renderer/src/lib/context-stats'
 import { contextDestination } from '../src/renderer/src/lib/context-jump'
 import { itemsFromMessages } from '../src/renderer/src/lib/thread'
@@ -111,7 +111,10 @@ test('only a stable saved file can reuse the last inspector snapshot', async () 
     try {
       // Keep the lookup name fixed. Only the verified handle identifies
       // which bytes are safe to reuse when the named file was replaced.
-      return await readSavedContextSnapshot(file, handle)
+      const expectedStamp = await contextFileStamp(handle)
+      const result = await readSavedContextSnapshot(file, handle)
+      assert.equal(result.stamp, expectedStamp)
+      return result
     } finally {
       await handle.close()
     }
@@ -249,6 +252,58 @@ test('the JSON disclosure is scoped to one inspector and rejects stale or change
     assert.equal(JSON.parse(await read(a, live.snapshotId)).content, 'live text')
     await ipc._invoke('sessions:releaseContext', a, live.snapshotId)
     await assert.rejects(read(a, live.snapshotId))
+  } finally {
+    ipc._reset()
+    clearSessionCache()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test('summary-only sessions:context callers (retainRecords: false) never clobber an active inspector or retain live records', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'pi-context-ring-'))
+  const file = path.join(directory, 'session.jsonl')
+  const ipc = ipcMain as unknown as {
+    _reset(): void
+    _invoke(channel: string, event: unknown, ...args: unknown[]): Promise<any>
+  }
+  const sender = { sender: {} }
+  const read = (id: unknown) => ipc._invoke('sessions:contextMessageJson', sender, id, 0)
+  ipc._reset()
+  try {
+    registerIpc({
+      settings: { get: () => ({ externalChatFolder: directory }) },
+      supervisor: {
+        has: (key: string) => key === 'live',
+        request: async () => ({ messages: [message('user', 'live text')] })
+      }
+    } as unknown as IpcContext)
+    await writeFile(file, JSON.stringify({ type: 'message', id: 'a', message: message('user', 'saved text') }))
+
+    // Summary-only read before any inspector opens must not retain an inspection slot.
+    const ringOnlyLive = await ipc._invoke('sessions:context', sender, 'live', { retainRecords: false })
+    assert.equal(ringOnlyLive.source, 'live')
+    assert.equal(ringOnlyLive.snapshotId, undefined)
+    await assert.rejects(read(undefined), /Invalid context row/)
+
+    // Inspector opens saved session and receives snapshotId.
+    const panelSaved = await ipc._invoke('sessions:context', sender, file)
+    assert.ok(panelSaved.snapshotId)
+
+    // ContextRing opens on both saved and live sessions with retainRecords: false.
+    const ringSaved = await ipc._invoke('sessions:context', sender, file, { retainRecords: false })
+    assert.equal(ringSaved.snapshotId, undefined)
+    const ringLive = await ipc._invoke('sessions:context', sender, 'live', { retainRecords: false })
+    assert.equal(ringLive.snapshotId, undefined)
+
+    // Inspector's snapshotId must remain intact and expandable.
+    assert.equal(JSON.parse(await read(panelSaved.snapshotId)).content, 'saved text')
+
+    // Same invariant when the inspector owns a live snapshot.
+    const panelLive = await ipc._invoke('sessions:context', sender, 'live')
+    assert.ok(panelLive.snapshotId)
+    const ringSavedAfterLive = await ipc._invoke('sessions:context', sender, file, { retainRecords: false })
+    assert.equal(ringSavedAfterLive.snapshotId, undefined)
+    assert.equal(JSON.parse(await read(panelLive.snapshotId)).content, 'live text')
   } finally {
     ipc._reset()
     clearSessionCache()

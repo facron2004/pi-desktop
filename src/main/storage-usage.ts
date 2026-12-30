@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { Dirent } from 'node:fs'
 import { lstat, readFile, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -333,12 +334,13 @@ async function readPersistedCli(file: string, signature: string): Promise<Totals
 }
 
 async function writePersistedCli(file: string, signature: string, totals: Totals): Promise<void> {
+  const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`
   try {
-    const temporary = `${file}.${process.pid}.tmp`
     const value: PersistedCliCache = { version: 1, signature, totals }
     await writeFile(temporary, `${JSON.stringify(value)}\n`, 'utf8')
     await rename(temporary, file)
   } catch {
+    await rm(temporary, { force: true }).catch(() => {})
     /* a cache that cannot be written costs the next launch a walk, not a page */
   }
 }
@@ -609,8 +611,15 @@ async function removeOldCliVersions(directory: string, skipped: string[]): Promi
   let recordExists = true
   try {
     await lstat(recordFile)
-  } catch {
-    recordExists = false
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      recordExists = false
+    } else {
+      // Any non-ENOENT stat error (e.g. Windows EACCES/EPERM/EBUSY) cannot
+      // prove the record is absent; keep every installed copy intact.
+      skipped.push(recordFile)
+      return totals
+    }
   }
   if (recordExists) {
     let version = ''
@@ -694,6 +703,10 @@ export async function cleanupStorage(
       addTotals(freed, await removeStaleDownloads(updatesDir, skipped))
     } else if (id === 'cli') {
       addTotals(freed, await removeOldCliVersions(piCliDir, skipped))
+      // Partial deletes deep inside `installed/<ver>/node_modules` leave the
+      // version folder's mtime unchanged on Windows NTFS; always re-measure.
+      cliCache = null
+      await rm(path.join(userData, CLI_CACHE_FILE), { force: true }).catch(() => {})
     } else if (id === 'logs') {
       let entries: Dirent[] = []
       try {

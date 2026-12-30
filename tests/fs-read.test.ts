@@ -28,6 +28,8 @@ import type { IpcContext } from '../src/main/ipc'
 import {
   createDeniedExternalChecker,
   isBlockedWindowsExternalPath,
+  isDeniedExternalFile,
+  isDeniedStorePath,
   normalizeAgentDirectory,
   normalizeViewerPath,
   withoutWindowsNamespacePrefix
@@ -1373,5 +1375,123 @@ test('createDeniedExternalChecker snapshots secret identities once and runs zero
   } finally {
     tracked.mock.restore()
     syncBuiltinESMExports()
+  }
+})
+
+test('isDeniedStorePath and openExternalFile block .tmp/.corrupt credential copies behind symlinked store directories', async (t) => {
+  const temp = realpathSync(os.tmpdir())
+  const base = mkdtempSync(path.join(temp, 'pi-desktop-denied-link-'))
+  const realAgent = path.join(base, 'real-agent')
+  const linkAgent = path.join(base, 'link-agent')
+  const realUserData = path.join(base, 'real-userdata')
+  const linkUserData = path.join(base, 'link-userdata')
+  mkdirSync(realAgent, { recursive: true })
+  mkdirSync(realUserData, { recursive: true })
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR
+  const previousUserData = process.env.PI_DESKTOP_USER_DATA
+  t.after(() => {
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir
+    if (previousUserData === undefined) delete process.env.PI_DESKTOP_USER_DATA
+    else process.env.PI_DESKTOP_USER_DATA = previousUserData
+    rmSync(base, { recursive: true, force: true })
+  })
+
+  try {
+    const linkType = process.platform === 'win32' ? 'junction' : 'dir'
+    symlinkSync(realAgent, linkAgent, linkType)
+    symlinkSync(realUserData, linkUserData, linkType)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'EPERM' || code === 'EACCES' || code === 'ENOTSUP') {
+      t.skip(`directory links unavailable (${code})`)
+      return
+    }
+    throw error
+  }
+
+  process.env.PI_CODING_AGENT_DIR = linkAgent
+  process.env.PI_DESKTOP_USER_DATA = linkUserData
+
+  const authTmp = path.join(realAgent, 'auth.json.deadbeef.tmp')
+  const channelsCorrupt = path.join(realUserData, 'im-channels.json.corrupt-1700000000')
+  const remoteTmp = path.join(realUserData, 'remote-access.json.1234.tmp')
+  const harmless = path.join(realAgent, 'notes.txt')
+  writeFileSync(authTmp, '{"secret":true}\n', 'utf8')
+  writeFileSync(channelsCorrupt, '{"token":"secret"}\n', 'utf8')
+  writeFileSync(remoteTmp, '{"pair":"secret"}\n', 'utf8')
+  writeFileSync(harmless, 'safe\n', 'utf8')
+
+  const extraDenied = [path.join(linkUserData, 'im-channels.json')]
+  assert.equal(isDeniedStorePath(authTmp), true)
+  assert.equal(isDeniedStorePath(channelsCorrupt, extraDenied), true)
+  assert.equal(isDeniedStorePath(remoteTmp, extraDenied), true)
+  assert.equal(isDeniedStorePath(harmless), false)
+
+  const tmpStats = await fsPromises.stat(authTmp, { bigint: true })
+  const corruptStats = await fsPromises.stat(channelsCorrupt, { bigint: true })
+  assert.equal(await isDeniedExternalFile(authTmp, tmpStats), true)
+  assert.equal(await isDeniedExternalFile(channelsCorrupt, corruptStats, extraDenied), true)
+
+  assert.equal(await openExternalFile(authTmp), null)
+  assert.equal(await openExternalFile(path.join(linkAgent, 'auth.json.deadbeef.tmp')), null)
+  assert.equal(await openExternalFile(channelsCorrupt, extraDenied), null)
+  assert.equal(await openExternalFile(remoteTmp, extraDenied), null)
+
+  const safeOpened = await openExternalFile(harmless, extraDenied)
+  assert.ok(safeOpened)
+  await safeOpened.handle.close()
+})
+
+test('shell:openInExplorer accepts secondary workspace.folders and dev:traceMark returns null when trace is off', async () => {
+  const temp = realpathSync(os.tmpdir())
+  const base = mkdtempSync(path.join(temp, 'pi-desktop-explorer-folders-'))
+  const primary = path.join(base, 'primary')
+  const secondary = path.join(base, 'secondary')
+  const nested = path.join(secondary, 'sub')
+  const outside = path.join(base, 'outside')
+  mkdirSync(primary, { recursive: true })
+  mkdirSync(nested, { recursive: true })
+  mkdirSync(outside, { recursive: true })
+  const originalOpenPath = shell.openPath
+  const previousTrace = process.env.PI_DESKTOP_IPC_TRACE
+  delete process.env.PI_DESKTOP_IPC_TRACE
+  const opened: string[] = []
+  try {
+    shell.openPath = async (target: string) => {
+      opened.push(target)
+      return ''
+    }
+    const invoke = registerTestIpc({
+      supervisor: {},
+      settings: {
+        get: () => ({
+          activeWorkspaceId: 'multi',
+          workspaces: [{ id: 'multi', path: primary, folders: [secondary] }]
+        })
+      },
+      getWindow: () => null,
+      terminals: {}
+    })
+
+    assert.equal(await invoke('shell:openInExplorer', {}, primary), '')
+    assert.equal(await invoke('shell:openInExplorer', {}, secondary), '')
+    assert.equal(
+      await invoke('shell:openInExplorer', {}, nested),
+      'Path is not a registered project folder.'
+    )
+    assert.equal(
+      await invoke('shell:openInExplorer', {}, outside),
+      'Path is not a registered project folder.'
+    )
+    assert.deepEqual(opened, [primary, secondary])
+
+    // dev:traceMark answers null instead of rejecting when PI_DESKTOP_IPC_TRACE is off.
+    assert.equal(await invoke('dev:traceMark', {}), null)
+  } finally {
+    shell.openPath = originalOpenPath
+    if (previousTrace === undefined) delete process.env.PI_DESKTOP_IPC_TRACE
+    else process.env.PI_DESKTOP_IPC_TRACE = previousTrace
+    rmSync(base, { recursive: true, force: true })
   }
 })

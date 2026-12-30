@@ -260,3 +260,93 @@ test('worktree is opt-in: a normal task still runs in the project root', async (
   assert.equal(child.worktree, undefined)
   assert.equal(child.output, repo)
 })
+
+test('worktree with a relative cwd runs inside that subdirectory of the worktree and strips bridge env vars', async () => {
+  const repo = makeRepo('subdir-repo')
+  const sub = path.join(repo, 'packages', 'app')
+  mkdirSync(sub, { recursive: true })
+  writeFileSync(path.join(sub, 'index.ts'), 'export const a = 1\n', 'utf8')
+  git(repo, 'add', '.')
+  git(repo, 'commit', '-q', '-m', 'add subdir')
+
+  const envCheckScript = path.join(scratch, 'env-check-pi.mjs')
+  const envOut = path.join(scratch, 'subagent-child-env.json')
+  writeFileSync(envCheckScript, `import { writeFileSync } from 'node:fs';
+import { StringDecoder } from 'node:string_decoder';
+writeFileSync(${JSON.stringify(envOut)}, JSON.stringify({
+  bUrl: process.env.PI_DESKTOP_BROWSER_BRIDGE_URL ?? null,
+  bTok: process.env.PI_DESKTOP_BROWSER_BRIDGE_TOKEN ?? null,
+  sUrl: process.env.PI_DESKTOP_SCHEDULE_BRIDGE_URL ?? null,
+  sTok: process.env.PI_DESKTOP_SCHEDULE_BRIDGE_TOKEN ?? null,
+  sCwd: process.env.PI_DESKTOP_SCHEDULE_BRIDGE_CWD ?? null
+}));
+const cwd = process.cwd();
+const decoder = new StringDecoder('utf8');
+let buffer = '';
+process.stdin.on('data', chunk => {
+  buffer += decoder.write(chunk);
+  while (true) {
+    const nl = buffer.indexOf('\\n');
+    if (nl === -1) break;
+    const line = buffer.slice(0, nl).replace(/\\r$/, '');
+    buffer = buffer.slice(nl + 1);
+    if (!line.trim()) continue;
+    const rec = JSON.parse(line);
+    if (rec.type !== 'prompt') continue;
+    process.stdout.write(JSON.stringify({ type: 'response', id: rec.id, command: 'prompt', success: true, data: { disposition: 'started' } }) + '\\n');
+    process.stdout.write(JSON.stringify({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: cwd }], usage: { input: 1, output: 1 }, stopReason: 'stop' } }) + '\\n');
+    process.stdout.write(JSON.stringify({ type: 'agent_settled', aborted: false }) + '\\n');
+  }
+});
+process.stdin.on('end', () => process.exit(0));
+`, 'utf8')
+
+  const { tool } = await loadApi()
+  const prevArgv = process.argv[1]
+  const prevEnv = {
+    bUrl: process.env.PI_DESKTOP_BROWSER_BRIDGE_URL,
+    bTok: process.env.PI_DESKTOP_BROWSER_BRIDGE_TOKEN,
+    sUrl: process.env.PI_DESKTOP_SCHEDULE_BRIDGE_URL,
+    sTok: process.env.PI_DESKTOP_SCHEDULE_BRIDGE_TOKEN,
+    sCwd: process.env.PI_DESKTOP_SCHEDULE_BRIDGE_CWD
+  }
+  process.argv[1] = envCheckScript
+  process.env.PI_DESKTOP_BROWSER_BRIDGE_URL = 'http://127.0.0.1:1'
+  process.env.PI_DESKTOP_BROWSER_BRIDGE_TOKEN = 'secret-browser'
+  process.env.PI_DESKTOP_SCHEDULE_BRIDGE_URL = 'http://127.0.0.1:2'
+  process.env.PI_DESKTOP_SCHEDULE_BRIDGE_TOKEN = 'secret-schedule'
+  process.env.PI_DESKTOP_SCHEDULE_BRIDGE_CWD = repo
+  try {
+    const result = await tool.execute('call-worktree-subdir', { task: 'Report cwd', worktree: true, cwd: 'packages/app' }, undefined, undefined, { cwd: repo })
+    assert.equal(result.isError, false)
+    const child = result.details!.results[0]!
+    assert.equal(child.status, 'completed')
+    assert.ok(child.worktree)
+    assert.equal(path.normalize(child.output), path.normalize(path.join(child.worktree!.path, 'packages', 'app')))
+    assert.deepEqual(JSON.parse(readFileSync(envOut, 'utf8')), {
+      bUrl: null, bTok: null, sUrl: null, sTok: null, sCwd: null
+    })
+
+    // Escaping cwd with worktree: true must fail before creating a worktree.
+    const escaped = await tool.execute('call-worktree-escape', { task: 'Nope', worktree: true, cwd: '../outside' }, undefined, undefined, { cwd: repo })
+    assert.equal(escaped.isError, true)
+    assert.equal(escaped.details!.results[0]!.worktree, undefined)
+  } finally {
+    process.argv[1] = prevArgv
+    const restore = (key: string, value: string | undefined) => {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    restore('PI_DESKTOP_BROWSER_BRIDGE_URL', prevEnv.bUrl)
+    restore('PI_DESKTOP_BROWSER_BRIDGE_TOKEN', prevEnv.bTok)
+    restore('PI_DESKTOP_SCHEDULE_BRIDGE_URL', prevEnv.sUrl)
+    restore('PI_DESKTOP_SCHEDULE_BRIDGE_TOKEN', prevEnv.sTok)
+    restore('PI_DESKTOP_SCHEDULE_BRIDGE_CWD', prevEnv.sCwd)
+  }
+})
+
+test('subagent extension races ctx.ui.editor against uiAbortController so an unanswered modal does not stall uiQueue', () => {
+  const source = subagentExtension()
+  assert.match(source, /uiAbortController\.signal\.addEventListener\('abort', onAbort, \{ once: true \}\)/)
+  assert.match(source, /Promise\.resolve\(ctx\.ui\.editor\(event\.title \|\| '', event\.prefill \|\| ''\)\)/)
+})

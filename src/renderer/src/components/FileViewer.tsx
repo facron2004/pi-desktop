@@ -204,6 +204,10 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
   // generic line made every one of them look like a broken viewer.
   const [error, setError] = useState<FileReadFailure | null>(null)
   const [reloadToken, setReloadToken] = useState(0)
+  // Where the HTML preview is served from, once main has registered the
+  // document. `null` while nothing has been asked (or this is not an HTML
+  // file); an answer of `{ url: null }` is the gate refusing to serve it.
+  const [preview, setPreview] = useState<{ url: string | null } | null>(null)
   // How far down the source the mounted page reaches, and which file it
   // belongs to — see the adjustment where the code is rendered.
   const [revealed, setRevealed] = useState({ file, through: 0 })
@@ -304,6 +308,29 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
   useEffect(() => {
     setSourceMode(Boolean(line))
   }, [file, line])
+
+  // An HTML document is previewed from an address of its own, never from a
+  // `srcdoc` frame: `srcdoc` is a local-scheme document and inherits this
+  // window's CSP — `script-src 'self'` — so every inline script of the page was
+  // blocked, and an inherited policy cannot be relaxed from inside. The page
+  // painted, its controls did nothing, and the same file ran in Chrome. Each
+  // read registers a new address, so a refresh shows what the file says now.
+  useEffect(() => {
+    setPreview(null)
+    if (content?.language !== 'html') return
+    let cancelled = false
+    window.pi.fs
+      .previewUrl(content.path)
+      .then((url) => {
+        if (!cancelled) setPreview({ url })
+      })
+      .catch(() => {
+        if (!cancelled) setPreview({ url: null })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [content])
 
   const resetFind = useCallback(() => {
     findIndexRef.current = null
@@ -1108,13 +1135,28 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
         // Scripts may run; the frame stays a unique origin, so a page cannot
         // read the app that opened it. Same-origin is the grant that would
         // let it, and it is deliberately absent.
-        <iframe
-          className="viewer__html"
-          sandbox="allow-scripts allow-forms"
-          referrerPolicy="no-referrer"
-          srcDoc={content.content}
-          title={t('Preview')}
-        />
+        //
+        // The document is served from `pi-preview:` (see the effect above),
+        // which is what lets its own script run at all. Until that address
+        // arrives — and if the gate refuses one — the text the viewer already
+        // holds renders the page, just without its script.
+        preview?.url ? (
+          <iframe
+            className="viewer__html"
+            sandbox="allow-scripts allow-forms"
+            referrerPolicy="no-referrer"
+            src={preview.url}
+            title={t('Preview')}
+          />
+        ) : (
+          <iframe
+            className="viewer__html"
+            sandbox="allow-scripts allow-forms"
+            referrerPolicy="no-referrer"
+            srcDoc={preview ? content.content : ''}
+            title={t('Preview')}
+          />
+        )
       ) : (
         <div className="viewer__code-wrap" onClick={handleCodeClick} onKeyDown={handleCodeKeyDown}>
           <CodeSnippet

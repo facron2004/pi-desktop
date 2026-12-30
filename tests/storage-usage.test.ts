@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/promises'
+import fsPromises, { mkdir, mkdtemp, readdir, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
@@ -190,4 +191,61 @@ test('the CLI tree is measured once per change and re-measured when it changes',
 test('an unknown cleanup id is refused', async (t) => {
   const { paths } = await fixture(t)
   await assert.rejects(cleanupStorage('state' as never, paths), /Unknown storage category/)
+})
+
+test('cleanupStorage("cli") keeps all installed CLI copies when lstat(current.json) hits a non-ENOENT error', async (t) => {
+  resetStorageUsageCachesForTests()
+  const { paths } = await fixture(t)
+  const recordFile = path.join(paths.piCliDir as string, 'current.json')
+  const origLstat = fsPromises.lstat
+  const mocked = t.mock.method(fsPromises, 'lstat', (target: Parameters<typeof origLstat>[0], ...rest: unknown[]) => {
+    if (path.resolve(String(target)).toLowerCase() === path.resolve(recordFile).toLowerCase()) {
+      return Promise.reject(Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' }))
+    }
+    return (origLstat as (...a: unknown[]) => unknown)(target, ...rest)
+  })
+  syncBuiltinESMExports()
+  try {
+    const result = await cleanupStorage('cli', paths)
+    assert.equal(result.freedBytes, 0)
+    assert.equal(result.freedFiles, 0)
+    assert.ok(result.skipped.includes(recordFile), 'unreadable current.json must be recorded in skipped')
+  } finally {
+    mocked.mock.restore()
+    syncBuiltinESMExports()
+  }
+  // Both installed versions (including the active 2.0.0) must remain intact on disk.
+  await stat(path.join(paths.piCliDir as string, 'installed', '2.0.0', 'node_modules', 'x'))
+  await stat(path.join(paths.piCliDir as string, 'installed', '1.0.0', 'node_modules', 'x'))
+})
+
+test('cleanupStorage("cli") invalidates cliCache and removes storage-cli-cache.json even when version folder mtime stays unchanged', async (t) => {
+  resetStorageUsageCachesForTests()
+  const { paths } = await fixture(t)
+  // Populate both in-memory cliCache and persisted storage-cli-cache.json.
+  const initial = await readStorageUsage(paths)
+  assert.equal(areaOf(initial, 'cli').bytes, 35)
+  const cacheFile = path.join(paths.userData, 'storage-cli-cache.json')
+  await stat(cacheFile)
+
+  // Simulate a deep partial delete inside installed/1.0.0/node_modules whose
+  // top-level version directory mtime stays pinned (as on Windows NTFS).
+  const oldVerDir = path.join(paths.piCliDir as string, 'installed', '1.0.0')
+  const verMtime = (await stat(oldVerDir)).mtime
+  await writeSized(path.join(oldVerDir, 'node_modules', 'extra'), 10)
+  await utimes(oldVerDir, verMtime, verMtime)
+
+  // Even if cliCleanup deletes old versions or partially deletes, cliCache and
+  // storage-cli-cache.json are dropped so readStorageUsage re-walks accurately.
+  const result = await cleanupStorage('cli', paths)
+  assert.equal(areaOf(result.report, 'cli').bytes, 28)
+  // Concurrent readStorageUsage calls must not collide on temp files or leak .tmp files.
+  resetStorageUsageCachesForTests()
+  await Promise.all([readStorageUsage(paths), readStorageUsage(paths), readStorageUsage(paths)])
+  const rootFiles = await readdir(paths.userData)
+  assert.equal(
+    rootFiles.some((name) => name.includes('storage-cli-cache.json') && name.endsWith('.tmp')),
+    false,
+    'concurrent persisted CLI cache writes must not leak .tmp files'
+  )
 })

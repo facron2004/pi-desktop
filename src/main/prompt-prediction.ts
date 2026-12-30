@@ -118,7 +118,9 @@ export function predictionContext(messages: AgentMessage[]): string | null {
       .reverse()
       .find((message) => message?.role === 'user' && textOf(message.content).trim())
     if (!prompt) return null
-    picked.unshift(`User: ${clip(textOf(prompt.content).trim(), MAX_MESSAGE_CHARS)}`)
+    // `picked` is built newest-first and reversed below, so push places the
+    // user prompt at the start of the chronological context.
+    picked.push(`User: ${clip(textOf(prompt.content).trim(), MAX_MESSAGE_CHARS)}`)
   }
   return redactSecrets(picked.reverse().join('\n\n'))
 }

@@ -53,7 +53,13 @@ test('an HTML file opens as the rendered page, with the same preview toggle as M
   assert.match(viewer, /const isHtml = content\.language === 'html'/)
   assert.match(viewer, /const codeTools = \(!isMarkdown && !isHtml\) \|\| sourceMode/)
   assert.match(viewer, /\{isMarkdown \|\| isHtml \? \(/)
-  assert.match(viewer, /isHtml && !sourceMode \? \([\s\S]{0,500}?className="viewer__html"/)
+  // The page is loaded from its preview address (`pi-preview:`), not handed
+  // over as `srcDoc`: a `srcdoc` frame inherits the app shell's CSP, whose
+  // `script-src 'self'` blocked the previewed page's own script. The text the
+  // viewer holds is only the fallback for an address that was refused.
+  assert.match(viewer, /isHtml && !sourceMode \? \([\s\S]{0,2000}?className="viewer__html"/)
+  assert.match(viewer, /src=\{preview\.url\}/)
+  assert.match(viewer, /srcDoc=\{preview \? content\.content : ''\}/)
   assert.match(viewer, /sandbox="allow-scripts allow-forms"/)
   assert.doesNotMatch(viewer, /allow-same-origin/)
   assert.match(css, /\.viewer__html \{[^}]*flex: 1 1 auto;/)

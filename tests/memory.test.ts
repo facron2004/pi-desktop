@@ -2553,3 +2553,99 @@ test('MemoryService.generate prunes early on large unlearned listings without O(
     `expected O(limit) path resolutions with partial ledger, got ${afterPartial.misses - beforePartial.misses}`
   )
 })
+
+test('redactSecrets masks password-only/token-only URLs, suffixed credential keys, comma-joined Set-Cookie, and unterminated PEM keys', () => {
+  const raw = [
+    'Cache redis://:SuperSecretPass123@cache.internal:6379/0',
+    'TLS rediss://:AnotherPass456@cache.internal:6380',
+    'Azure https://pat_token_secret999@dev.azure.com/org/proj',
+    'Short https://tok@host.example/repo',
+    'SSH ssh://git@github.com/org/repo.git stays intact',
+    'DB_PASSWORD_PROD=prodDbSecret',
+    'OPENAI_API_KEY_BACKUP=backupKeyVal',
+    'JWT_SECRET_V2=jwtSecretVal',
+    'GH_TOKEN_CI=ciTokenVal',
+    'Set-Cookie: theme=dark, session_id=superCookieSecret; HttpOnly',
+    ['-----BEGIN ', 'EC PRIVATE KEY-----'].join(''),
+    'MHcCAQEEIShortTruncatedKeyLine123',
+    'AnotherShortBase64Line==',
+    'Trailing normal prose must survive intact.'
+  ].join('\n')
+
+  const clean = redactSecrets(raw)
+  for (const secret of [
+    'SuperSecretPass123',
+    'AnotherPass456',
+    'pat_token_secret999',
+    'https://tok@',
+    'prodDbSecret',
+    'backupKeyVal',
+    'jwtSecretVal',
+    'ciTokenVal',
+    'superCookieSecret',
+    'PRIVATE KEY',
+    'MHcCAQEEIShortTruncatedKeyLine123',
+    'AnotherShortBase64Line=='
+  ]) {
+    assert.equal(clean.includes(secret), false, `secret leaked through redactSecrets: ${secret}`)
+  }
+  assert.match(clean, /redis:\/\/:\[redacted\]@cache\.internal:6379\/0/)
+  assert.match(clean, /https:\/\/\[redacted\]@dev\.azure\.com\/org\/proj/)
+  assert.match(clean, /ssh:\/\/git@github\.com\/org\/repo\.git stays intact/)
+  assert.match(clean, /DB_PASSWORD_PROD=\[redacted\]/)
+  assert.match(clean, /OPENAI_API_KEY_BACKUP=\[redacted\]/)
+  assert.match(clean, /JWT_SECRET_V2=\[redacted\]/)
+  assert.match(clean, /GH_TOKEN_CI=\[redacted\]/)
+  assert.match(clean, /Trailing normal prose must survive intact\./)
+})
+
+test('MemoryStore.appendRevision discards stale ledgerCache after concurrent external writes and quarantines corrupt JSON inside withLock', async (t) => {
+  const dir = tempDir(t, 'concurrent-ledger-cache')
+  const storeA = new MemoryStore(dir)
+  const storeB = new MemoryStore(dir)
+
+  const sessionA = path.join(dir, 'a.jsonl')
+  const sessionB = path.join(dir, 'b.jsonl')
+  writeSessionFile(sessionA, alphaCwd, 'a')
+  writeSessionFile(sessionB, alphaCwd, 'b')
+  const statsA = { mtimeMs: 1_000, size: 100, identity: '1:1' }
+  const statsB = { mtimeMs: 2_000, size: 200, identity: '1:2' }
+
+  // Prime storeA's ledgerCache with sessionA.
+  assert.equal(await storeA.markProcessed(sessionA, 'too-short', undefined, statsA), true)
+  assert.equal(storeA.wasProcessed(sessionA, statsA), true)
+
+  // storeB clears the ledger externally behind storeA's back.
+  await storeB.clear()
+
+  // storeA appends a revision for sessionB; it must notice disk changed and
+  // invalidate its stale ledgerCache rather than stamping stale sessionA as fresh.
+  assert.equal(await storeA.markProcessed(sessionB, 'too-short', undefined, statsB), true)
+  assert.equal(storeA.wasProcessed(sessionA, statsA), false, 'stale cached sessionA must not survive external clear')
+  assert.equal(storeA.wasProcessed(sessionB, statsB), true)
+
+  // Corrupt memories.json and state.json + remove generation file so withLock paths
+  // hit readJson on corrupt files; locked=true must quarantine without ELOCKED failure.
+  const corruptDir = tempDir(t, 'corrupt-inside-lock')
+  const storeC = new MemoryStore(corruptDir)
+  storeC.ensure()
+  writeFileSync(storeC.entriesFile, '{ corrupt entries json', 'utf8')
+  writeFileSync(storeC.ledgerFile, '{ corrupt ledger json', 'utf8')
+  const sessC = path.join(corruptDir, 'c.jsonl')
+  writeSessionFile(sessC, alphaCwd, 'c')
+  const statsC = { mtimeMs: 3_000, size: 300, identity: '1:3' }
+
+  const marked = await storeC.markProcessed(sessC, 'error', 'boom', statsC, 0)
+  assert.equal(marked, true)
+  const committed = await storeC.commitExtraction(
+    sessC,
+    { cwd: alphaCwd, candidates: [] },
+    0,
+    undefined,
+    { stats: { ...statsC, mtimeMs: 3_001 } }
+  )
+  assert.deepEqual(committed, { added: 0, total: 0, marked: true })
+  const quarantined = readdirSync(corruptDir).filter((name) => name.includes('.corrupt-'))
+  assert.ok(quarantined.some((name) => name.startsWith('state.json.corrupt-')), 'corrupt state.json must be quarantined')
+  assert.ok(quarantined.some((name) => name.startsWith('memories.json.corrupt-')), 'corrupt memories.json must be quarantined')
+})

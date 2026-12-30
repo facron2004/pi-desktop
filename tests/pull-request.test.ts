@@ -1156,3 +1156,79 @@ test('a page stays linked without inventing a GitHub state and same-number PRs s
     { kind: 'tool', toolName: 'bash', args: { command: 'gh pr create' }, result: a.url, status: 'ok', exitCode: 1 }
   ]), [])
 })
+
+test('readPullRequestsByUrl keys holds by hostname, limits machine holds to gh-missing, and releases on success', async () => {
+  // 1. An unauthenticated or non-GitHub URL on host A must NOT poison `'machine'` (checkouts)
+  //    or block a URL on host B (`github.com`) in the same batch.
+  const calls: string[][] = []
+  let failHostA = true
+  const runGh = async (args: string[]) => {
+    calls.push([...args])
+    const targetUrl = args[2]?.startsWith('http') ? args[2] : ''
+    if (targetUrl.includes('ghe.unauth.invalid') && failHostA) {
+      throw Object.assign(new Error('not logged in'), {
+        stderr: 'To get started with GitHub CLI, please run: gh auth login'
+      })
+    }
+    if (targetUrl.includes('gitlab.invalid')) {
+      throw Object.assign(new Error('not github'), {
+        stderr: 'none of the defined remotes is a GitHub remote'
+      })
+    }
+    return {
+      stdout: JSON.stringify({
+        number: 55,
+        title: 'Healthy PR',
+        state: 'OPEN',
+        isDraft: false,
+        url: targetUrl || 'https://github.com/org/repo/pull/55',
+        headRefName: 'main'
+      })
+    }
+  }
+
+  const batch = await readPullRequestsByUrl(
+    [
+      'https://ghe.unauth.invalid/org/repo/pull/1',
+      'https://gitlab.invalid/org/repo/pull/2',
+      'https://github.com/org/repo/pull/55'
+    ],
+    process.cwd(),
+    runGh
+  )
+  assert.equal(batch[0]?.reading.status, 'unavailable')
+  assert.equal(batch[0]?.reading.reason, 'not-authenticated')
+  assert.equal(batch[1]?.reading.status, 'unavailable')
+  assert.equal(batch[1]?.reading.reason, 'not-github')
+  assert.equal(batch[2]?.reading.status, 'found', 'other hosts must not be poisoned by a failed URL host')
+  assert.equal(batch[2]?.reading.pullRequest?.number, 55)
+
+  // Local checkout probe on the same runner must NOT be blocked by the unauthenticated URL host.
+  const checkoutReading = await readPullRequest(process.cwd(), 'main', runGh)
+  assert.equal(checkoutReading.status, 'found', 'URL auth failure must not set a global machine hold')
+
+  // Host A stays held while unauthenticated, and clearing holds + succeeding releases it cleanly.
+  const callsBeforeRepeat = calls.length
+  const heldAgain = await readPullRequestsByUrl(['https://ghe.unauth.invalid/org/repo/pull/9'], process.cwd(), runGh)
+  assert.equal(heldAgain[0]?.reading.reason, 'not-authenticated')
+  assert.equal(calls.length, callsBeforeRepeat, 'same failing host should stay held')
+
+  resetPullRequestProbeHolds(runGh)
+  failHostA = false
+  const recovered = await readPullRequestsByUrl(['https://ghe.unauth.invalid/org/repo/pull/9'], process.cwd(), runGh)
+  assert.equal(recovered[0]?.reading.status, 'found')
+
+  // 2. `gh-missing` (ENOENT) DOES set a machine-wide hold across hosts and checkouts.
+  let missingCalls = 0
+  const missingGh = async () => {
+    missingCalls += 1
+    throw Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' })
+  }
+  const firstMissing = await readPullRequestsByUrl(['https://host1.example/a/b/pull/1'], process.cwd(), missingGh)
+  assert.equal(firstMissing[0]?.reading.reason, 'gh-missing')
+  const secondMissing = await readPullRequestsByUrl(['https://host2.example/a/b/pull/2'], process.cwd(), missingGh)
+  assert.equal(secondMissing[0]?.reading.reason, 'gh-missing')
+  const checkoutMissing = await readPullRequest(process.cwd(), 'main', missingGh)
+  assert.equal(checkoutMissing.reason, 'gh-missing')
+  assert.equal(missingCalls, 1, 'gh-missing must set a machine-wide hold')
+})

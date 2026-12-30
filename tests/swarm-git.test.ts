@@ -95,6 +95,9 @@ test('a verification check runs in a plain environment, not this test run\'s', (
   assert.match(source, /const env = stripBridgeEnv\(process\.env\);\s*delete env\.NODE_TEST_CONTEXT;/)
   // ...and the spawn is handed that cleaned copy.
   assert.match(source, /spawn\(command, \{[^}]*\benv\b/)
+  // runCheck unrefs its 30m timer and cleans up timer + abort listener on spawn error.
+  assert.match(source, /if \(typeof timer\.unref === 'function'\) timer\.unref\(\);/)
+  assert.match(source, /child\.on\('error', error => \{\s*cleanup\(\);/)
 })
 
 test('parallel workers commit separately, reuse a checkout and only publish the reviewed and tested combination', async t => {

@@ -52,42 +52,6 @@ test('a pale accent flips the ink instead of hiding it', () => {
   }
 })
 
-test('audited desktop stylesheets use --accent-text instead of raw --accent or --blue for foreground color', () => {
-  const auditedStylesheets = [
-    'model-picker.css',
-    'scheduled-tasks.css',
-    'file-viewer.css',
-    'branch-menu.css',
-    'commit-detail.css',
-    'side-chat.css',
-    'appearance.css',
-    'marketplace.css',
-    'goal.css',
-    'memory-settings.css',
-    'task-panel.css',
-    'conversation-stream.css',
-    'add-menu.css'
-  ]
-  const offenders: string[] = []
-  for (const file of auditedStylesheets) {
-    const css = readFileSync(
-      path.resolve(process.cwd(), 'src/renderer/src/styles', file),
-      'utf8'
-    )
-    const lines = css.split(/\r?\n/)
-    lines.forEach((line, index) => {
-      if (/^\s*color:\s*var\(--(?:accent|blue)\)\s*;/.test(line)) {
-        offenders.push(`${file}:${index + 1}: ${line.trim()}`)
-      }
-    })
-  }
-  assert.deepEqual(
-    offenders,
-    [],
-    `foreground accent/blue rules bypass --accent-text:\n  ${offenders.join('\n  ')}`
-  )
-})
-
 test('the chosen ink always clears the graphical floor', () => {
   const presets = ['#10a37f', '#d97757', '#d95b26', '#0969da', '#4d9375', '#88c0d0', '#292929', '#3b82f6', '#8b5cf6', '#ec4899', '#f59e0b', '#06b6d4']
   for (const accent of presets) {

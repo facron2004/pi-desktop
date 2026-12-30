@@ -26,6 +26,69 @@ export const DEFAULT_IMAGE_BASE_URL = 'http://127.0.0.1:3425/v1'
 export const DEFAULT_IMAGE_API_KEY = 'magpie'
 export const MAX_IMAGE_BYTES = 20 * 1024 * 1024
 export const MAX_IMAGE_COUNT = 4
+/** Upper bound on streamed JSON body for up to `MAX_IMAGE_COUNT` base64-encoded images. */
+export const MAX_IMAGE_RESPONSE_BYTES =
+  Math.ceil((MAX_IMAGE_BYTES * MAX_IMAGE_COUNT * 4) / 3) + 1024 * 1024
+const MAX_IMAGE_ERROR_BYTES = 16 * 1024
+
+class ImageResponseTooLargeError extends Error {
+  constructor() {
+    super('Image generation response is too large')
+  }
+}
+
+async function readBoundedResponseText(
+  response: Awaited<ReturnType<typeof globalThis.fetch>>,
+  maxBytes: number,
+  options: { truncate?: boolean } = {}
+): Promise<string> {
+  const truncate = options.truncate === true
+  const contentLength = response.headers?.get?.('content-length')
+  if (!truncate && contentLength && /^\d+$/.test(contentLength) && Number(contentLength) > maxBytes) {
+    await response.body?.cancel?.().catch(() => {})
+    throw new ImageResponseTooLargeError()
+  }
+
+  const reader = response.body?.getReader?.()
+  if (!reader) {
+    const text = await response.text()
+    const bytes = Buffer.byteLength(text, 'utf8')
+    if (bytes > maxBytes) {
+      if (truncate) return Buffer.from(text, 'utf8').subarray(0, maxBytes).toString('utf8')
+      throw new ImageResponseTooLargeError()
+    }
+    return text
+  }
+
+  const chunks: Buffer[] = []
+  let bytes = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (!value || value.byteLength === 0) continue
+      if (bytes + value.byteLength > maxBytes) {
+        if (truncate) {
+          const remaining = maxBytes - bytes
+          if (remaining > 0) {
+            chunks.push(Buffer.from(value.subarray(0, remaining)))
+            bytes += remaining
+          }
+          await reader.cancel().catch(() => {})
+          break
+        }
+        await reader.cancel().catch(() => {})
+        throw new ImageResponseTooLargeError()
+      }
+      const chunk = Buffer.from(value)
+      chunks.push(chunk)
+      bytes += chunk.length
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  return Buffer.concat(chunks, bytes).toString('utf8')
+}
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 const ALLOWED_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp'])
@@ -281,6 +344,7 @@ export async function generateImages(
     config?: MagpieImageConfig
     fetchImpl?: typeof globalThis.fetch
     now?: number
+    maxResponseBytes?: number
   } = {}
 ): Promise<GeneratedImage[]> {
   const prompt = typeof request.prompt === 'string' ? request.prompt.trim() : ''
@@ -324,7 +388,8 @@ export async function generateImages(
         Authorization: `Bearer ${config.apiKey}`
       },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(120_000)
+      signal: AbortSignal.timeout(120_000),
+      redirect: 'error'
     })
   } catch {
     throw new Error('Image generation request failed')
@@ -333,7 +398,7 @@ export async function generateImages(
   if (!response.ok) {
     let detail = ''
     try {
-      detail = (await response.text()).slice(0, 500)
+      detail = (await readBoundedResponseText(response, MAX_IMAGE_ERROR_BYTES, { truncate: true })).slice(0, 500)
     } catch {
       // Ignore a body that cannot be read; the status alone is enough.
     }
@@ -342,11 +407,14 @@ export async function generateImages(
     throw new Error(`Image generation failed (HTTP ${response.status}): ${safeDetail}`)
   }
 
+  const maxResponseBytes = options.maxResponseBytes ?? MAX_IMAGE_RESPONSE_BYTES
   let payload: unknown
   try {
-    payload = await response.json()
-  } catch {
-    throw new Error('Image generation returned an invalid response')
+    const text = await readBoundedResponseText(response, maxResponseBytes)
+    payload = JSON.parse(text)
+  } catch (error) {
+    if (error instanceof ImageResponseTooLargeError) throw error
+    throw new Error('Image generation returned an invalid response', { cause: error })
   }
 
   const images = parseImageResponse(payload)

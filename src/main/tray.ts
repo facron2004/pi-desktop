@@ -230,9 +230,30 @@ function createPopup(): boolean {
   // A transparent frameless window with no drag region: it lives briefly by
   // the tray icon and closes on blur/Escape, so the OS drag strip is moot.
   created.on('closed', () => {
-    if (popup === created) popup = null
-    ready = false
-    everFocused = false
+    if (popup === created) {
+      popup = null
+      ready = false
+      everFocused = false
+      showPending = false
+    }
+  })
+  // If the hidden popup's renderer crashes, `isDestroyed()` stays false while
+  // the window becomes permanently blank. Destroy and clear it so the next
+  // tray right-click recreates a live popup.
+  created.webContents?.on?.('render-process-gone', () => {
+    if (popup === created) {
+      popup = null
+      ready = false
+      everFocused = false
+      showPending = false
+    }
+    if (!created.isDestroyed()) {
+      try {
+        created.destroy()
+      } catch {
+        /* already gone */
+      }
+    }
   })
   created.on('focus', () => {
     everFocused = true

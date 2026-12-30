@@ -366,6 +366,12 @@ const SENSITIVE_KEY_VALUE_REGEX =
 const SENSITIVE_ENV_KEY_VALUE_REGEX =
   /^((?:[A-Za-z_][A-Za-z0-9_.-]*[_-])?(?:token|secret|api[_-]?key|access[_-]?key(?:[_-]?id)?|private[_-]?key|password|passwd|pwd|auth(?:[_-]?token)?|credential(?:s)?)(?:[_-][A-Za-z0-9_.-]*)?=)(.+?)(;?)$/i
 
+const SENSITIVE_HEADER_ARG_REGEX =
+  /^((?:--?(?:header|H)=)?(?:(?:proxy-)?authorization|(?:[a-z0-9-]+-)?(?:api-key|auth-token|access-token|secret(?:-key)?|token)|(?:set-)?cookie)\s*:\s*)(?!\s*Bearer\s+\*\*\*$)(.+)$/i
+
+const SENSITIVE_QUOTED_HEADER_REGEX =
+  /(["'])((?:(?:proxy-)?authorization|(?:[a-z0-9-]+-)?(?:api-key|auth-token|access-token|secret(?:-key)?|token)|(?:set-)?cookie)\s*:\s*)(?!\s*Bearer\s+\*\*\*\1)[^"']+\1/gi
+
 export function sanitizeArgs(args?: unknown): string[] | undefined {
   if (!args || !Array.isArray(args)) return undefined
 
@@ -395,25 +401,28 @@ export function sanitizeArgs(args?: unknown): string[] | undefined {
       continue
     }
 
-    // Mask embedded URLs (e.g. postgresql://user:pass@host/db)
-    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(arg)) {
-      sanitized.push(sanitizeUrl(arg) ?? arg)
-      continue
-    }
+    // Chain all inline redactions instead of short-circuiting on the first
+    // match so flags/env vars carrying URLs, headers and passwords are all masked.
+    let value = arg
+
+    // Mask embedded URLs anywhere inside an arg (e.g. '--url=https://user:pass@host',
+    // 'DATABASE_URL=postgres://user:pass@host/db', '--endpoint=https://host?api_key=sk-...')
+    value = value.replace(
+      /[a-z][a-z0-9+.-]*:\/\/[^\s"']+/gi,
+      (url) => sanitizeUrl(url) ?? url
+    )
 
     // Mask Bearer tokens (e.g. '-H', 'Authorization: Bearer sk-123')
-    if (/(?:^|\s)Bearer\s+[A-Za-z0-9._~+/=-]{8,}/i.test(arg)) {
-      sanitized.push(arg.replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1***'))
-      continue
-    }
+    value = value.replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1***')
+
+    // Mask sensitive HTTP headers (e.g. 'X-Api-Key: sk-...', 'Authorization: Basic ...',
+    // '--header=Cookie: session=...') while preserving 'Authorization: Bearer ***'.
+    value = value.replace(SENSITIVE_HEADER_ARG_REGEX, '$1***')
 
     // Mask connection strings (e.g. Pwd=... or Password=...)
-    if (/(?:pwd|password)=/i.test(arg)) {
-      sanitized.push(arg.replace(/((?:pwd|password)=)[^;]*/gi, '$1***'))
-      continue
-    }
+    value = value.replace(/((?:pwd|password)=)[^;]*/gi, '$1***')
 
-    sanitized.push(arg)
+    sanitized.push(value)
   }
   return sanitized
 }
@@ -434,6 +443,7 @@ export function sanitizeCommand(rawCommand?: unknown): string | undefined {
   )
   sanitized = sanitized.replace(SENSITIVE_FLAG_SPACE_VALUE_REGEX, '$1$2$3***')
   sanitized = sanitized.replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1***')
+  sanitized = sanitized.replace(SENSITIVE_QUOTED_HEADER_REGEX, '$1$2***$1')
   sanitized = sanitized.replace(/((?:pwd|password)=)[^;'"\s]*/gi, '$1***')
   return sanitized
 }

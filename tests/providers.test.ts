@@ -881,7 +881,7 @@ test('saved providers still identify a model when Pi has not reported one', () =
   assert.equal(resolveSavedModel(undefined, undefined, models), undefined)
 })
 
-test('model selection merges new providers without losing Pi order, metadata or provider identity', () => {
+test('model selection keeps the saved order inside a provider and Pi’s metadata and identity', () => {
   const catalog = modelsFromProfiles([{
     id: 'added', name: 'Added', api: 'openai-completions', baseUrl: 'https://example.com/v1', hasApiKey: true,
     models: [{ id: 'shared-model' }, { id: 'new/slash-model' }, { id: 'disabled', enabled: false }]
@@ -894,12 +894,46 @@ test('model selection merges new providers without losing Pi order, metadata or 
   ]
   const models = selectableModels(native, catalog, ['added/disabled'])
   assert.deepEqual(models.map(model => `${model.provider}/${model.id}`), [
-    'native/shared-model', 'added/shared-model', 'added/runtime-only', 'added/new/slash-model'
-  ])
+    'native/shared-model', 'added/shared-model', 'added/new/slash-model', 'added/runtime-only'
+  ], 'the saved catalog is the provider’s own order, so a model Pi’s stale list never heard of lands in it, not after it')
   assert.equal(models[0], native[0])
   assert.equal(models[1], native[1], 'Pi keeps the resolved defaults when saved parameters are incomplete')
   assert.deepEqual(selectableModels([], catalog, ['added/disabled']), catalog)
   assert.deepEqual(selectableModels(native, [], []), native, 'Pi-managed providers need no desktop catalog')
+  // A model upstream just gained: Pi already lists it (its own launch-time copy
+  // of the catalog), the saved catalog puts it first. The catalog order wins.
+  const gained = [
+    { ...catalog[0], id: 'older' },
+    { ...catalog[0], id: 'gained-model' }
+  ]
+  const saved = modelsFromProfiles([{
+    id: 'added', name: 'Added', api: 'openai-completions', baseUrl: 'https://example.com/v1', hasApiKey: true,
+    models: [{ id: 'gained-model' }, { id: 'shared-model' }, { id: 'older' }]
+  }])
+  assert.deepEqual(selectableModels(gained, saved, []).map(model => model.id), ['gained-model', 'shared-model', 'older'])
+})
+
+test('a model the upstream has just gained keeps its own place in the provider list', t => {
+  const root = directory(t)
+  writeFileSync(path.join(root, 'models.json'), JSON.stringify({
+    providers: {
+      one: { name: 'One', api: 'openai-completions', baseUrl: 'https://one.example/v1', apiKey: 'k',
+        models: [{ id: 'first' }, { id: 'just-added' }, { id: 'last' }] }
+    }
+  }))
+  writeFileSync(path.join(root, 'models.desktop.json'), JSON.stringify({
+    providers: {
+      // The order this app last saved: the newer row is not in it at all.
+      one: { models: [{ id: 'first', tools: true }, { id: 'last', enabled: false }, { id: 'gone', enabled: false }] }
+    }
+  }))
+  const models = new ProviderStore(root).list().find(provider => provider.id === 'one')!.models
+  assert.deepEqual(models.map(model => model.id), ['first', 'just-added', 'last', 'gone'],
+    'models.json is the provider’s order; only a row the sidecar alone knows is parked at the end')
+  assert.equal(models[0].tools, true, 'the sidecar still supplies the capabilities Pi’s schema cannot hold')
+  assert.equal(models[1].enabled, true, 'a model upstream added is selectable')
+  assert.equal(models[2].enabled, false, 'a sidecar disable stays on the row in its own place')
+  assert.equal(models[3].enabled, false)
 })
 
 test('ProviderStore.list reads desktop sidecars, auth credentials, and command keys accurately across many providers', t => {

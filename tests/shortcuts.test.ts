@@ -16,7 +16,8 @@ import {
   keysFor,
   matchesAnyShortcut,
   matchesShortcutSearch,
-  serializeChords
+  serializeChords,
+  withChordHint
 } from '../src/renderer/src/lib/shortcuts'
 import { translate } from '../src/renderer/src/lib/i18n'
 
@@ -329,4 +330,26 @@ test('ShortcutsList restores focus within the row after removing a chord or rese
   assert.match(source, /const focusShortcutRow = useCallback\(/)
   assert.match(source, /focusShortcutRow\(entry\.id, slotIndex\)/)
   assert.match(source, /focusShortcutRow\(id\)/)
+})
+
+test('withChordHint formats macOS glyphs when given darwin platform and FileViewer ignores Shift+Ctrl+F', () => {
+  assert.equal(withChordHint('New chat', 'new-chat', undefined, 'darwin'), 'New chat (⌘ + N)')
+  assert.equal(
+    withChordHint('Commands', 'open-commands', undefined, 'darwin'),
+    'Commands (⌘ + ⌥ + K)'
+  )
+  assert.equal(withChordHint('New chat', 'new-chat', undefined, 'win32'), 'New chat (Ctrl + N)')
+  assert.equal(withChordHint('New chat', 'new-chat', { 'new-chat': [] }, 'darwin'), 'New chat')
+
+  const menuBar = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/AppMenuBar.tsx'), 'utf8')
+  assert.match(
+    menuBar,
+    /withChordHint\(sidebarOpen \? t\('Hide sidebar'\) : t\('Show sidebar'\), 'toggle-sidebar', shortcutBindings, platform\)/
+  )
+
+  const fileViewer = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/FileViewer.tsx'), 'utf8')
+  assert.match(
+    fileViewer,
+    /\(event\.ctrlKey \|\| event\.metaKey\) &&[\s\S]{0,60}!event\.altKey &&[\s\S]{0,60}!event\.shiftKey &&[\s\S]{0,60}event\.key\.toLowerCase\(\) === 'f'/
+  )
 })

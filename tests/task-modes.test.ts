@@ -1803,6 +1803,9 @@ test('desktop_schedule creates a task through the app bridge and reports the row
   process.env.PI_DESKTOP_SCHEDULE_BRIDGE_CWD = 'E:/alpha'
   try {
     const f = fixture()
+    assert.equal(process.env.PI_DESKTOP_SCHEDULE_BRIDGE_URL, undefined, 'schedule bridge URL must be scrubbed from process.env at load')
+    assert.equal(process.env.PI_DESKTOP_SCHEDULE_BRIDGE_TOKEN, undefined, 'schedule bridge token must be scrubbed from process.env at load')
+    assert.equal(process.env.PI_DESKTOP_SCHEDULE_BRIDGE_CWD, undefined, 'schedule bridge cwd must be scrubbed from process.env at load')
     f.emit('session_start')
     assert.ok(f.active().includes('desktop_schedule'), 'a working mode lost the scheduling tool')
     const result = await f.schedule({

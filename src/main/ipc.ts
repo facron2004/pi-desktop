@@ -9,6 +9,7 @@ import {
   mintSideDraftKey
 } from '@shared/types'
 import { MAX_FILE_BYTES, READ_FILE_FLAGS, readBoundedFile, readBoundedHandle } from './file-text'
+import { htmlPreviews } from './html-preview'
 import { searchWorkspaceText } from './text-search'
 import { contextMessageRecords, contextSnapshot } from './session-context'
 import { randomUUID } from 'node:crypto'
@@ -3499,6 +3500,22 @@ export function registerIpc(context: IpcContext): void {
   ipcMain.handle('fs:fileSize', (_event, file: string): Promise<number | null> =>
     fileSizeForViewer(context, file)
   )
+
+  /**
+   * The address an HTML file is previewed from, for the Files viewer's page.
+   *
+   * The read is the viewer's own — the same workspace door, the same external
+   * door, the same refusals — so a path that would not render as source cannot
+   * render as a page either. The bytes stay here and the address names nothing
+   * on disk, which is what keeps a preview from becoming a way to read a second
+   * file: `pi-preview:` answers for registered documents only.
+   */
+  ipcMain.handle('fs:previewUrl', async (_event, file: unknown): Promise<string | null> => {
+    if (typeof file !== 'string' || !file) return null
+    const result = await readFileForViewerResult(context, file)
+    if (!result.ok || result.file.language !== 'html') return null
+    return htmlPreviews.register(result.file)
+  })
 
   /**
    * The file viewer's own door to the system: open the file it is showing.

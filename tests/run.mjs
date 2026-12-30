@@ -333,6 +333,7 @@ const suites = [
   'goal-elapsed-row-wave38.test.ts',
   'failure-notice-wave39.test.ts',
   'usage-page-wave40.test.ts',
+  'html-preview.test.ts',
   'panel-maximize-transition.test.ts',
   'test-retry.test.ts',
   'cache-controls.test.ts'

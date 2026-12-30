@@ -1,16 +1,21 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
   clearSessionCache,
+  configureSessionIndexSnapshot,
+  configureUsageIndex,
   encodeWorkspaceDir,
   findWorkspaceSessionDir,
+  flushSessionIndexSnapshot,
+  flushUsageIndex,
   getAggregatedUsage,
   getSessionCacheSize,
   listSessions,
   pathsEqual,
+  resolveSessionRoot,
   searchSessions
 } from '../src/main/sessions'
 
@@ -366,4 +371,157 @@ test('flat custom session directories are listed, filtered by cwd, searched, and
   const usage = await getAggregatedUsage(flatRoot)
   assert.equal(usage.allTime.tokens.totalTokens, 30)
   assert.equal(usage.allTime.conversationsCount, 2)
+})
+
+test('resolveSessionRoot honors PI_CODING_AGENT_DIR and its settings.json while keeping PI_CODING_AGENT_SESSION_DIR first', (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'pi-agent-dir-root-'))
+  const agentA = path.join(dir, 'agent-a')
+  const agentB = path.join(dir, 'agent-b')
+  const customFromSettings = path.join(dir, 'custom-from-settings')
+  const explicitSessionDir = path.join(dir, 'explicit-sessions')
+  mkdirSync(agentA, { recursive: true })
+  mkdirSync(agentB, { recursive: true })
+  writeFileSync(path.join(agentB, 'settings.json'), JSON.stringify({ sessionDir: customFromSettings }), 'utf8')
+
+  const prevSessionDir = process.env.PI_CODING_AGENT_SESSION_DIR
+  const prevAgentDir = process.env.PI_CODING_AGENT_DIR
+  t.after(() => {
+    if (prevSessionDir === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+    else process.env.PI_CODING_AGENT_SESSION_DIR = prevSessionDir
+    if (prevAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = prevAgentDir
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  delete process.env.PI_CODING_AGENT_SESSION_DIR
+  process.env.PI_CODING_AGENT_DIR = agentA
+  assert.equal(resolveSessionRoot(), path.join(agentA, 'sessions'))
+
+  process.env.PI_CODING_AGENT_DIR = agentB
+  assert.equal(resolveSessionRoot(), customFromSettings)
+
+  process.env.PI_CODING_AGENT_SESSION_DIR = explicitSessionDir
+  assert.equal(resolveSessionRoot(), explicitSessionDir)
+})
+
+test('appendSessionMeta populates preview when the first user message appends to a header-only session', async (t) => {
+  clearSessionCache()
+  const parent = mkdtempSync(path.join(tmpdir(), 'pi-append-preview-'))
+  const sessionRoot = path.join(parent, 'sessions')
+  const ws = path.join(parent, 'workspace')
+  const wsSessionDir = path.join(sessionRoot, encodeWorkspaceDir(ws))
+  mkdirSync(ws, { recursive: true })
+  mkdirSync(wsSessionDir, { recursive: true })
+  t.after(() => {
+    clearSessionCache()
+    rmSync(parent, { recursive: true, force: true })
+  })
+
+  const file = path.join(wsSessionDir, 'chat.jsonl')
+  writeFileSync(
+    file,
+    JSON.stringify({ type: 'session', version: 3, id: 'header-only', cwd: ws, timestamp: '2026-01-01T00:00:00.000Z' }) + '\n',
+    'utf8'
+  )
+
+  const initial = await listSessions(ws, sessionRoot)
+  assert.equal(initial.length, 1)
+  assert.equal(initial[0].preview, '')
+  assert.equal(initial[0].messageCount, 0)
+
+  // Append first user prompt -> appendSessionMeta fast path should populate preview.
+  appendFileSync(
+    file,
+    JSON.stringify({
+      type: 'message',
+      id: 'u1',
+      parentId: null,
+      timestamp: '2026-01-01T00:00:01.000Z',
+      message: { role: 'user', content: 'First   prompt\nwith   spaces' }
+    }) + '\n',
+    'utf8'
+  )
+  const afterFirst = await listSessions(ws, sessionRoot)
+  assert.equal(afterFirst[0].preview, 'First prompt with spaces')
+  assert.equal(afterFirst[0].messageCount, 1)
+
+  // Appending a second user prompt must keep the first prompt's preview.
+  appendFileSync(
+    file,
+    JSON.stringify({
+      type: 'message',
+      id: 'u2',
+      parentId: 'u1',
+      timestamp: '2026-01-01T00:00:02.000Z',
+      message: { role: 'user', content: 'Second prompt' }
+    }) + '\n',
+    'utf8'
+  )
+  const afterSecond = await listSessions(ws, sessionRoot)
+  assert.equal(afterSecond[0].preview, 'First prompt with spaces')
+  assert.equal(afterSecond[0].messageCount, 2)
+})
+
+test('concurrent session index and usage index flushes serialize cleanly without leaving temp files or dropping mutations', async (t) => {
+  clearSessionCache()
+  const parent = mkdtempSync(path.join(tmpdir(), 'pi-index-concurrent-'))
+  const sessionRoot = path.join(parent, 'sessions')
+  const indexDir = path.join(parent, 'indexes')
+  const sessionIndexFile = path.join(indexDir, 'session-index.json')
+  const usageIndexFile = path.join(indexDir, 'usage-index.json')
+  const ws = path.join(parent, 'workspace')
+  const wsSessionDir = path.join(sessionRoot, encodeWorkspaceDir(ws))
+  mkdirSync(ws, { recursive: true })
+  mkdirSync(wsSessionDir, { recursive: true })
+  mkdirSync(indexDir, { recursive: true })
+
+  const prevSessionDir = process.env.PI_CODING_AGENT_SESSION_DIR
+  process.env.PI_CODING_AGENT_SESSION_DIR = sessionRoot
+  configureSessionIndexSnapshot(sessionIndexFile)
+  configureUsageIndex(usageIndexFile)
+  t.after(async () => {
+    await flushSessionIndexSnapshot()
+    await flushUsageIndex()
+    configureSessionIndexSnapshot(null)
+    configureUsageIndex(null)
+    if (prevSessionDir === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+    else process.env.PI_CODING_AGENT_SESSION_DIR = prevSessionDir
+    clearSessionCache()
+    rmSync(parent, { recursive: true, force: true })
+  })
+
+  const makeFile = (name: string, prompt: string, tokens: number) => {
+    writeFileSync(
+      path.join(wsSessionDir, name),
+      [
+        JSON.stringify({ type: 'session', version: 3, id: name, cwd: ws, timestamp: '2026-01-01T00:00:00.000Z' }),
+        JSON.stringify({ type: 'message', id: 'u1', parentId: null, timestamp: '2026-01-01T00:00:01.000Z', message: { role: 'user', content: prompt } }),
+        JSON.stringify({ type: 'message', id: 'a1', parentId: 'u1', timestamp: '2026-01-01T00:00:02.000Z', message: { role: 'assistant', model: 'm', content: 'ok', usage: { input: tokens, totalTokens: tokens } } })
+      ].join('\n') + '\n',
+      'utf8'
+    )
+  }
+
+  makeFile('first.jsonl', 'alpha', 10)
+  await listSessions(ws, sessionRoot)
+  await getAggregatedUsage(sessionRoot)
+
+  // Fire concurrent flushes while adding a second session mid-flight.
+  const firstFlush = Promise.all([flushSessionIndexSnapshot(), flushUsageIndex()])
+  makeFile('second.jsonl', 'beta', 20)
+  await listSessions(ws, sessionRoot)
+  await getAggregatedUsage(sessionRoot)
+  const secondFlush = Promise.all([flushSessionIndexSnapshot(), flushUsageIndex()])
+  await Promise.all([firstFlush, secondFlush])
+
+  // Both snapshots must be valid JSON containing both entries, with zero leaked .tmp files.
+  const savedSessions = JSON.parse(readFileSync(sessionIndexFile, 'utf8')) as { entries: Array<{ meta: { id: string } }> }
+  assert.deepEqual(savedSessions.entries.map((e) => e.meta.id).sort(), ['first.jsonl', 'second.jsonl'])
+  const savedUsage = JSON.parse(readFileSync(usageIndexFile, 'utf8')) as { entries: unknown[] }
+  assert.equal(savedUsage.entries.length, 2)
+  assert.deepEqual(
+    readdirSync(indexDir).filter((name) => name.endsWith('.tmp')),
+    [],
+    'no temporary files should remain after concurrent saves'
+  )
 })

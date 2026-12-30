@@ -248,6 +248,7 @@ export function createWecomAdapter(
       })
       transport.onMessage(handleFrame)
       transport.onClose(() => {
+        clearSettleTimer()
         clearHeartbeat()
         closed()
       })
@@ -265,10 +266,18 @@ export function createWecomAdapter(
         clearSettleTimer()
         settleTimer = setTimeout(() => {
           settleTimer = undefined
-          if (stopped || current.state !== 'connecting') return
+          if (stopped || socket !== transport || current.state !== 'connecting') return
           const message = 'The WeCom connection did not complete its handshake.'
           current = { state: 'error', error: message }
           context.onState('error', message)
+          // Close the stalled socket and unwind `closedPromise` so the
+          // reconnect backoff loop runs instead of wedging permanently.
+          try {
+            transport.close()
+          } catch (error) {
+            logError(channelId, error)
+          }
+          closed()
         }, CONNECT_TIMEOUT_MS)
         settleTimer.unref?.()
         transport.send(JSON.stringify({
@@ -284,6 +293,8 @@ export function createWecomAdapter(
         } catch {
           /* already gone */
         }
+      } finally {
+        clearSettleTimer()
       }
       if (stopped) return
       const wasStable = openedAt > 0 && Date.now() - openedAt >= RECONNECT_STABLE_MS
@@ -296,6 +307,12 @@ export function createWecomAdapter(
         context.onState('connecting')
       }
       if (!(await waitInterruptible(delay))) return
+      if (current.state !== 'connecting') {
+        // Reset before the next attempt so a retry after an error state runs
+        // with `current.state === 'connecting'` and its handshake timeout stays active.
+        current = { state: 'connecting' }
+        context.onState('connecting')
+      }
     }
   }
 

@@ -83,23 +83,61 @@ export function modelsFromProfiles(profiles: ProviderProfile[]): ModelInfo[] {
   return models
 }
 
-/** Keep Pi's order and metadata, then append newly saved models it has not loaded yet. */
+/** `provider/id`, the one key a model is known by everywhere. Empty when unusable. */
+function modelSpecKey(model: { provider?: string; id?: string }): string {
+  return model.id && model.provider ? `${model.provider}/${model.id}` : ''
+}
+
+/**
+ * The picker's list: Pi's live models plus the saved catalog, in one order.
+ *
+ * Pi's list decides which providers exist and in what order they are grouped.
+ * Inside a provider the **saved catalog wins**, because that is the order the
+ * provider itself publishes — the order this app wrote down the last time it
+ * read upstream. Pi's process keeps the model list it loaded at launch, so
+ * without that, every model the upstream gained since then was appended behind
+ * the rows Pi already knew: the newest models sat at the very bottom of the
+ * list instead of in their own place in the provider's order. A model the
+ * catalog has never seen keeps Pi's place for it, after the known rows of its
+ * provider, because the catalog cannot say where upstream puts it.
+ */
 export function selectableModels(
   runtimeModels: ModelInfo[],
   catalogModels: ModelInfo[],
   disabledModelSpecs: string[]
 ): ModelInfo[] {
   const disabled = new Set(disabledModelSpecs)
-  const seen = new Set<string>()
-  const models: ModelInfo[] = []
-  for (const model of [...runtimeModels, ...catalogModels]) {
-    if (!model.id || !model.provider) continue
-    const key = `${model.provider}/${model.id}`
-    if (seen.has(key) || disabled.has(key)) continue
-    seen.add(key)
-    models.push(model)
+  // First appearance is the position: a catalog repeats a model only by accident.
+  const published = new Map<string, number>()
+  for (const model of catalogModels) {
+    const key = modelSpecKey(model)
+    if (key && !published.has(key)) published.set(key, published.size)
   }
-  return models
+  const groups = new Map<string, ModelInfo[]>()
+  const seen = new Set<string>()
+  const collect = (models: readonly ModelInfo[]): void => {
+    for (const model of models) {
+      const key = modelSpecKey(model)
+      if (!key || seen.has(key) || disabled.has(key)) continue
+      seen.add(key)
+      const group = groups.get(model.provider)
+      if (group) group.push(model)
+      else groups.set(model.provider, [model])
+    }
+  }
+  collect(runtimeModels)
+  collect(catalogModels)
+  return [...groups.values()].flatMap((group) =>
+    group
+      // A stable sort: two rows the catalog does not know keep Pi's order between them.
+      .map((model, index) => ({
+        model,
+        index,
+        place: published.get(modelSpecKey(model)) ?? Number.POSITIVE_INFINITY
+      }))
+      .sort((left, right) => (left.place === right.place ? left.index - right.index : left.place - right.place))
+      .map(({ model }) => model)
+  )
 }
 
 /**

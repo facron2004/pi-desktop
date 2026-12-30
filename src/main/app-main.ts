@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, session, shell, webContents } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, protocol, session, shell, webContents } from 'electron'
 import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync } from 'node:fs'
 import { readdir, rm, unlink } from 'node:fs/promises'
@@ -74,6 +74,11 @@ import {
 } from './webview-policy'
 import { folderKey } from './folder-key'
 import {
+  htmlPreviews,
+  installHtmlPreviewProtocol,
+  registerHtmlPreviewScheme
+} from './html-preview'
+import {
   APP_USER_DATA_NAME,
   isProjectlessPath,
   isolateUserDataEnvironment,
@@ -84,6 +89,12 @@ import {
 import { flushSessionTimingStoreSync } from './session-timing'
 
 const isMac = process.platform === 'darwin'
+
+// The address the Files viewer previews an HTML file from. Electron wants a
+// privileged scheme declared before `app` is ready — later, and a frame loading
+// the address is refused as an unknown scheme — so this is module work, not a
+// step of `start()`.
+registerHtmlPreviewScheme(protocol)
 
 /**
  * stdout/stderr are pipes when a parent is reading them. If that parent goes
@@ -1111,6 +1122,9 @@ async function start(): Promise<void> {
   // "Pi Desktop" instead of Electron's default "electron.app.Pi Desktop".
   registerNotificationIdentity()
   installSessionPermissionPolicies()
+  // The Files viewer's HTML preview is a document of the app's own scheme: the
+  // app session answers for it, and nothing else does.
+  installHtmlPreviewProtocol(htmlPreviews, session.defaultSession.protocol)
   void cleanupOrphanedScratchFiles()
   // The private data folder is restricted before anything is read from it.
   // A folder that cannot be restricted is a folder this app must not use.

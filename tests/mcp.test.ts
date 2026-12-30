@@ -380,3 +380,37 @@ test('untrusted project .pi/mcp.json is neither loaded nor mutated, and escaping
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('sanitizeArgs redacts embedded URLs in flags/env vars, non-Bearer headers, and chains redactions', () => {
+  const args = [
+    '--url=https://admin:topSecret@mcp.example.com/sse',
+    '--endpoint=https://mcp.example.com/v1?api_key=sk_live_secret123&mode=fast',
+    'DATABASE_URL=postgres://user:dbPass99@db.internal:5432/app',
+    '-H',
+    'X-Api-Key: sk-header-secret-999',
+    '--header=Authorization: Basic dXNlcjpwYXNz',
+    'Cookie: theme=dark; session_id=secretCookieVal',
+    'Server=db;Url=https://u:p1@host/x;Pwd=p2;',
+    'Content-Type: application/json'
+  ]
+  const out = sanitizeArgs(args)!
+  assert.equal(out[0], '--url=https://admin:***@mcp.example.com/sse')
+  assert.equal(out[1], '--endpoint=https://mcp.example.com/v1?api_key=***&mode=fast')
+  assert.equal(out[2], 'DATABASE_URL=postgres://user:***@db.internal:5432/app')
+  assert.equal(out[4], 'X-Api-Key: ***')
+  assert.equal(out[5], '--header=Authorization: ***')
+  assert.equal(out[6], 'Cookie: ***')
+  assert.equal(out[7], 'Server=db;Url=https://u:***@host/x;Pwd=***;')
+  assert.equal(out[8], 'Content-Type: application/json')
+
+  const joined = JSON.stringify(out)
+  for (const secret of ['topSecret', 'sk_live_secret123', 'dbPass99', 'sk-header-secret-999', 'dXNlcjpwYXNz', 'secretCookieVal', 'p1', 'p2']) {
+    assert.equal(joined.includes(secret), false, `secret leaked in sanitizeArgs: ${secret}`)
+  }
+
+  // Non-Bearer quoted headers in sanitizeCommand are also redacted while keeping Bearer format.
+  assert.equal(
+    sanitizeCommand('curl -H "X-Api-Key: sk-cmd-secret" -H "Authorization: Bearer tok_1234567890" https://mcp.example.com/sse'),
+    'curl -H "X-Api-Key: ***" -H "Authorization: Bearer ***" https://mcp.example.com/sse'
+  )
+})

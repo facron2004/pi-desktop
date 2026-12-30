@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -207,4 +207,11 @@ test('an ambiguous short object id is reported unavailable for the process fallb
   const statsAfter = getGitObjectStats()
   assert.equal(statsAfter.fallbacks - statsBefore.fallbacks, 1, 'the ambiguous read was not counted as a fallback')
   assert.equal(statsAfter.misses - statsBefore.misses, 0, 'the ambiguous read was counted as a miss')
+})
+
+test('git-objects guards child.stdin errors and bounds pending requests with a per-request timeout', () => {
+  const src = readFileSync(path.resolve(process.cwd(), 'src/main/git-objects.ts'), 'utf8')
+  assert.match(src, /const REPLY_TIMEOUT_MS = 10_000/)
+  assert.match(src, /child\.stdin\.on\('error',\s*\(\)\s*=>\s*stopHelper\(helper\)\)/)
+  assert.match(src, /stopHelper\(helper,\s*'the helper timed out'\)/)
 })

@@ -1068,7 +1068,8 @@ test('reference chip lifecycle, failed-send preservation, live/hydrated sideRefs
     }
   })
   const users = useAppStore.getState().threads[sideKey]?.items.filter((i): i is UserItem => i.kind === 'user') ?? []
-  assert.equal(users[1]?.sideRefs?.[0].id, 'sref-retro')
+  const secondUser = users.find((u) => u.text === 'Second question')
+  assert.equal(secondUser?.sideRefs?.[0].id, 'sref-retro')
 
   // Replay hydration + mergeHydratedItems preserve sideRefs
   const replayed = itemsFromMessages([

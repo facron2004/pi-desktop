@@ -179,4 +179,17 @@ test('ModelPicker and SidebarTip tear down the hover card whenever the picker or
   assert.match(sidebarTip, /addEventListener\('blur', onWindowBlur\)/)
   assert.match(sidebarTip, /addEventListener\('mouseleave', onDocumentMouseLeave\)/)
   assert.match(sidebarTip, /if \(!anchor\.isConnected\) return null/)
+  // SidebarTip observes panel size changes so growing PR/update cards reposition
+  assert.match(sidebarTip, /new ResizeObserver\(place\)/)
+  assert.match(sidebarTip, /observer\?\.observe\(panel\)/)
+  assert.match(sidebarTip, /observer\?\.disconnect\(\)/)
+
+  // ConversationMenu safe-triangle bridge handles left-flipped flyouts too
+  const conversationMenu = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/ConversationMenu.tsx'),
+    'utf8'
+  )
+  assert.match(conversationMenu, /const openedLeft = panelRect\.right <= triggerRect\.left/)
+  assert.match(conversationMenu, /const edgeX = openedLeft \? panelRect\.right : panelRect\.left/)
+  assert.match(conversationMenu, /if \(openedLeft \? from\.x <= edgeX : from\.x >= edgeX\)/)
 })

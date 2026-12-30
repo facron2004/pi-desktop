@@ -489,6 +489,7 @@ const bridge: PiDesktopBridge = {
     list: (dir: string): Promise<FileListResult> => ipcRenderer.invoke('fs:list', dir),
     read: (file: string): Promise<FileReadResult> => ipcRenderer.invoke('fs:read', file),
     fileSize: (file: string): Promise<number | null> => ipcRenderer.invoke('fs:fileSize', file),
+    previewUrl: (file: string): Promise<string | null> => ipcRenderer.invoke('fs:previewUrl', file),
     openWithDefaultApp: (file: string): Promise<string> =>
       ipcRenderer.invoke('fs:openWithDefaultApp', file),
     search: (query: string, limit?: number, scope?: FileSearchScope): Promise<FileSearchResult> =>

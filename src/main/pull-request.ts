@@ -587,6 +587,67 @@ function pullRequestPage(raw: unknown): string | undefined {
   return url
 }
 
+/** Key URL probe holds by URL hostname so one bad/unauthenticated host cannot poison others or checkouts. */
+function urlProbeHoldKey(url: string): string {
+  try {
+    return `url-host:${new URL(url).hostname.toLowerCase()}`
+  } catch {
+    return `url-host:${url.toLowerCase()}`
+  }
+}
+
+function holdUrlProbe(
+  runGh: GhRunner,
+  hostKey: string,
+  reason: ProbeHold['reason'],
+  error?: string
+): void {
+  // Only `gh-missing` is machine-wide for arbitrary URL probes; auth/repo/transient
+  // errors belong to that URL's host, never to other hosts or local checkouts.
+  const key = reason === 'gh-missing' ? 'machine' : hostKey
+  holdsFor(runGh).set(key, {
+    until: Date.now() + (reason === 'error' ? PROBE_TRANSIENT_HOLD_MS : PROBE_HOLD_MS),
+    reason,
+    ...(error ? { error } : {})
+  })
+}
+
+function heldUrlProbe(runGh: GhRunner, hostKey: string): GitPullRequestReading | undefined {
+  const holds = holdsFor(runGh)
+  const now = Date.now()
+  const machine = holds.get('machine')
+  if (machine) {
+    if (machine.until <= now) {
+      holds.delete('machine')
+    } else if (machine.reason === 'gh-missing') {
+      return {
+        status: 'unavailable',
+        reason: machine.reason,
+        ...(machine.error ? { error: machine.error } : {}),
+        readAt: now
+      }
+    }
+  }
+  const hostHold = holds.get(hostKey)
+  if (hostHold) {
+    if (hostHold.until <= now) {
+      holds.delete(hostKey)
+    } else {
+      return {
+        status: 'unavailable',
+        reason: hostHold.reason,
+        ...(hostHold.error ? { error: hostHold.error } : {}),
+        readAt: now
+      }
+    }
+  }
+  return undefined
+}
+
+function releaseUrlProbeHold(runGh: GhRunner, hostKey: string): void {
+  holdsFor(runGh).delete(hostKey)
+}
+
 function readOnePullRequestUrl(
   url: string,
   cwd: string,
@@ -595,10 +656,9 @@ function readOnePullRequestUrl(
   const key = process.platform === 'win32' ? url.toLowerCase() : url
   const existing = urlInFlight.get(key)
   if (existing) return existing
+  const hostKey = urlProbeHoldKey(url)
   const task = (async (): Promise<GitPullRequestReading> => {
-    // The machine's own answer (no CLI, not signed in) is the same for a page as
-    // it is for a branch.
-    const held = heldProbe(runGh, cwd)
+    const held = heldUrlProbe(runGh, hostKey)
     if (held) return held
     try {
       const { stdout } = await runGh(['pr', 'view', url, '--json', GH_PR_COUNT_FIELDS], {
@@ -610,7 +670,7 @@ function readOnePullRequestUrl(
       })
       const pullRequest = parsePullRequestJson(stdout)
       if (!pullRequest) {
-        holdProbe(runGh, cwd, 'error', 'The GitHub CLI answered something unexpected.')
+        holdUrlProbe(runGh, hostKey, 'error', 'The GitHub CLI answered something unexpected.')
         return {
           status: 'unavailable',
           reason: 'error',
@@ -618,13 +678,17 @@ function readOnePullRequestUrl(
           readAt: Date.now()
         }
       }
+      releaseUrlProbeHold(runGh, hostKey)
       return { status: 'found', pullRequest, readAt: Date.now() }
     } catch (error) {
       const failure = error as GhFailure
       const stderr = typeof failure?.stderr === 'string' ? failure.stderr : ''
-      if (isNoPullRequestError(stderr)) return { status: 'none', readAt: Date.now() }
+      if (isNoPullRequestError(stderr)) {
+        releaseUrlProbeHold(runGh, hostKey)
+        return { status: 'none', readAt: Date.now() }
+      }
       const classified = classifyPullRequestFailure(error)
-      holdProbe(runGh, cwd, classified.reason, classified.error)
+      holdUrlProbe(runGh, hostKey, classified.reason, classified.error)
       return { status: 'unavailable', ...classified, readAt: Date.now() }
     }
   })().finally(() => {

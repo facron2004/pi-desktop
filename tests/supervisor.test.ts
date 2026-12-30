@@ -16,7 +16,7 @@ import type {
   RuntimeStatus
 } from '@shared/types'
 import { AutoTitleService } from '../src/main/auto-title'
-import { SessionSupervisor, MAX_IDLE_RUNTIMES, type ManagedSessionRuntime } from '../src/main/pi/supervisor'
+import { SessionFileLockError, SessionSupervisor, MAX_IDLE_RUNTIMES, type ManagedSessionRuntime } from '../src/main/pi/supervisor'
 import { PiRpcClient, PiRpcCommandError } from '../src/main/pi/rpc-client'
 import { InterprocessCwdGate } from '../src/main/pi/cwd-gate'
 import { properLockfile } from '../src/main/proper-lockfile'
@@ -2583,4 +2583,190 @@ test('a send that joins a warming new chat binds it once, after that start settl
   assert.equal(runtime.starts, 1, 'the send started a second process next to the warming one')
   assert.deepEqual(rekeys, [{ from: 'draft:9', to: 'C:/sessions/joined.jsonl' }],
     'the joined start did not bind the chat exactly once')
+})
+
+test('acquireSessionFileLock coalesces same-owner calls, rejects different owners, and releases if stopped mid-lock', async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'pi-supervisor-lock-race-'))
+  const fileA = path.join(dir, 'session-a.jsonl')
+  const fileB = path.join(dir, 'session-b.jsonl')
+  writeFileSync(fileA, '{"type":"session"}\n', 'utf8')
+  writeFileSync(fileB, '{"type":"session"}\n', 'utf8')
+
+  const runtimeA = new FakeRuntime()
+  runtimeA.boundFile = fileA
+  const runtimeB = new FakeRuntime()
+  runtimeB.boundFile = fileB
+  const supervisor = supervisorOf([runtimeA, runtimeB])
+  t.after(async () => {
+    await supervisor.stop()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  // Prewarm draft A so fileA is announced (not yet locked).
+  assert.deepEqual(await supervisor.ensure({ sessionKey: 'draft:a', cwd: dir, prewarm: true }), { ok: true })
+  const originalLock = properLockfile.lock.bind(properLockfile)
+  const firstEntered = Promise.withResolvers<void>()
+  const releaseFirst = Promise.withResolvers<void>()
+  let lockCallsForA = 0
+  let releasedForB = 0
+  const bEntered = Promise.withResolvers<void>()
+  const releaseB = Promise.withResolvers<void>()
+
+  t.mock.method(properLockfile, 'lock', async (target: string, options?: Parameters<typeof originalLock>[1]) => {
+    if (target.toLowerCase() === fileA.replace(/\\/g, '/').toLowerCase()) {
+      lockCallsForA += 1
+      firstEntered.resolve()
+      await releaseFirst.promise
+      return originalLock(target, options)
+    }
+    if (target.toLowerCase() === fileB.replace(/\\/g, '/').toLowerCase()) {
+      bEntered.resolve()
+      await releaseB.promise
+      const release = await originalLock(target, options)
+      return async () => {
+        releasedForB += 1
+        return release()
+      }
+    }
+    return originalLock(target, options)
+  })
+
+  // Concurrent same-owner prompt + ensure on prewarmed draft A coalesce onto one properLockfile.lock call.
+  const promptA = supervisor.request('draft:a', 'prompt', { message: 'hi' })
+  await firstEntered.promise
+  const ensureA = supervisor.ensure({ sessionKey: 'draft:a', cwd: dir })
+  // A different owner trying to mutate fileA while the lock is in flight is immediately rejected.
+  await assert.rejects(
+    supervisor.withSessionFileMutation(fileA, async () => 'nope'),
+    SessionFileLockError
+  )
+  releaseFirst.resolve()
+  await Promise.all([promptA, ensureA])
+  assert.equal(lockCallsForA, 1, 'same-owner concurrent lock acquisitions must coalesce')
+  assert.equal(supervisor.has(fileA), true, 'live session must not be killed by same-owner ELOCKED')
+
+  // Stopping while dispatchRequest awaits properLockfile.lock must immediately release the lock on completion.
+  assert.deepEqual(await supervisor.ensure({ sessionKey: 'draft:b', cwd: dir, prewarm: true }), { ok: true })
+  const promptB = supervisor.request('draft:b', 'prompt', { message: 'race stop' })
+  await bEntered.promise
+  const stoppingB = supervisor.stop('draft:b')
+  releaseB.resolve()
+  await assert.rejects(promptB, /not running|shutting down/i)
+  await stoppingB
+  assert.equal(releasedForB, 1, 'lock acquired during stop must be released immediately')
+  // Confirm the file is no longer locked on disk.
+  const probe = await supervisor.withSessionFileMutation(fileB, async () => 'unlocked')
+  assert.equal(probe, 'unlocked')
+})
+
+test('claimReadyStandby registers in starting so concurrent ensure waits and mid-bind stop aborts cleanly', async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'pi-standby-claim-race-'))
+  const file1 = path.join(dir, 'standby-1.jsonl')
+  const file2 = path.join(dir, 'standby-2.jsonl')
+  writeFileSync(file1, '{"type":"session"}\n', 'utf8')
+  writeFileSync(file2, '{"type":"session"}\n', 'utf8')
+
+  const r1 = new FakeRuntime()
+  r1.boundFile = file1
+  const r2 = new FakeRuntime()
+  r2.boundFile = file2
+  const supervisor = supervisorOf([r1, r2])
+  t.after(async () => {
+    await supervisor.stop()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  const originalLock = properLockfile.lock.bind(properLockfile)
+  const gate1Entered = Promise.withResolvers<void>()
+  const gate1Release = Promise.withResolvers<void>()
+  const gate2Entered = Promise.withResolvers<void>()
+  const gate2Release = Promise.withResolvers<void>()
+  t.mock.method(properLockfile, 'lock', async (target: string, options?: Parameters<typeof originalLock>[1]) => {
+    if (target.toLowerCase() === file1.replace(/\\/g, '/').toLowerCase()) {
+      gate1Entered.resolve()
+      await gate1Release.promise
+    } else if (target.toLowerCase() === file2.replace(/\\/g, '/').toLowerCase()) {
+      gate2Entered.resolve()
+      await gate2Release.promise
+    }
+    return originalLock(target, options)
+  })
+
+  // Case 1: Concurrent ensure() must wait until claimReadyStandby finishes bindFile.
+  assert.equal(supervisor.prebootStandby({ cwd: dir }), true)
+  assert.equal(await supervisor.waitForStandby(), true)
+  const firstClaim = supervisor.ensure({ sessionKey: 'draft:claim-1', cwd: dir })
+  await gate1Entered.promise
+  assert.equal(supervisor.isReadyMatch({ sessionKey: 'draft:claim-1', cwd: dir }), false)
+  let secondSettled = false
+  const secondClaim = supervisor.ensure({ sessionKey: 'draft:claim-1', cwd: dir }).then((res) => {
+    secondSettled = true
+    return res
+  })
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  assert.equal(secondSettled, false, 'concurrent ensure must wait for in-flight claimReadyStandby bindFile')
+  gate1Release.resolve()
+  assert.deepEqual(await firstClaim, { ok: true })
+  assert.deepEqual(await secondClaim, { ok: true })
+  assert.equal(supervisor.has(file1), true)
+
+  // Case 2: stop(id) during claimReadyStandby bindFile suppresses status/events and returns { ok: false }.
+  assert.equal(supervisor.prebootStandby({ cwd: dir }), true)
+  assert.equal(await supervisor.waitForStandby(), true)
+  r2.emit('event', { type: 'extension_ui_request', method: 'setStatus', statusKey: 'pi-desktop-mode', statusText: 'default' } as PiEvent)
+  const statuses: RuntimeStatus[] = []
+  const events: PiEvent[] = []
+  supervisor.on('status', (payload: { ownerId: string; status: RuntimeStatus }) => {
+    if (payload.ownerId === 'draft:claim-2' || payload.ownerId === file2) statuses.push(payload.status)
+  })
+  supervisor.on('event', (payload: { ownerId: string; event: PiEvent }) => {
+    if (payload.ownerId === 'draft:claim-2' || payload.ownerId === file2) events.push(payload.event)
+  })
+
+  const claiming2 = supervisor.ensure({ sessionKey: 'draft:claim-2', cwd: dir })
+  await gate2Entered.promise
+  const stopping2 = supervisor.stop('draft:claim-2')
+  gate2Release.resolve()
+  assert.deepEqual(await claiming2, { ok: false })
+  await stopping2
+  assert.deepEqual(statuses, [], 'stopped standby claim must not emit ready status')
+  assert.deepEqual(events, [], 'stopped standby claim must not replay buffered events')
+  assert.equal(supervisor.has('draft:claim-2'), false)
+  assert.equal(supervisor.has(file2), false)
+})
+
+test('boot retires an errored non-running runtime before spawning a replacement so running and CwdGate do not strand', async () => {
+  const first = new FakeRuntime()
+  const replacement = new FakeRuntime()
+  const supervisor = supervisorOf([first, replacement])
+  try {
+    assert.deepEqual(await supervisor.ensure({ sessionKey: 'A', cwd: 'C:/crash-restart' }), { ok: true })
+    await supervisor.request('A', 'prompt', { message: 'start work' })
+    assert.equal(supervisor.sessionInfo('A')?.running, true)
+
+    const settled: PiEvent[] = []
+    supervisor.on('event', (payload: { ownerId: string; event: PiEvent }) => {
+      if (payload.ownerId === 'A' && payload.event.type === 'agent_settled') settled.push(payload.event)
+    })
+
+    // Simulate transport error where isRunning flips false before child `close` fires processExited.
+    first.running = false
+    first.status = { phase: 'error', cwd: 'C:/crash-restart', error: 'broken pipe' }
+    first.emit('status', first.status, false)
+    assert.deepEqual(settled, [])
+
+    // Rebooting via ensure() before `close` must retire the errored runtime cleanly.
+    assert.deepEqual(await supervisor.ensure({ sessionKey: 'A', cwd: 'C:/crash-restart' }), { ok: true })
+    assert.equal(first.stops >= 1, true)
+    assert.equal(replacement.starts, 1)
+    assert.deepEqual(settled, [{ type: 'agent_settled', aborted: false, crashed: true }])
+    assert.equal(supervisor.sessionInfo('A')?.running, false, 'replacement runtime must not inherit stranded running=true')
+    assert.equal(
+      await supervisor.withCwdLock('C:/crash-restart', async () => 'free'),
+      'free',
+      'CwdGate must be released when the errored runtime is retired'
+    )
+  } finally {
+    await supervisor.stop()
+  }
 })

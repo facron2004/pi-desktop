@@ -92,7 +92,7 @@ test('a long answer cannot push the prompt out of the window', () => {
     { role: 'assistant', content: 'c'.repeat(3_000), timestamp: 4 }
   ] as unknown as AgentMessage[])
   assert.ok(context)
-  assert.match(context, /User: the first prompt/)
+  assert.match(context, /^User: the first prompt\n\nAssistant: /, 'the user prompt must appear BEFORE assistant answers, not after them')
 })
 
 test('the context is bounded and secret-redacted', () => {

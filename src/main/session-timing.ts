@@ -197,8 +197,14 @@ export class SessionTimingStore {
    * rename its (now older) payload over the newer one.
    */
   private saveGeneration = 0
+  /** Bumped on every in-memory state mutation so saves detect concurrent changes. */
+  private mutationGeneration = 0
+  /** Single in-flight async save chain so journal appends and whole rewrites never race. */
+  private inFlightSave: Promise<void> | null = null
   /** Saves whose write is still in flight; the quit flush must cover them. */
   private activeSaves = 0
+  /** True while `applyBatch` is running so nested mutations do not force whole writes. */
+  private applyingBatch = false
   /**
    * The renderer batches applied since the file was last written whole.
    *
@@ -319,6 +325,7 @@ export class SessionTimingStore {
   markFileOriginSeeded(): void {
     if (this.fileOriginSeeded) return
     this.fileOriginSeeded = true
+    this.mutationGeneration += 1
     // A header field, not a session: the journal cannot carry it.
     this.needsWholeWrite = true
     this.scheduleSave()
@@ -341,6 +348,7 @@ export class SessionTimingStore {
       this.fileOriginSeeded = false
     }
     this.timingVersion = version
+    this.mutationGeneration += 1
     // The whole union was started over; the file must say so.
     this.needsWholeWrite = true
     this.pendingBatches = []
@@ -377,6 +385,8 @@ export class SessionTimingStore {
       }
     }
     if (changed) {
+      this.mutationGeneration += 1
+      if (!this.applyingBatch && !this.replaying) this.needsWholeWrite = true
       this.trim()
       this.scheduleSave()
     }
@@ -397,6 +407,8 @@ export class SessionTimingStore {
     entry.record[sample.field][sample.id] = sample.duration
     entry.updatedAt = Date.now()
     this.sessions.set(sample.sessionKey, entry)
+    this.mutationGeneration += 1
+    if (!this.applyingBatch && !this.replaying) this.needsWholeWrite = true
     this.trim()
     this.scheduleSave()
     return true
@@ -417,12 +429,16 @@ export class SessionTimingStore {
       target.updatedAt = Date.now()
       this.sessions.delete(from)
     }
+    this.mutationGeneration += 1
+    if (!this.applyingBatch && !this.replaying) this.needsWholeWrite = true
     this.scheduleSave()
     return true
   }
 
   forget(sessionKey: string): boolean {
     if (!sessionKey || !this.sessions.delete(sessionKey)) return false
+    this.mutationGeneration += 1
+    if (!this.applyingBatch && !this.replaying) this.needsWholeWrite = true
     this.scheduleSave()
     return true
   }
@@ -430,48 +446,57 @@ export class SessionTimingStore {
   /** Apply one renderer batch; every part is optional and validated. */
   applyBatch(batch: unknown): void {
     if (!isPlainObject(batch)) return
-    // Kept as the journal line this batch will become: replaying it on load runs
-    // exactly this code, so a journal entry cannot drift from what it applies.
-    if (!this.replaying) this.pendingBatches.push(batch as Record<string, unknown>)
-    const value = batch as SessionTimingBatch
-    // A batch from another measurement boundary must not merge into this one;
-    // the store starts over before the batch's (current-version) samples land.
-    if (typeof value.modelTimingVersion === 'number') {
-      this.alignTimingVersion(value.modelTimingVersion)
-    }
-    const touched = new Set<string>()
-    if (isPlainObject(value.merge)) for (const key of Object.keys(value.merge)) touched.add(key)
-    let changed = this.mergeRecords(value.merge)
-    if (Array.isArray(value.samples)) {
-      for (const sample of value.samples.slice(0, MAX_BATCH_ENTRIES)) {
-        if (this.applySample(sample)) changed = true
-        if (isPlainObject(sample) && typeof sample.sessionKey === 'string') touched.add(sample.sessionKey)
+    const previousApplying = this.applyingBatch
+    this.applyingBatch = true
+    try {
+      // Kept as the journal line this batch will become: replaying it on load runs
+      // exactly this code, so a journal entry cannot drift from what it applies.
+      if (!this.replaying) {
+        this.pendingBatches.push(batch as Record<string, unknown>)
+        this.mutationGeneration += 1
       }
-    }
-    if (Array.isArray(value.migrate)) {
-      for (const move of value.migrate.slice(0, MAX_BATCH_ENTRIES)) {
-        if (!isPlainObject(move)) continue
-        const from = typeof move.from === 'string' ? move.from : ''
-        const to = typeof move.to === 'string' ? move.to : ''
-        if (this.migrate(from, to)) changed = true
+      const value = batch as SessionTimingBatch
+      // A batch from another measurement boundary must not merge into this one;
+      // the store starts over before the batch's (current-version) samples land.
+      if (typeof value.modelTimingVersion === 'number') {
+        this.alignTimingVersion(value.modelTimingVersion)
       }
-    }
-    if (Array.isArray(value.forget)) {
-      for (const key of value.forget.slice(0, MAX_BATCH_ENTRIES)) {
-        if (typeof key === 'string' && this.forget(key)) changed = true
+      const touched = new Set<string>()
+      if (isPlainObject(value.merge)) for (const key of Object.keys(value.merge)) touched.add(key)
+      let changed = this.mergeRecords(value.merge)
+      if (Array.isArray(value.samples)) {
+        for (const sample of value.samples.slice(0, MAX_BATCH_ENTRIES)) {
+          if (this.applySample(sample)) changed = true
+          if (isPlainObject(sample) && typeof sample.sessionKey === 'string') touched.add(sample.sessionKey)
+        }
       }
+      if (Array.isArray(value.migrate)) {
+        for (const move of value.migrate.slice(0, MAX_BATCH_ENTRIES)) {
+          if (!isPlainObject(move)) continue
+          const from = typeof move.from === 'string' ? move.from : ''
+          const to = typeof move.to === 'string' ? move.to : ''
+          if (this.migrate(from, to)) changed = true
+        }
+      }
+      if (Array.isArray(value.forget)) {
+        for (const key of value.forget.slice(0, MAX_BATCH_ENTRIES)) {
+          if (typeof key === 'string' && this.forget(key)) changed = true
+        }
+      }
+      // The renderer has folded the one-shot `file://` hand-off, so it must not
+      // be offered again; a reply that never came back leaves the flag unset.
+      if (value.confirmOriginImport === true) this.markFileOriginSeeded()
+      // Trim what this batch touched, not the whole union: a chat that reaches the
+      // cap keeps its newest entries and stops growing, so the file and the launch's
+      // transfer stay bounded by 145 × 6 × 128 rather than by the answers ever given.
+      for (const sessionKey of touched) {
+        const entry = this.sessions.get(sessionKey)
+        if (entry) trimRecord(entry.record)
+      }
+      if (changed) this.scheduleSave()
+    } finally {
+      this.applyingBatch = previousApplying
     }
-    // The renderer has folded the one-shot `file://` hand-off, so it must not
-    // be offered again; a reply that never came back leaves the flag unset.
-    if (value.confirmOriginImport === true) this.markFileOriginSeeded()
-    // Trim what this batch touched, not the whole union: a chat that reaches the
-    // cap keeps its newest entries and stops growing, so the file and the launch's
-    // transfer stay bounded by 145 × 6 × 128 rather than by the answers ever given.
-    for (const sessionKey of touched) {
-      const entry = this.sessions.get(sessionKey)
-      if (entry) trimRecord(entry.record)
-    }
-    if (changed) this.scheduleSave()
   }
 
   private trim(): void {
@@ -515,21 +540,52 @@ export class SessionTimingStore {
     ;(this.saveTimer as unknown as { unref?: () => void }).unref?.()
   }
 
+  /** Drop only the exact prefix of `pendingBatches` that was actually flushed. */
+  private dropFlushedBatches(flushed: readonly Record<string, unknown>[]): void {
+    let count = 0
+    while (count < flushed.length && this.pendingBatches[count] === flushed[count]) {
+      count += 1
+    }
+    if (count > 0) this.pendingBatches.splice(0, count)
+  }
+
   async save(): Promise<void> {
+    while (this.inFlightSave) {
+      await this.inFlightSave
+    }
     if (!this.dirty) return
+    const run: Promise<void> = (async (): Promise<void> => {
+      while (this.dirty) {
+        const ok = await this.saveOnce()
+        if (!ok) break
+      }
+    })().finally(() => {
+      if (this.inFlightSave === run) this.inFlightSave = null
+    })
+    this.inFlightSave = run
+    await run
+  }
+
+  private async saveOnce(): Promise<boolean> {
+    if (!this.dirty) return true
     // A batch is a journal line, not a payload: append it and leave the file
     // alone until the header changes, the journal passes its cap, or quit.
     if (!this.needsWholeWrite && this.pendingBatches.length > 0) {
-      const lines = this.pendingBatches.map((batch) => JSON.stringify(batch)).join('\n') + '\n'
-      if (this.journalBytes + Buffer.byteLength(lines, 'utf8') <= MAX_JOURNAL_BYTES) {
+      const flushed = this.pendingBatches.slice()
+      const lines = flushed.map((batch) => JSON.stringify(batch)).join('\n') + '\n'
+      const bytes = Buffer.byteLength(lines, 'utf8')
+      if (this.journalBytes + bytes <= MAX_JOURNAL_BYTES) {
         this.dirty = false
         this.activeSaves += 1
+        const generation = ++this.saveGeneration
         try {
           await mkdir(path.dirname(this.file), { recursive: true })
           await appendFile(this.journalPath, lines, 'utf8')
-          this.journalBytes += Buffer.byteLength(lines, 'utf8')
-          this.pendingBatches = []
-          return
+          if (generation === this.saveGeneration) {
+            this.journalBytes += bytes
+            this.dropFlushedBatches(flushed)
+          }
+          return true
         } catch {
           // A journal that cannot be appended falls back to the whole write.
           this.dirty = true
@@ -541,6 +597,8 @@ export class SessionTimingStore {
     this.dirty = false
     this.activeSaves += 1
     const generation = ++this.saveGeneration
+    const mutationBefore = this.mutationGeneration
+    const flushed = this.pendingBatches.slice()
     const payload = this.payload()
     // Each write gets its own temp path: a debounced save can still be in
     // flight when the quit path flushes, and two writers sharing one temp file
@@ -552,18 +610,29 @@ export class SessionTimingStore {
       if (generation !== this.saveGeneration) {
         // A newer writer owns the file now; this payload is older than it.
         await rm(temp, { force: true })
-        return
+        return true
       }
       await rename(temp, this.file)
-      // The payload is the whole state now: the journal has been folded into it.
-      this.pendingBatches = []
-      this.needsWholeWrite = false
-      this.journalBytes = 0
-      await rm(this.journalPath, { force: true })
+      if (generation !== this.saveGeneration) return true
+      if (this.mutationGeneration === mutationBefore) {
+        // No mutations arrived while this write ran: the payload holds the
+        // whole state and the journal is safe to unlink.
+        this.pendingBatches = []
+        this.needsWholeWrite = false
+        this.journalBytes = 0
+        await rm(this.journalPath, { force: true })
+      } else {
+        // Concurrent mutations landed during writeFile/rename: preserve any
+        // new batches, keep needsWholeWrite/journal intact, and loop to flush.
+        this.dropFlushedBatches(flushed)
+        this.dirty = true
+      }
+      return true
     } catch {
       // A cache that cannot be written is rebuilt from the origins' journals.
       this.dirty = true
       await rm(temp, { force: true }).catch(() => {})
+      return false
     } finally {
       this.activeSaves -= 1
     }

@@ -131,6 +131,7 @@ export const ModelPicker = memo(function ModelPicker({
   const modelTip = useHoverTip<{ title: string; rows: SidebarTipRow[] }>()
   const enterModelTip = modelTip.enter
   const setModel = useAppStore((state) => state.setModel)
+  const refreshModelCatalog = useAppStore((state) => state.refreshModelCatalog)
   const starting = slice.status.phase === 'starting' && !slice.cwdWait
   const models = useMemo(
     () => selectableModels(threadModels, catalogModels, disabledModelSpecs),
@@ -359,6 +360,11 @@ export const ModelPicker = memo(function ModelPicker({
     // Another surface (the keyboard cycle) may have picked a model since the
     // last open; recency is cheap to re-read and belongs to the picker's view.
     setRecency(readModelRecency())
+    // The saved catalog is the order the provider publishes, and it is read off
+    // disk; another tool regenerating that file is how upstream gains models.
+    // Read it again here so a new model shows up in its own place now instead
+    // of landing at the bottom of a catalog this window read at launch.
+    void refreshModelCatalog()
     // `activeIndex` is read at open only. Expanding the list changes it, and
     // re-running on that change would fold "Other models" straight back up.
     // eslint-disable-next-line react-hooks/exhaustive-deps

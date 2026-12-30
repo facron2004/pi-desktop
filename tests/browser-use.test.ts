@@ -673,3 +673,129 @@ test('an in-app browser command the page never answers times out instead of hold
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('waitFor aborts immediately on browser stop/close, waitForLoad unwinds on close, and attached prunes closed tabs', async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'pi-browser-lifecycle-'))
+  const profileDir = path.join(dir, 'browser-use', 'edge-profile')
+  mkdirSync(profileDir, { recursive: true })
+  writeFileSync(path.join(profileDir, 'DevToolsActivePort'), '43199\n/devtools/browser/life\n')
+
+  const socket = new FakeSocket('ws://127.0.0.1:43199/devtools/browser/life')
+  let tabs = [
+    { targetId: 't-1', type: 'page', title: 'Tab 1', url: 'https://example.test/1' },
+    { targetId: 't-2', type: 'page', title: 'Tab 2', url: 'https://example.test/2' }
+  ]
+  const attachCalls: string[] = []
+  let navigateStarted!: () => void
+  const navigatePending = new Promise<void>((resolve) => { navigateStarted = resolve })
+  const attachHandlers = (sock: FakeSocket) => {
+    sock.onSend = (message) => {
+      const id = message.id
+      const method = String(message.method)
+      if (method === 'Target.getTargets') {
+        sock.emit('message', { data: JSON.stringify({ id, result: { targetInfos: tabs } }) })
+        return
+      }
+      if (method === 'Target.attachToTarget') {
+        const targetId = String((message.params as { targetId?: string })?.targetId ?? '')
+        attachCalls.push(targetId)
+        sock.emit('message', { data: JSON.stringify({ id, result: { sessionId: `sess-${targetId}-${attachCalls.length}` } }) })
+        return
+      }
+      if (method === 'Target.closeTarget') {
+        const targetId = String((message.params as { targetId?: string })?.targetId ?? '')
+        tabs = tabs.filter((tab) => tab.targetId !== targetId)
+        sock.emit('message', { data: JSON.stringify({ id, result: { success: true } }) })
+        return
+      }
+      if (method === 'Runtime.evaluate') {
+        const expr = String((message.params as { expression?: string })?.expression ?? '')
+        if (expr.includes('#never-appears')) {
+          sock.emit('message', { data: JSON.stringify({ id, result: { result: { value: false } } }) })
+          return
+        }
+        sock.emit('message', {
+          data: JSON.stringify({
+            id,
+            result: { result: { value: { url: 'https://example.test/1', title: 'Tab 1', readyState: 'complete', text: '', elements: [] } } }
+          })
+        })
+        return
+      }
+      if (method === 'Page.navigate') {
+        sock.emit('message', { data: JSON.stringify({ id, result: { frameId: 'f1' } }) })
+        navigateStarted()
+        return
+      }
+      sock.emit('message', { data: JSON.stringify({ id, result: {} }) })
+    }
+  }
+  attachHandlers(socket)
+  useFakeWebSocket(t, socket)
+
+  const service = new BrowserUseService({
+    getSettings: () => ({ engine: 'edge', visible: false }),
+    getEnabled: () => true,
+    userDataDir: dir
+  })
+  try {
+    await service.ensure()
+    const session = (service as unknown as {
+      session: {
+        attached: Map<string, string>
+        switchTo: (id: string) => Promise<unknown>
+        closeTarget: (id: string) => Promise<void>
+        waitFor: (params: Record<string, unknown>) => Promise<unknown>
+        navigate: (url: string) => Promise<unknown>
+      }
+    }).session
+
+    // Attach t-1 and t-2, then verify closeTarget and Target.detachedFromTarget both prune `attached`.
+    await session.switchTo('t-2')
+    assert.equal(session.attached.has('t-1'), true)
+    assert.equal(session.attached.has('t-2'), true)
+    await session.closeTarget('t-2')
+    assert.equal(session.attached.has('t-2'), false, 'closeTarget must prune closed targetId from attached')
+
+    socket.emit('message', {
+      data: JSON.stringify({ method: 'Target.detachedFromTarget', params: { targetId: 't-1', sessionId: session.attached.get('t-1') } })
+    })
+    assert.equal(session.attached.has('t-1'), false, 'Target.detachedFromTarget must prune attached')
+
+    // waitFor must abort immediately (not spin for 30s) when the connection closes.
+    const waitStarted = Date.now()
+    const waiting = session.waitFor({ selector: '#never-appears', timeoutMs: 30_000 })
+    setTimeout(() => socket.close(), 30)
+    await assert.rejects(waiting, /closed/i)
+    assert.ok(Date.now() - waitStarted < 2_000, 'waitFor must abort immediately on close instead of spinning 30s')
+  } finally {
+    service.dispose()
+    await service.stop()
+  }
+
+  // Reconnect a second session to verify navigate/waitForLoad unwinds immediately on disconnect (not 15s).
+  writeFileSync(path.join(profileDir, 'DevToolsActivePort'), '43199\n/devtools/browser/life2\n')
+  const socket2 = new FakeSocket('ws://127.0.0.1:43199/devtools/browser/life2')
+  attachHandlers(socket2)
+  tabs = [{ targetId: 't-1', type: 'page', title: 'Tab 1', url: 'https://example.test/1' }]
+  useFakeWebSocket(t, socket2)
+  const service2 = new BrowserUseService({
+    getSettings: () => ({ engine: 'edge', visible: false }),
+    getEnabled: () => true,
+    userDataDir: dir
+  })
+  try {
+    await service2.ensure()
+    const session2 = (service2 as unknown as { session: { navigate: (url: string) => Promise<unknown> } }).session
+    const navStarted = Date.now()
+    const navPromise = session2.navigate('https://example.test/next')
+    await navigatePending
+    socket2.close()
+    await assert.rejects(navPromise, /closed/i)
+    assert.ok(Date.now() - navStarted < 2_000, 'navigate/waitForLoad must unwind immediately on close instead of waiting 15s')
+  } finally {
+    service2.dispose()
+    await service2.stop()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

@@ -3337,3 +3337,115 @@ test('desktop supervisor model-change pushes remote_session_model over live SSE 
   assert.match(joined, /"thinkingLevel":"high"/)
   streamRes.destroy()
 })
+
+test('SSE streams enable TCP keep-alive, reap backpressured peers despite heartbeats, force-destroy on timeout, and clean listeners', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
+  const h = remoteHarness(t)
+  const workspacePath = path.join(h.userData, 'sse-reap-ws')
+  mkdirSync(workspacePath, { recursive: true })
+  h.settings.workspaces = [{ id: 'ws-reap', path: workspacePath }]
+  const sessionId = 'sse-reap-session'
+  writeRemoteSessionFile(h.sessionRoot, workspacePath, sessionId)
+
+  const makeMockStream = (backpressured: boolean) => {
+    const writes: string[] = []
+    let keepAliveArgs: [boolean, number] | undefined
+    let timeoutMs: number | undefined
+    let socketDestroyed = 0
+    let responseDestroyed = 0
+    let responseEnded = 0
+    const socket = Object.assign(new EventEmitter(), {
+      destroyed: false,
+      setKeepAlive(enable: boolean, delay: number) {
+        keepAliveArgs = [enable, delay]
+      },
+      setTimeout(ms: number, cb?: () => void) {
+        timeoutMs = ms
+        if (cb) this.once('timeout', cb)
+      },
+      destroy() {
+        socketDestroyed += 1
+        this.destroyed = true
+      }
+    })
+    const res = Object.assign(new EventEmitter(), {
+      status: 0,
+      headers: {} as Record<string, string>,
+      headersSent: false,
+      writableEnded: false,
+      destroyed: false,
+      writableLength: 0,
+      writableNeedDrain: false,
+      socket,
+      setHeader(name: string, value: string) { this.headers[name.toLowerCase()] = value },
+      writeHead(status: number, headers: Record<string, string> = {}) {
+        this.status = status
+        this.headers = headers
+        this.headersSent = true
+      },
+      write(chunk: string) {
+        writes.push(String(chunk))
+        if (backpressured) {
+          this.writableNeedDrain = true
+          return false
+        }
+        return true
+      },
+      end() {
+        responseEnded += 1
+        this.writableEnded = true
+      },
+      destroy() {
+        responseDestroyed += 1
+        this.destroyed = true
+      }
+    })
+    return {
+      res,
+      socket,
+      writes,
+      get keepAliveArgs() { return keepAliveArgs },
+      get timeoutMs() { return timeoutMs },
+      get socketDestroyed() { return socketDestroyed },
+      get responseDestroyed() { return responseDestroyed },
+      get responseEnded() { return responseEnded }
+    }
+  }
+
+  // 1. Backpressured SSE stream: heartbeats must NOT pile up or defeat the 60s drain timeout.
+  const wedged = makeMockStream(true)
+  await h.internals.handleRequest(
+    remoteTestRequest({ url: `/api/events?workspaceId=ws-reap&sessionId=${sessionId}`, token: h.token }),
+    wedged.res as unknown as RemoteTestResponse
+  )
+  assert.deepEqual(wedged.keepAliveArgs, [true, 15_000], 'TCP keep-alive must be enabled on SSE socket')
+  assert.equal(h.internals.streams.size, 1)
+  // Advance past two 20s heartbeat ticks: heartbeats skip while backpressured.
+  t.mock.timers.tick(45_000)
+  assert.equal(wedged.writes.length, 1, 'heartbeats must not pile up behind backpressure')
+  assert.equal(h.internals.streams.size, 1)
+  // Reach the 60s deadline: stream is reaped and force-destroyed.
+  t.mock.timers.tick(15_000)
+  assert.equal(h.internals.streams.size, 0, 'wedged SSE stream must be reaped at 60s')
+  assert.equal(wedged.responseDestroyed, 1)
+  assert.equal(wedged.socketDestroyed, 1)
+  assert.equal(wedged.res.listenerCount('close'), 0)
+  assert.equal(wedged.res.listenerCount('drain'), 0)
+  assert.equal(wedged.socket.listenerCount('timeout'), 0)
+
+  // 2. Socket timeout event must pass force = true (destroying response & socket) and clean listeners.
+  const timedOut = makeMockStream(false)
+  await h.internals.handleRequest(
+    remoteTestRequest({ url: `/api/events?workspaceId=ws-reap&sessionId=${sessionId}`, token: h.token }),
+    timedOut.res as unknown as RemoteTestResponse
+  )
+  assert.equal(h.internals.streams.size, 1)
+  assert.equal(timedOut.timeoutMs, 60_000)
+  timedOut.socket.emit('timeout')
+  assert.equal(h.internals.streams.size, 0)
+  assert.equal(timedOut.responseDestroyed, 1, 'socket timeout must force-destroy response')
+  assert.equal(timedOut.socketDestroyed, 1, 'socket timeout must force-destroy socket')
+  assert.equal(timedOut.res.listenerCount('close'), 0)
+  assert.equal(timedOut.res.listenerCount('drain'), 0)
+  assert.equal(timedOut.socket.listenerCount('timeout'), 0)
+})

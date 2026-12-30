@@ -356,3 +356,62 @@ test('generateImages reports HTTP status and redacts a key echoed in the body', 
     }
   )
 })
+
+test('generateImages refuses redirects and enforces a streamed byte cap on JSON and error bodies', async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'pi-img-cap-'))
+  try {
+    let capturedRedirect: unknown
+    const fetchCheckRedirect = (async (_input: unknown, init?: Record<string, unknown>) => {
+      capturedRedirect = init?.redirect
+      return reply({ data: [{ b64_json: PNG_B64 }] })
+    }) as unknown as typeof globalThis.fetch
+    await generateImages({ prompt: 'circle' }, root, { config: CONFIG, fetchImpl: fetchCheckRedirect })
+    assert.equal(capturedRedirect, 'error', 'generateImages must pass redirect: "error"')
+
+    // Streamed JSON response exceeding maxResponseBytes is cancelled before buffering all chunks.
+    let chunksPulled = 0
+    let cancelled = false
+    const oversizedStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        chunksPulled += 1
+        controller.enqueue(new Uint8Array(1024).fill(0x61))
+        if (chunksPulled >= 20) controller.close()
+      },
+      cancel() {
+        cancelled = true
+      }
+    })
+    const fetchOversizedJson = (async () =>
+      new Response(oversizedStream, { status: 200 })) as unknown as typeof globalThis.fetch
+    await assert.rejects(
+      () => generateImages({ prompt: 'circle' }, root, { config: CONFIG, fetchImpl: fetchOversizedJson, maxResponseBytes: 2048 }),
+      /too large/i
+    )
+    assert.equal(cancelled, true, 'oversized JSON stream must be cancelled')
+    assert.ok(chunksPulled <= 4, `should stop pulling promptly on overflow, pulled ${chunksPulled} chunks`)
+
+    // Streamed error response is truncated without buffering unbounded chunks.
+    let errorChunks = 0
+    let errorCancelled = false
+    const hugeErrorStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        errorChunks += 1
+        controller.enqueue(new Uint8Array(8192).fill(0x65))
+        if (errorChunks >= 50) controller.close()
+      },
+      cancel() {
+        errorCancelled = true
+      }
+    })
+    const fetchHugeError = (async () =>
+      new Response(hugeErrorStream, { status: 502 })) as unknown as typeof globalThis.fetch
+    await assert.rejects(
+      () => generateImages({ prompt: 'circle' }, root, { config: CONFIG, fetchImpl: fetchHugeError }),
+      /HTTP 502/
+    )
+    assert.equal(errorCancelled, true, 'oversized error stream must be cancelled')
+    assert.ok(errorChunks <= 4, `should stop reading error stream early, pulled ${errorChunks} chunks`)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
