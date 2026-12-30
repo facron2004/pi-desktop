@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -9,12 +9,15 @@ import {
   commitWorkingTree,
   createBranch,
   getGitStats,
+  readBranches,
   readChangeGraph,
   readCommitDetail,
   readCommitFileDiff,
   readFileDiff,
   readLog,
-  stageFile, stopGitHelpers } from '../src/main/git'
+  stageFile,
+  unstageFile,
+  stopGitHelpers } from '../src/main/git'
 import { getGitObjectStats, readGitObject } from '../src/main/git-objects'
 
 /**
@@ -378,6 +381,66 @@ test('readChangeGraph invalidates on slashed branches, new remote branches, and 
     const afterMutation = await readCost(() => readChangeGraph(root, 50))
     assert.ok(afterMutation.spawns > 0, 'createBranch did not clear graphCache')
     assert.equal(afterMutation.value[0]?.refs?.some((r) => r.kind === 'branch' && r.name === 'feat/three'), true)
+  } finally {
+    await cleanup()
+  }
+})
+
+test('same-tick atomic ref replacement invalidates logCache and graphCache via ino/ctimeNs, while stage/unstage keep history and branches warm', async () => {
+  const { root, git, cleanup } = fixture()
+  try {
+    const branch = git('symbolic-ref', '--short', 'HEAD').trim()
+    const firstHash = git('rev-parse', 'HEAD').trim()
+    // Create a second commit on a temporary branch, then reset back so its object exists.
+    git('branch', 'other')
+    git('checkout', '-q', 'other')
+    writeFileSync(path.join(root, 'tracked.txt'), 'one\ntwo\namended\n')
+    git('commit', '-qam', 'amended commit')
+    const secondHash = git('rev-parse', 'HEAD').trim()
+    git('checkout', '-q', branch)
+    git('branch', '-D', 'other')
+
+    // Pin the loose ref's mtime to a whole-second timestamp BEFORE warming caches so the
+    // replacement below can stamp the exact same mtimeNs (deterministic on NTFS 100ns FILETIME).
+    const refFile = path.join(root, '.git', 'refs', 'heads', branch)
+    const pinned = new Date(Math.floor(Date.now() / 1000) * 1000 - 2000)
+    utimesSync(refFile, pinned, pinned)
+    const beforeStat = lstatSync(refFile, { bigint: true })
+
+    // Warm logCache, graphCache, and branchesCache.
+    const log1 = await readLog(root, 20)
+    const graph1 = await readChangeGraph(root, 20)
+    const branches1 = await readBranches(root)
+    assert.equal(log1[0]?.fullHash, firstHash)
+    assert.equal(graph1[0]?.fullHash, firstHash)
+    assert.equal(branches1.current, branch)
+
+    // Index-only stage & unstage must NOT bust logCache, graphCache, or branchesCache.
+    writeFileSync(path.join(root, 'staged.txt'), 'staging\n')
+    assert.equal((await stageFile(root, 'staged.txt')).ok, true)
+    assert.equal((await readCost(() => readLog(root, 20))).spawns, 0, 'stageFile must not bust logCache')
+    assert.equal((await readCost(() => readChangeGraph(root, 20))).spawns, 0, 'stageFile must not bust graphCache')
+    assert.equal((await readCost(() => readBranches(root))).spawns, 0, 'stageFile must not bust branchesCache')
+    assert.equal((await unstageFile(root, 'staged.txt')).ok, true)
+    assert.equal((await readCost(() => readBranches(root))).spawns, 0, 'unstageFile must not bust branchesCache')
+
+    // Simulate an atomic loose-ref replace (41 bytes -> 41 bytes) within the exact same mtime tick:
+    // write a new temp file, stamp it with the exact pinned timestamp, and rename over refs/heads/<branch>.
+    const tmpRef = path.join(root, '.git', 'refs', 'heads', `${branch}.tmp-replace`)
+    writeFileSync(tmpRef, `${secondHash}\n`, 'utf8')
+    utimesSync(tmpRef, pinned, pinned)
+    renameSync(tmpRef, refFile)
+    const afterStat = lstatSync(refFile, { bigint: true })
+    assert.equal(afterStat.size, beforeStat.size, 'loose SHA-1 ref size stays 41 bytes')
+    assert.equal(afterStat.mtimeNs, beforeStat.mtimeNs, 'mtime matches old clock tick')
+
+    const logAfter = await readCost(() => readLog(root, 20))
+    assert.ok(logAfter.spawns > 0, 'same-tick atomic ref replacement must invalidate logCache')
+    assert.equal(logAfter.value[0]?.fullHash, secondHash)
+
+    const graphAfter = await readCost(() => readChangeGraph(root, 20))
+    assert.ok(graphAfter.spawns > 0, 'same-tick atomic ref replacement must invalidate graphCache')
+    assert.equal(graphAfter.value[0]?.fullHash, secondHash)
   } finally {
     await cleanup()
   }

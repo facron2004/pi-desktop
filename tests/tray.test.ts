@@ -247,6 +247,125 @@ test('tray popup recovers after render-process-gone by destroying the crashed wi
   assert.equal(popups[1]!.shown, 1)
 })
 
+test('tray popup guards navigation, redirects, and popups; defaultSession permissions and setup window stay locked down', (t) => {
+  const proto = BrowserWindow.prototype as unknown as Record<string, unknown>
+  const saved = {
+    on: proto.on,
+    once: proto.once,
+    destroy: proto.destroy,
+    isDestroyed: proto.isDestroyed,
+    isVisible: proto.isVisible,
+    show: proto.show,
+    hide: proto.hide,
+    focus: proto.focus,
+    loadFile: proto.loadFile,
+    getContentSize: proto.getContentSize,
+    setPosition: proto.setPosition,
+    webContents: proto.webContents
+  }
+  const popups: Array<{
+    emitter: EventEmitter
+    webContents: EventEmitter & {
+      send: () => void
+      isDestroyed: () => boolean
+      setWindowOpenHandler: (fn: (details: { url: string }) => { action: string }) => void
+    }
+    windowOpenHandler?: (details: { url: string }) => { action: string }
+    destroyed: boolean
+  }> = []
+  const stateByInstance = new WeakMap<object, (typeof popups)[number]>()
+  const ensure = (instance: object) => {
+    let entry = stateByInstance.get(instance)
+    if (!entry) {
+      const wc = Object.assign(new EventEmitter(), {
+        send: () => {},
+        isDestroyed: () => entry!.destroyed,
+        setWindowOpenHandler: (fn: (details: { url: string }) => { action: string }) => {
+          entry!.windowOpenHandler = fn
+        }
+      })
+      entry = { emitter: new EventEmitter(), webContents: wc, destroyed: false }
+      stateByInstance.set(instance, entry)
+      popups.push(entry)
+    }
+    return entry
+  }
+  proto.on = function (this: object, event: string, fn: (...args: unknown[]) => void) {
+    ensure(this).emitter.on(event, fn)
+  }
+  proto.once = function (this: object, event: string, fn: (...args: unknown[]) => void) {
+    ensure(this).emitter.once(event, fn)
+  }
+  proto.destroy = function (this: object) {
+    const entry = ensure(this)
+    if (!entry.destroyed) {
+      entry.destroyed = true
+      entry.emitter.emit('closed')
+    }
+  }
+  proto.isDestroyed = function (this: object) { return ensure(this).destroyed }
+  proto.isVisible = () => false
+  proto.show = () => {}
+  proto.hide = () => {}
+  proto.focus = () => {}
+  proto.loadFile = async () => {}
+  proto.getContentSize = () => [300, 120]
+  proto.setPosition = () => {}
+  Object.defineProperty(proto, 'webContents', {
+    configurable: true,
+    get() { return ensure(this).webContents }
+  })
+  const savedGetCursor = (screen as unknown as Record<string, unknown>).getCursorScreenPoint
+  ;(screen as unknown as Record<string, unknown>).getCursorScreenPoint = () => ({ x: 500, y: 500 })
+  t.after(() => {
+    for (const entry of popups) {
+      if (!entry.destroyed) {
+        entry.destroyed = true
+        entry.emitter.emit('closed')
+      }
+    }
+    if (savedGetCursor === undefined) delete (screen as unknown as Record<string, unknown>).getCursorScreenPoint
+    else (screen as unknown as Record<string, unknown>).getCursorScreenPoint = savedGetCursor
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete proto[k]
+      else Object.defineProperty(proto, k, { configurable: true, writable: true, value: v })
+    }
+  })
+
+  syncTray(options())
+  ;(lastTray() as unknown as { getBounds?: () => { x: number; y: number; width: number; height: number } }).getBounds =
+    () => ({ x: 1000, y: 700, width: 24, height: 24 })
+  lastTray()?.emit('right-click')
+  assert.equal(popups.length, 1)
+  const popup = popups[0]!
+
+  // Popups via window.open must be denied.
+  assert.equal(typeof popup.windowOpenHandler, 'function', 'tray popup must install setWindowOpenHandler')
+  assert.deepEqual(popup.windowOpenHandler!({ url: 'https://evil.example/' }), { action: 'deny' })
+
+  // Untrusted navigations and redirects must be prevented.
+  for (const eventName of ['will-navigate', 'will-redirect'] as const) {
+    let prevented = false
+    popup.webContents.emit(eventName, { preventDefault: () => { prevented = true } }, 'https://evil.example/')
+    assert.equal(prevented, true, `tray popup must block untrusted ${eventName}`)
+
+    let filePrevented = false
+    popup.webContents.emit(eventName, { preventDefault: () => { filePrevented = true } }, 'file:///C:/Windows/win.ini')
+    assert.equal(filePrevented, true, `tray popup must block untrusted file ${eventName}`)
+  }
+
+  // defaultSession permission policy must restrict permissions to mainWindow's webContents, not tray.
+  const appMain = readFileSync(path.resolve(process.cwd(), 'src/main/app-main.ts'), 'utf8')
+  assert.match(appMain, /function isMainRendererWebContents\([\s\S]{0,400}mainWindow\.webContents\.id/)
+  assert.match(appMain, /setPermissionRequestHandler\([\s\S]{0,200}isMainRendererWebContents\(/)
+  assert.match(appMain, /setPermissionCheckHandler\([\s\S]{0,200}isMainRendererWebContents\(/)
+
+  // setup/main.ts must also guard will-redirect and deny setWindowOpenHandler.
+  const setupMain = readFileSync(path.resolve(process.cwd(), 'src/main/setup/main.ts'), 'utf8')
+  assert.match(setupMain, /will-redirect/)
+  assert.match(setupMain, /setWindowOpenHandler\(\(\) => \(\{ action: 'deny' \}\)\)/)
+})
+
 test('a quit destroys the icon and stops anything from rebuilding it', () => {
   syncTray(options())
   noteQuitting()

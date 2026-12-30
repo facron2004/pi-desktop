@@ -71,8 +71,8 @@ test('a revived run\'s cumulative generation sample raises the shared value', as
   const { file, cleanup } = freshTimingFile()
   const sessionKey = 'C:/sessions/goal.jsonl'
   const id = 'user:0:1000:run-a'
+  const store = new SessionTimingStore(file)
   try {
-    const store = new SessionTimingStore(file)
     await store.load()
     store.applySample({ sessionKey, field: 'generationWindowMs', id, duration: 1_000 })
     store.applySample({ sessionKey, field: 'generationOutputTokens', id, duration: 100 })
@@ -102,6 +102,7 @@ test('a revived run\'s cumulative generation sample raises the shared value', as
     assert.equal(merged.generationWindowMs[id], 2_400)
     assert.equal(merged.generationOutputTokens[id], 210)
   } finally {
+    store.flushSync()
     cleanup()
   }
 })
@@ -508,8 +509,8 @@ test('a torn journal line is skipped and the rest still applies', async () => {
  */
 test('a session keeps its newest 128 entries per field in the shared union', async () => {
   const { file, cleanup } = freshTimingFile()
+  const store = new SessionTimingStore(file)
   try {
-    const store = new SessionTimingStore(file)
     await store.load()
     const samples = Array.from({ length: 200 }, (_unused, index) => ({
       sessionKey: 'C:/long.jsonl',
@@ -523,15 +524,19 @@ test('a session keeps its newest 128 entries per field in the shared union', asy
     assert.equal(keys[0], 'turn-072', 'the oldest entries were not the ones dropped')
     assert.equal(keys[keys.length - 1], 'turn-199')
   } finally {
+    store.flushSync()
     cleanup()
   }
 })
 
 test('SessionTimingStore.save serializes concurrent saves and preserves batches and header flags arriving mid-write', async (t) => {
   const { file, cleanup } = freshTimingFile()
-  t.after(cleanup)
-
   const store = new SessionTimingStore(file)
+  t.after(() => {
+    store.flushSync()
+    cleanup()
+  })
+
   await store.load()
 
   // 1. A batch pushed while `appendFile` is in flight must NOT be dropped by clearing pendingBatches.
@@ -544,7 +549,7 @@ test('SessionTimingStore.save serializes concurrent saves and preserves batches 
       fsPromises,
       'appendFile',
       async (target: Parameters<typeof origAppend>[0], data: Parameters<typeof origAppend>[1], opts?: Parameters<typeof origAppend>[2]) => {
-        if (!appendIntercepted && String(target).endsWith('.journal')) {
+        if (!appendIntercepted && String(target) === `${file}.journal`) {
           appendIntercepted = true
           resolve()
           await appendGate
@@ -581,7 +586,7 @@ test('SessionTimingStore.save serializes concurrent saves and preserves batches 
       fsPromises,
       'writeFile',
       async (target: Parameters<typeof origWrite>[0], data: Parameters<typeof origWrite>[1], opts?: Parameters<typeof origWrite>[2]) => {
-        if (!writeIntercepted && String(target).includes('session-timing.json.') && String(target).endsWith('.tmp')) {
+        if (!writeIntercepted && String(target).startsWith(`${file}.`) && String(target).endsWith('.tmp')) {
           writeIntercepted = true
           resolve()
           await writeGate
@@ -646,7 +651,7 @@ test('SessionTimingStore.save serializes concurrent saves and preserves batches 
     fsPromises,
     'writeFile',
     async (target: Parameters<typeof origWrite>[0], data: Parameters<typeof origWrite>[1], opts?: Parameters<typeof origWrite>[2]) => {
-      if (String(target).includes('session-timing.json.') && String(target).endsWith('.tmp')) {
+      if (String(target).startsWith(`${file}.`) && String(target).endsWith('.tmp')) {
         writeAttempt += 1
         activeWrites += 1
         maxConcurrentWrites = Math.max(maxConcurrentWrites, activeWrites)

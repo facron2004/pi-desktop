@@ -17,6 +17,71 @@ import os from 'node:os';
 import path from 'node:path';
 ${TOOL_TYPES}
 
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+const MAX_IMAGE_COUNT = 4;
+const MAX_IMAGE_RESPONSE_BYTES = Math.ceil((MAX_IMAGE_BYTES * MAX_IMAGE_COUNT * 4) / 3) + 1024 * 1024;
+const MAX_IMAGE_ERROR_BYTES = 16 * 1024;
+
+class ImageResponseTooLargeError extends Error {
+  constructor() {
+    super('Image generation response is too large');
+  }
+}
+
+async function readBoundedResponseText(response, maxBytes, options) {
+  const truncate = Boolean(options && options.truncate === true);
+  const contentLength = response.headers && typeof response.headers.get === 'function'
+    ? response.headers.get('content-length')
+    : null;
+  if (!truncate && contentLength && /^\\d+$/.test(contentLength) && Number(contentLength) > maxBytes) {
+    if (response.body && typeof response.body.cancel === 'function') {
+      await response.body.cancel().catch(() => {});
+    }
+    throw new ImageResponseTooLargeError();
+  }
+  const reader = response.body && typeof response.body.getReader === 'function'
+    ? response.body.getReader()
+    : null;
+  if (!reader) {
+    const text = await response.text();
+    const bytes = Buffer.byteLength(text, 'utf8');
+    if (bytes > maxBytes) {
+      if (truncate) return Buffer.from(text, 'utf8').subarray(0, maxBytes).toString('utf8');
+      throw new ImageResponseTooLargeError();
+    }
+    return text;
+  }
+  const chunks = [];
+  let bytes = 0;
+  try {
+    for (;;) {
+      const step = await reader.read();
+      if (step.done) break;
+      const value = step.value;
+      if (!value || value.byteLength === 0) continue;
+      if (bytes + value.byteLength > maxBytes) {
+        if (truncate) {
+          const remaining = maxBytes - bytes;
+          if (remaining > 0) {
+            chunks.push(Buffer.from(value.subarray(0, remaining)));
+            bytes += remaining;
+          }
+          await reader.cancel().catch(() => {});
+          break;
+        }
+        await reader.cancel().catch(() => {});
+        throw new ImageResponseTooLargeError();
+      }
+      const chunk = Buffer.from(value);
+      chunks.push(chunk);
+      bytes += chunk.length;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, bytes).toString('utf8');
+}
+
 function magpieConfig() {
   const fallback = { baseUrl: 'http://127.0.0.1:3425/v1', apiKey: 'magpie' };
   try {
@@ -167,6 +232,7 @@ export default function (pi) {
         try {
           response = await fetch(config.baseUrl + '/images/generations', {
             method: 'POST',
+            redirect: 'error',
             signal: req.signal,
             headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + config.apiKey },
             body: JSON.stringify(body)
@@ -180,21 +246,27 @@ export default function (pi) {
         }
         if (!response.ok) {
           let detail = '';
-          try { detail = String(await response.text() || '').trim().slice(0, 500); } catch {}
+          try {
+            detail = String(
+              (await readBoundedResponseText(response, MAX_IMAGE_ERROR_BYTES, { truncate: true })) || ''
+            ).trim().slice(0, 500);
+          } catch {}
           if (config.apiKey && detail) detail = detail.split(config.apiKey).join('[redacted]');
           throw new Error('Image generation failed (HTTP ' + response.status + ')' + (detail ? ': ' + detail : ''));
         }
         let result;
         try {
-          result = await response.json();
+          const text = await readBoundedResponseText(response, MAX_IMAGE_RESPONSE_BYTES);
+          result = JSON.parse(text);
         } catch (error) {
+          if (error instanceof ImageResponseTooLargeError) throw error;
           if (signal && signal.aborted) throw new Error('Image generation was cancelled');
           if (timeoutSignal.aborted || (error && error.name === 'TimeoutError')) {
             throw new Error('Image generation timed out');
           }
           throw new Error('Image generation returned an invalid response');
         }
-        const items = result && Array.isArray(result.data) ? result.data.slice(0, 4) : [];
+        const items = result && Array.isArray(result.data) ? result.data.slice(0, MAX_IMAGE_COUNT) : [];
         if (!items.length) throw new Error('Image generation returned no images');
         const paths = [];
         const imageBlocks = [];
@@ -206,7 +278,7 @@ export default function (pi) {
           if (mime !== 'image/png' && mime !== 'image/jpeg' && mime !== 'image/webp') throw new Error('Unsupported image type: ' + mime);
           const bytes = Buffer.from(b64.trim(), 'base64');
           if (!bytes.length) throw new Error('Image generation returned an empty image');
-          if (bytes.length > 20 * 1024 * 1024) throw new Error('Image generation returned an image that is too large');
+          if (bytes.length > MAX_IMAGE_BYTES) throw new Error('Image generation returned an image that is too large');
           const ext = extFor(mime);
           const fileName = safeName(prompt) + '-' + Date.now() + '-' + (i + 1) + '-' + randomBytes(3).toString('hex') + '.' + ext;
           ensureOutputDir(cwd, root);

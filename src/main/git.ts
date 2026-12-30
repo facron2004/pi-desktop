@@ -365,6 +365,7 @@ const inFlightCommitPatch = new Map<string, Promise<GitPatch | null>>()
 const inFlightCommitFileDiff = new Map<string, Promise<GitCommitFileDiff | null>>()
 const statusFilesCache = new Map<string, StatusFilesSnapshot>()
 const gitWriteGenerations = new Map<string, number>()
+const gitRefGenerations = new Map<string, number>()
 
 function clearPrefixedFlights(flights: Map<string, unknown>, key: string): void {
   for (const flightKey of [...flights.keys()]) {
@@ -379,7 +380,9 @@ function repoCacheKey(root: string): string {
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved
 }
 
-function invalidateGitReadCache(root: string): void {
+type GitMutationScope = 'index' | 'refs'
+
+function invalidateGitReadCache(root: string, scope: GitMutationScope = 'refs'): void {
   if (!root) return
   const key = repoCacheKey(root)
   for (const readKey of new Set([
@@ -399,29 +402,38 @@ function invalidateGitReadCache(root: string): void {
     inFlightStatus.delete(readKey)
     inFlightHeadDiff.delete(readKey)
     inFlightLineCounts.delete(readKey)
-    inFlightBranches.delete(readKey)
     statusFilesCache.delete(readKey)
-    // The three history caches are *not* dropped. Each is keyed by a refs
-    // signature (`logSignature`: HEAD, packed-refs and the branch ref) and
-    // re-checks it on every read, so a mutation cannot make one stale — and
-    // staging is not history. Dropping them here made a re-opened history or
-    // branch dialog pay a git process after every `git add`, which is the one
-    // thing their signatures exist to avoid. The generation bump above still
-    // discards a read that was already in flight when the mutation started.
     gitDirCache.delete(readKey)
+    if (scope === 'refs') {
+      // Only ref/worktree mutations (commit, branch, checkout, pull/push,
+      // worktree add/remove) can change history or branch listings; index-only
+      // mutations (`git add`, `restore --staged`, `apply`, `revertFile`) leave
+      // `gitRefGenerations` and the ref-signatured history/branch caches warm.
+      gitRefGenerations.set(readKey, (gitRefGenerations.get(readKey) ?? 0) + 1)
+      inFlightBranches.delete(readKey)
+      branchesCache.delete(readKey)
+      graphCache.delete(readKey)
+      logCache.delete(readKey)
+    }
   }
   clearPrefixedFlights(inFlightFileDiff, key)
-  clearPrefixedFlights(inFlightChangeGraph, key)
-  clearPrefixedFlights(inFlightLog, key)
   clearFileDiffCacheFor(key)
+  if (scope === 'refs') {
+    clearPrefixedFlights(inFlightChangeGraph, key)
+    clearPrefixedFlights(inFlightLog, key)
+  }
 }
 
-async function withGitMutation<T>(root: string, action: () => Promise<T>): Promise<T> {
-  invalidateGitReadCache(root)
+async function withGitMutation<T>(
+  root: string,
+  action: () => Promise<T>,
+  scope: GitMutationScope = 'refs'
+): Promise<T> {
+  invalidateGitReadCache(root, scope)
   try {
     return await action()
   } finally {
-    invalidateGitReadCache(root)
+    invalidateGitReadCache(root, scope)
   }
 }
 
@@ -793,8 +805,8 @@ export async function gitDirectoryFor(root: string): Promise<GitDirs | undefined
 /** The file state of one ref-related path, as a signature fragment. */
 async function refState(gitDir: string, relative: string): Promise<string> {
   try {
-    const stats = await lstat(path.join(gitDir, relative))
-    return `${relative}:${stats.mtimeMs}:${stats.size}`
+    const stats = await lstat(path.join(gitDir, relative), { bigint: true })
+    return `${relative}:${stats.dev}:${stats.ino}:${stats.mtimeNs}:${stats.ctimeNs}:${stats.size}`
   } catch {
     return `${relative}:missing`
   }
@@ -850,25 +862,25 @@ async function refTreeSignature(baseDir: string, roots: readonly string[]): Prom
     const full = path.join(baseDir, relative)
     let stats
     try {
-      stats = await lstat(full)
+      stats = await lstat(full, { bigint: true })
     } catch {
       hash.update(`${relative}:missing\0`)
       return
     }
     if (!stats.isDirectory()) {
-      hash.update(`${relative}:${stats.mtimeMs}:${stats.size}\0`)
+      hash.update(`${relative}:${stats.dev}:${stats.ino}:${stats.mtimeNs}:${stats.ctimeNs}:${stats.size}\0`)
       return
     }
     let entries
     try {
       entries = await readdir(full, { withFileTypes: true })
     } catch {
-      hash.update(`${relative}:${stats.mtimeMs}:unreadable\0`)
+      hash.update(`${relative}:${stats.dev}:${stats.ino}:${stats.mtimeNs}:${stats.ctimeNs}:unreadable\0`)
       return
     }
     entries.sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0))
     const subdirs: string[] = []
-    hash.update(`${relative}:${stats.mtimeMs}:${stats.size}:[`)
+    hash.update(`${relative}:${stats.dev}:${stats.ino}:${stats.mtimeNs}:${stats.ctimeNs}:${stats.size}:[`)
     for (const entry of entries) {
       if (entry.isSymbolicLink()) continue
       hash.update(`${entry.name}${entry.isDirectory() ? '/' : ''},`)
@@ -1014,7 +1026,7 @@ export async function readLog(root: string, limit = 20): Promise<GitCommit[]> {
 }
 
 async function readLogWindow(root: string, key: string, count: number): Promise<GitCommit[]> {
-  const startGeneration = gitWriteGenerations.get(key) ?? 0
+  const startRefGeneration = gitRefGenerations.get(key) ?? 0
   const gitDir = await gitDirectoryFor(root)
   const signatureBefore = gitDir ? await logSignature(gitDir) : ''
   if (gitDir) {
@@ -1039,7 +1051,7 @@ async function readLogWindow(root: string, key: string, count: number): Promise<
   const value = parseLog(result.stdout, new Map())
   if (
     gitDir &&
-    (gitWriteGenerations.get(key) ?? 0) === startGeneration &&
+    (gitRefGenerations.get(key) ?? 0) === startRefGeneration &&
     (await logSignature(gitDir)) === signatureBefore
   ) {
     rememberHistory(logCache, key, count, value, signatureBefore)
@@ -1321,7 +1333,7 @@ export async function readChangeGraph(root: string, limit = 50): Promise<GitComm
   if (existingFlight) return existingFlight
 
   const task = (async (): Promise<GitCommit[]> => {
-    const startGeneration = gitWriteGenerations.get(cacheKey) ?? 0
+    const startRefGeneration = gitRefGenerations.get(cacheKey) ?? 0
     const gitDir = await gitDirectoryFor(root)
     if (gitDir) {
       const cached = graphCache.get(cacheKey)
@@ -1349,7 +1361,7 @@ export async function readChangeGraph(root: string, limit = 50): Promise<GitComm
     ])
     if (result.code !== 0 || !result.stdout.trim()) return []
     const value = orderParentsAfterChildren(parseLog(result.stdout, refs))
-    if (gitDir && (gitWriteGenerations.get(cacheKey) ?? 0) === startGeneration) {
+    if (gitDir && (gitRefGenerations.get(cacheKey) ?? 0) === startRefGeneration) {
       const stateAfter = await refsStateSignature(gitDir)
       const refsSignature = await refFilesSignature(gitDir, refs)
       // Store only a reading the refs did not move under: the state check catches a
@@ -1472,7 +1484,7 @@ export async function stageFile(root: string, filePath: string): Promise<GitComm
       return { ok: false, error: cleanError(result.stderr) || 'git add failed.' }
     }
     return { ok: true }
-  })
+  }, 'index')
 }
 
 /** Move one file out of the index, keeping its working-tree changes. */
@@ -1493,7 +1505,7 @@ export async function unstageFile(root: string, filePath: string): Promise<GitCo
       return { ok: false, error: cleanError(result.stderr) || 'git restore failed.' }
     }
     return { ok: true }
-  })
+  }, 'index')
 }
 
 export async function stageAll(root: string): Promise<GitCommitResult> {
@@ -1502,7 +1514,7 @@ export async function stageAll(root: string): Promise<GitCommitResult> {
     const result = await git(root, ['add', '-A'], COMMIT_TIMEOUT_MS)
     if (result.code !== 0) return { ok: false, error: cleanError(result.stderr) || 'git add failed.' }
     return { ok: true }
-  })
+  }, 'index')
 }
 
 export async function unstageAll(root: string): Promise<GitCommitResult> {
@@ -1515,7 +1527,7 @@ export async function unstageAll(root: string): Promise<GitCommitResult> {
       return { ok: false, error: cleanError(result.stderr) || 'git reset failed.' }
     }
     return { ok: true }
-  })
+  }, 'index')
 }
 
 /** Trim the noise git puts around its diagnostics before the UI shows it. */
@@ -2535,7 +2547,7 @@ export async function applyPatch(
         /* a temp directory that cannot be removed is not worth an error */
       }
     }
-  })
+  }, 'index')
 }
 
 function recordedUndoEdits(input: unknown): TurnUndoEdit[] | undefined {
@@ -2719,23 +2731,53 @@ const MAX_CACHED_BRANCH_READINGS = 4
 const branchesCache = new Map<string, BranchesSnapshot>()
 
 /**
+ * The state of `.git/worktrees` and every linked worktree's `HEAD` and `gitdir`
+ * file, so switching branches inside an existing linked worktree invalidates
+ * `branchesCache` even though the parent `worktrees` directory did not move.
+ */
+async function worktreesSignature(commonDir: string): Promise<string> {
+  const dirState = await refState(commonDir, 'worktrees')
+  if (dirState === 'worktrees:missing') return dirState
+  let entries
+  try {
+    entries = await readdir(path.join(commonDir, 'worktrees'), { withFileTypes: true })
+  } catch {
+    return dirState
+  }
+  const names = entries
+    .filter((entry) => !entry.isSymbolicLink() && entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
+  if (names.length === 0) return dirState
+  const states = await Promise.all(
+    names.flatMap((name) => [
+      refState(commonDir, `worktrees/${name}/HEAD`),
+      refState(commonDir, `worktrees/${name}/gitdir`)
+    ])
+  )
+  return `${dirState}|${names.join(',')}|${states.join('|')}`
+}
+
+/**
  * The state of everything a branch list depends on.
  *
  * A branch's tip is its ref file (a commit rewrites it), a checkout rewrites
  * HEAD, `pack-refs` rewrites `packed-refs` and takes the loose file away, a
  * branch created or deleted moves the `refs/heads` folder, an upstream is the
- * repository's config, and a linked worktree is a folder under `.git/worktrees`.
- * Every one of those is a `stat`, so validating a kept list is cheaper than the
- * process it saves.
+ * repository's config, and a linked worktree lives under `.git/worktrees` with
+ * its own `HEAD` (while reading from a linked worktree also depends on the main
+ * worktree's `commonDir/HEAD`). Every one of those is a `lstat`, so validating
+ * a kept list is cheaper than the process it saves.
  */
 async function branchesSignature(dirs: GitDirs, branches: readonly GitBranch[]): Promise<string> {
   const refsDir = dirs.commonDir
   const parts = await Promise.all([
     refState(dirs.gitDir, 'HEAD'),
+    ...(dirs.gitDir !== refsDir ? [refState(refsDir, 'HEAD')] : []),
     refState(refsDir, 'packed-refs'),
     refTreeSignature(refsDir, ['refs/heads']),
     refState(refsDir, 'config'),
-    refState(refsDir, 'worktrees'),
+    worktreesSignature(refsDir),
     ...branches.map((branch) => refState(refsDir, `refs/heads/${branch.name}`))
   ])
   return parts.join('|')
@@ -2865,16 +2907,15 @@ export async function readBranches(root: string): Promise<GitBranches> {
   const existing = inFlightBranches.get(key)
   if (existing) return existing
 
-  const startGeneration = gitWriteGenerations.get(key) ?? 0
+  const startRefGeneration = gitRefGenerations.get(key) ?? 0
   const task = (async (): Promise<GitBranches> => {
     const dirs = await gitDirectoryFor(root)
     // A kept list answers the whole menu: the branches and the worktrees. It is
-    // validity-checked against the disk's own signature below, and a git write
-    // through this app moves the generation, so nothing working-tree-dependent
-    // rides along — the menu draws its changed-file count from the status the
-    // app already read (`git.files`), not from a process of its own.
+    // validity-checked against the disk's own signature below, and a ref write
+    // through this app moves the ref generation, so index-only writes (`git add`)
+    // keep it warm while commit/branch/worktree mutations invalidate it.
     const kept = dirs ? branchesCache.get(key) : undefined
-    if (dirs && kept && kept.generation === startGeneration) {
+    if (dirs && kept && kept.generation === startRefGeneration) {
       if ((await branchesSignature(dirs, kept.value.branches)) === kept.signature) {
         gitCachedReads += 1
         return kept.value
@@ -2882,10 +2923,10 @@ export async function readBranches(root: string): Promise<GitBranches> {
       branchesCache.delete(key)
     }
     const fresh = await readBranchesFromGit(root)
-    if (dirs && fresh.isRepo) {
+    if (dirs && fresh.isRepo && (gitRefGenerations.get(key) ?? 0) === startRefGeneration) {
       rememberBranches(key, {
         signature: await branchesSignature(dirs, fresh.branches),
-        generation: startGeneration,
+        generation: startRefGeneration,
         value: fresh
       })
     }
@@ -2895,7 +2936,7 @@ export async function readBranches(root: string): Promise<GitBranches> {
   inFlightBranches.set(key, task)
   try {
     const result = await task
-    if ((gitWriteGenerations.get(key) ?? 0) !== startGeneration) {
+    if ((gitRefGenerations.get(key) ?? 0) !== startRefGeneration) {
       if (inFlightBranches.get(key) === task) inFlightBranches.delete(key)
       return await readBranches(root)
     }
@@ -3100,7 +3141,7 @@ export async function revertFile(root: string, filePath: string): Promise<GitCom
       return { ok: false, error: cleanError(result.stderr) || 'git checkout failed.' }
     }
     return { ok: true }
-  })
+  }, 'index')
 }
 
 /** Push the current branch to its upstream remote, setting `-u origin HEAD` when no upstream is configured. */

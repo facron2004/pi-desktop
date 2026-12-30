@@ -9,7 +9,7 @@ import {
 } from 'electron'
 import type { TrayPopupState } from '@shared/types'
 import { trayIconImage } from './app-icon'
-import { resolveRendererEntry } from './navigation-policy'
+import { isTrustedRendererNavigation, resolveRendererEntry } from './navigation-policy'
 import { popupPlacement, hasUsableBounds } from './tray-placement'
 
 let tray: Tray | null = null
@@ -167,7 +167,7 @@ export function setTrayTheme(theme: 'dark' | 'light'): void {
   sendToPopup('tray-popup:state', currentState())
 }
 
-function popupUrl(theme: 'dark' | 'light'): { load: () => Promise<void> } {
+function popupUrl(theme: 'dark' | 'light'): { trustedUrl: string; load: () => Promise<void> } {
   // app-main and this module are bundled into out/main/chunks after the setup
   // entry split, so __dirname is not the app root. Resolve from getAppPath().
   const entryFile = path.join(app.getAppPath(), 'out', 'renderer', 'tray.html')
@@ -178,9 +178,12 @@ function popupUrl(theme: 'dark' | 'light'): { load: () => Promise<void> } {
     // entry. Resolve it against the root so dev loads the popup, not index.
     url.pathname = new URL('tray.html', url).pathname
     url.searchParams.set('piDesktopTheme', theme)
-    return { load: () => popup!.loadURL(url.toString()) }
+    return { trustedUrl: entry.trustedUrl, load: () => popup!.loadURL(url.toString()) }
   }
-  return { load: () => popup!.loadFile(entryFile, { query: { piDesktopTheme: theme } }) }
+  return {
+    trustedUrl: entry.trustedUrl,
+    load: () => popup!.loadFile(entryFile, { query: { piDesktopTheme: theme } })
+  }
 }
 
 function positionPopup(): void {
@@ -282,6 +285,12 @@ function createPopup(): boolean {
     }
   })
   const loader = popupUrl(theme)
+  const guardNavigation = (event: { preventDefault(): void }, navigationUrl: string) => {
+    if (!isTrustedRendererNavigation(navigationUrl, loader.trustedUrl)) event.preventDefault()
+  }
+  created.webContents?.on?.('will-navigate', guardNavigation)
+  created.webContents?.on?.('will-redirect', guardNavigation)
+  created.webContents?.setWindowOpenHandler?.(() => ({ action: 'deny' }))
   void loader.load().catch((error: unknown) => {
     const code = typeof error === 'object' && error !== null && 'code' in error ? String((error as { code?: unknown }).code) : ''
     if (code === 'ERR_ABORTED' || created.isDestroyed()) return

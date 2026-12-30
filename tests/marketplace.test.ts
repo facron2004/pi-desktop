@@ -12,6 +12,8 @@ import {
   type MarketplaceSnapshot
 } from '../src/shared/marketplace'
 import {
+  installGitRepository,
+  installMarketplaceEntry,
   installNpmPackage,
   installSourceKind,
   listInstalledMarketplaceIds,
@@ -1268,6 +1270,85 @@ describe('switching a locally discovered resource', () => {
       else process.env.USERPROFILE = previousProfile
       if (previousHome === undefined) delete process.env.HOME
       else process.env.HOME = previousHome
+      invalidateManagedPackages()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('guards listManagedPackages with a generation counter and invalidates managedSnapshot in finally across mutators', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'marketplace-gen-guard-'))
+    const previousAgentDirectory = process.env.PI_CODING_AGENT_DIR
+    try {
+      const agentDir = path.join(dir, 'agent')
+      const workspace = path.join(dir, 'workspace')
+      mkdirSync(agentDir, { recursive: true })
+      mkdirSync(path.join(workspace, '.pi'), { recursive: true })
+      writeFileSync(path.join(agentDir, 'settings.json'), JSON.stringify({ packages: ['npm:pkg-a'] }))
+      writeFileSync(path.join(workspace, '.pi', 'settings.json'), JSON.stringify({ packages: ['npm:proj-a'] }))
+      process.env.PI_CODING_AGENT_DIR = agentDir
+      invalidateManagedPackages()
+
+      // 1. Overlapping invalidation while listManagedPackages awaits project settings must NOT populate managedSnapshot.
+      const pendingList = listManagedPackages({ cwd: workspace, trustProject: true })
+      invalidateManagedPackages()
+      const staleRows = await pendingList
+      assert.ok(staleRows.some((row) => row.id === 'project:npm:proj-a'))
+      assert.equal(
+        getManagedPackageStats().kept,
+        false,
+        'an in-flight listManagedPackages invalidated mid-read must not cache a stale snapshot'
+      )
+
+      // 2. Concurrent listManagedPackages finishing during setPackageEnabled / removePackage / createResource
+      //    must be invalidated by the mutator's finally block so post-mutation refreshes never hit stale cache.
+      await listManagedPackages({ cwd: workspace, trustProject: true })
+      assert.equal(getManagedPackageStats().kept, true)
+      const togglePromise = setPackageEnabled('user:npm:pkg-a', false, workspace, true)
+      await listManagedPackages({ cwd: workspace, trustProject: true })
+      const toggled = await togglePromise
+      assert.equal(toggled.ok, true)
+      assert.equal(getManagedPackageStats().kept, false, 'setPackageEnabled must invalidate in finally')
+      assert.equal(
+        (await listManagedPackages({ cwd: workspace, trustProject: true })).find((r) => r.id === 'user:npm:pkg-a')?.enabled,
+        false
+      )
+
+      const removePromise = removePackage('user:npm:pkg-a', workspace, true)
+      await listManagedPackages({ cwd: workspace, trustProject: true })
+      const removed = await removePromise
+      assert.equal(removed.ok, true)
+      assert.equal(getManagedPackageStats().kept, false, 'removePackage must invalidate in finally')
+      assert.equal(
+        (await listManagedPackages({ cwd: workspace, trustProject: true })).some((r) => r.id === 'user:npm:pkg-a'),
+        false
+      )
+
+      const created = await createResource({ kind: 'skill', name: 'fresh-skill', description: 'Fresh' })
+      assert.equal(created.ok, true)
+      assert.equal(getManagedPackageStats().kept, false, 'createResource must invalidate in finally')
+      assert.equal(
+        (await listManagedPackages({ cwd: workspace, trustProject: true })).some((r) => r.name === 'fresh-skill'),
+        true
+      )
+
+      // 3. Install mutators also invalidate in finally even when failing or rejecting.
+      await listManagedPackages({ cwd: workspace, trustProject: true })
+      assert.equal(getManagedPackageStats().kept, true)
+      await assert.rejects(() => installGitRepository('not a repo'))
+      assert.equal(getManagedPackageStats().kept, false)
+
+      await listManagedPackages({ cwd: workspace, trustProject: true })
+      assert.equal(getManagedPackageStats().kept, true)
+      await assert.rejects(() => installNpmPackage('INVALID NAME WITH SPACES'))
+      assert.equal(getManagedPackageStats().kept, false)
+
+      await listManagedPackages({ cwd: workspace, trustProject: true })
+      assert.equal(getManagedPackageStats().kept, true)
+      await assert.rejects(() => installMarketplaceEntry(''))
+      assert.equal(getManagedPackageStats().kept, false)
+    } finally {
+      if (previousAgentDirectory === undefined) delete process.env.PI_CODING_AGENT_DIR
+      else process.env.PI_CODING_AGENT_DIR = previousAgentDirectory
       invalidateManagedPackages()
       rmSync(dir, { recursive: true, force: true })
     }

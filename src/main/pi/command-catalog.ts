@@ -54,6 +54,12 @@ const skillFileCache = new Map<string, CachedSkillFile>()
 
 let diskCachePath: string | null = null
 let diskCacheLoaded = false
+let cacheGeneration = 0
+
+export interface SkillCommandsCacheGuard {
+  generation: number
+  fingerprint: string
+}
 
 /**
  * Configure a persistent on-disk snapshot for discovered skill commands.
@@ -66,7 +72,9 @@ export function configureSkillCommandsCache(filePath: string | null): void {
 }
 
 export function invalidateSkillCommandsCache(): void {
+  cacheGeneration += 1
   skillCache.clear()
+  inFlightDiscoveries.clear()
   skillFileCache.clear()
   if (diskCachePath) {
     try { unlinkSync(diskCachePath) } catch { /* cache file may not exist */ }
@@ -161,6 +169,32 @@ function baseWatchTargets(cwd: string, trustProject: boolean): string[] {
 
 function rootFingerprint(cwd: string, trustProject: boolean): string {
   return baseWatchTargets(cwd, trustProject).map(statToken).join('|')
+}
+
+/**
+ * Snapshot the invalidation generation and root stat fingerprint *before* an
+ * async discovery or `get_commands` RPC begins so a concurrent mutation cannot
+ * cause stale results to be persisted under post-mutation stat tokens.
+ */
+export function snapshotSkillCommandsCacheGuard(
+  cwd: string,
+  trustProject: boolean
+): SkillCommandsCacheGuard {
+  return {
+    generation: cacheGeneration,
+    fingerprint: cwd ? rootFingerprint(cwd, trustProject) : ''
+  }
+}
+
+function canStoreCacheEntry(
+  cwd: string,
+  trustProject: boolean,
+  guard: SkillCommandsCacheGuard
+): boolean {
+  return (
+    guard.generation === cacheGeneration &&
+    rootFingerprint(cwd, trustProject) === guard.fingerprint
+  )
 }
 
 function isCacheEntryFresh(entry: SkillCacheEntry): boolean {
@@ -299,13 +333,16 @@ export function seedSkillCommandsCache(
   cwd: string,
   customPiPath: string | undefined,
   trustProject: boolean,
-  commands: readonly PiCommand[]
+  commands: readonly PiCommand[],
+  guard?: SkillCommandsCacheGuard
 ): void {
   if (!cwd) return
+  if (guard && !canStoreCacheEntry(cwd, trustProject, guard)) return
   loadDiskCacheIfNeeded()
   const skills = commands.filter((command) => command.source === 'skill')
   const key = cacheKeyFor(cwd, customPiPath, trustProject)
   const watched = collectWatchedPathsForCommands(cwd, trustProject, skills)
+  if (guard && !canStoreCacheEntry(cwd, trustProject, guard)) return
   storeCacheEntry(key, watched, cloneCommands(skills))
 }
 
@@ -1019,7 +1056,8 @@ export async function discoverSkillCommands(
     return cloneCommands(cached.commands)
   }
 
-  const inflightKey = `${key}\0${rootFingerprint(cwd, trustProject)}\0${options.disableDiskScan ? 'rpc' : 'fast'}`
+  const startGuard = snapshotSkillCommandsCacheGuard(cwd, trustProject)
+  const inflightKey = `${key}\0${startGuard.generation}\0${startGuard.fingerprint}\0${options.disableDiskScan ? 'rpc' : 'fast'}`
   const existing = inFlightDiscoveries.get(inflightKey)
   if (existing) {
     return cloneCommands(await existing)
@@ -1032,8 +1070,12 @@ export async function discoverSkillCommands(
         const live = await options.queryLiveCommands()
         if (Array.isArray(live)) {
           const skills = live.filter((command) => command.source === 'skill')
-          const watched = collectWatchedPathsForCommands(cwd, trustProject, skills)
-          storeCacheEntry(key, watched, cloneCommands(skills))
+          if (canStoreCacheEntry(cwd, trustProject, startGuard)) {
+            const watched = collectWatchedPathsForCommands(cwd, trustProject, skills)
+            if (canStoreCacheEntry(cwd, trustProject, startGuard)) {
+              storeCacheEntry(key, watched, cloneCommands(skills))
+            }
+          }
           return skills
         }
       } catch {
@@ -1043,22 +1085,30 @@ export async function discoverSkillCommands(
 
     // Tier 3: direct disk discovery when using the standard Pi CLI.
     if (!options.disableDiskScan && !customPiPath?.trim()) {
+      const scanGuard = snapshotSkillCommandsCacheGuard(cwd, trustProject)
       const scanned = scanSkillsFromDisk(cwd, trustProject)
       if (scanned.ok) {
-        storeCacheEntry(key, scanned.watched, cloneCommands(scanned.commands))
+        if (canStoreCacheEntry(cwd, trustProject, scanGuard)) {
+          storeCacheEntry(key, scanned.watched, cloneCommands(scanned.commands))
+        }
         return scanned.commands
       }
     }
 
     // Tier 4: cold Pi RPC fallback (still cached with stat validation).
+    const rpcGuard = snapshotSkillCommandsCacheGuard(cwd, trustProject)
     const { commands, cacheable } = await runDiscoverSkillCommands(cwd, customPiPath, trustProject)
-    if (cacheable) {
+    if (cacheable && canStoreCacheEntry(cwd, trustProject, rpcGuard)) {
       const watched = collectWatchedPathsForCommands(cwd, trustProject, commands)
-      storeCacheEntry(key, watched, cloneCommands(commands))
+      if (canStoreCacheEntry(cwd, trustProject, rpcGuard)) {
+        storeCacheEntry(key, watched, cloneCommands(commands))
+      }
     }
     return commands
   })().finally(() => {
-    inFlightDiscoveries.delete(inflightKey)
+    if (inFlightDiscoveries.get(inflightKey) === task) {
+      inFlightDiscoveries.delete(inflightKey)
+    }
   })
 
   inFlightDiscoveries.set(inflightKey, task)

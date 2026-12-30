@@ -192,3 +192,65 @@ test('matching stays case-insensitive and the ceiling still reports truncation',
   for (const hit of capped.hits) perFile.set(hit.path, (perFile.get(hit.path) ?? 0) + 1)
   for (const [file, count] of perFile) assert.equal(count, 1, `${file} reported ${count} hits`)
 })
+
+test('editing a file evicts its superseded cache entry and avoids cascading eviction of upcoming files in a bounded cache', async (t) => {
+  t.after(() => resetTextSearchCache())
+
+  // 1. Repeated edits to one file must not pin dead old versions in the cache.
+  resetTextSearchCache()
+  const singleRoot = makeProject(t, { 'evolving.ts': 'version zero content\n' })
+  const evolvingPath = path.join(singleRoot, 'evolving.ts')
+  for (let version = 1; version <= 5; version += 1) {
+    const content = `version ${version} content ${'x'.repeat(version * 20)}\n`
+    writeFileSync(evolvingPath, content, 'utf8')
+    const stamp = new Date(Date.now() + version * 5_000)
+    utimesSync(evolvingPath, stamp, stamp)
+    await query(singleRoot, 'no-match-needle')
+    const stats = getTextSearchStats()
+    assert.equal(stats.cacheEntries, 1, `stale version left in cache on edit #${version}`)
+    assert.equal(stats.cacheBytes, content.length * 2, `stale bytes remained on edit #${version}`)
+  }
+
+  // 2. When the cache is full (30-entry / tight byte cap on a 40-file project) and file #0 is
+  //    edited and grows well past the byte slack, `makeRoom`'s eviction loop must genuinely run
+  //    and drop tail entries via `previousOrder` — never cascading through upcoming unvisited files
+  //    (#12, #24, ...).
+  const files: Record<string, string> = {}
+  const body = 'alpha beta gamma delta epsilon '.repeat(8) + '\n'
+  for (let index = 0; index < 40; index += 1) {
+    files[`file-${String(index).padStart(2, '0')}.ts`] = `// entry ${index}\n${body}`
+  }
+  const root = makeProject(t, files)
+  // 30 original files total 10 * 520 + 20 * 522 = 15,640 B; 30 * 522 = 15,660 B leaves only 20 B slack.
+  const maxBytes = 30 * (body.length + 12) * 2
+  resetTextSearchCache({ maxEntries: 30, maxBytes })
+
+  assert.equal((await query(root, 'nothing-says-this')).hits.length, 0)
+  const afterFirst = getTextSearchStats()
+  assert.equal(afterFirst.filesOpened, 40)
+  assert.equal(afterFirst.cacheEntries, 30)
+  assert.ok(afterFirst.cacheBytes <= maxBytes)
+
+  // Grow file-00 by ~3,000 B (~6 files' worth) so `makeRoom` must evict ~6 entries mid-walk.
+  const firstFile = path.join(root, 'file-00.ts')
+  writeFileSync(firstFile, `// edited entry 0\n${body}${'z'.repeat(1500)}\n`, 'utf8')
+  const future = new Date(Date.now() + 20_000)
+  utimesSync(firstFile, future, future)
+
+  assert.equal((await query(root, 'nothing-says-this')).hits.length, 0)
+  const afterSecond = getTextSearchStats()
+  const hitsOnSecond = afterSecond.cacheHits - afterFirst.cacheHits
+  const opensOnSecond = afterSecond.filesOpened - afterFirst.filesOpened
+  // Proves `makeRoom`'s byte-eviction loop genuinely ran and displaced ~6 entries.
+  assert.ok(
+    afterSecond.cacheEntries <= 25,
+    `expected byte-pressure eviction to shrink cacheEntries below 26, got ${afterSecond.cacheEntries}`
+  )
+  assert.ok(afterSecond.cacheBytes <= maxBytes)
+  // With `previousOrder`, eviction drops the tail (file-39, file-28..24) and keeps upcoming files
+  // 01..23 warm (23 hits). Without `previousOrder`, evicting LRU head file-12..17 cascades (~11 hits).
+  assert.ok(
+    hitsOnSecond >= 22,
+    `editing file-00 caused cascading evictions: expected >= 22 cache hits on walk 2, got ${hitsOnSecond} (opened ${opensOnSecond})`
+  )
+})

@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { windowsRootDirectory } from '../windows-system'
 import { TOOL_TYPES } from './tool-types'
 
 /**
@@ -39,15 +40,16 @@ function defaultComputerUseCacheDir(): string {
   return fromEnv ? path.resolve(fromEnv) : path.join(os.tmpdir(), 'pi-desktop-computer-use')
 }
 
-function findCscCompiler(): string | undefined {
+const CSC_RELATIVE_PATHS = [
+  path.join('Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
+  path.join('Microsoft.NET', 'Framework', 'v4.0.30319', 'csc.exe')
+]
+
+export function findCscCompiler(environment: NodeJS.ProcessEnv = process.env): string | undefined {
   if (process.platform !== 'win32') return undefined
-  const windir = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows'
-  const candidates = [
-    path.join(windir, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
-    path.join(windir, 'Microsoft.NET', 'Framework', 'v4.0.30319', 'csc.exe')
-  ]
-  for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate
+  for (const relative of CSC_RELATIVE_PATHS) {
+    const root = windowsRootDirectory(environment, relative)
+    if (root) return path.join(root, relative)
   }
   return undefined
 }
@@ -160,13 +162,18 @@ function cachedExePath() {
 }
 
 function findCscPath() {
-  const windir = process.env.SystemRoot || process.env.WINDIR || 'C:\\\\Windows';
-  const candidates = [
-    join(windir, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
-    join(windir, 'Microsoft.NET', 'Framework', 'v4.0.30319', 'csc.exe')
+  const roots = [process.env.SystemRoot, process.env.SYSTEMROOT, process.env.windir, process.env.WINDIR, 'C:\\\\Windows'];
+  const relatives = [
+    join('Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
+    join('Microsoft.NET', 'Framework', 'v4.0.30319', 'csc.exe')
   ];
-  for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
+  for (const root of roots) {
+    const value = (root || '').trim();
+    if (!value || value.includes('%')) continue;
+    for (const relative of relatives) {
+      const candidate = join(value, relative);
+      if (existsSync(candidate)) return candidate;
+    }
   }
   return null;
 }
@@ -330,6 +337,7 @@ function launchSession(exePath) {
     exePath,
     readySeen: false,
     stopped: false,
+    handedOff: false,
     buffer: '',
     stderr: '',
     pending: new Map(),
@@ -364,6 +372,7 @@ function launchSession(exePath) {
       const brokenExe = current.exePath;
       current.exePath = null;
       current.stopped = true;
+      current.handedOff = true;
       session = undefined;
       try { current.child.kill(); } catch {}
       try { unlinkSync(brokenExe); } catch {}
@@ -390,7 +399,7 @@ function launchSession(exePath) {
     const detail = current.stderr.trim();
     if (session === current && current.exePath && !current.readySeen && !current.stopped) {
       handleFailure(new Error(detail || 'Computer Use helper stopped'));
-    } else {
+    } else if (!current.handedOff) {
       retireSession(current, new Error(detail || 'Computer Use helper stopped'));
     }
     if (current.dir) {

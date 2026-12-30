@@ -6,6 +6,7 @@ import { StringDecoder } from 'node:string_decoder'
 import type { AuthStatus } from '@shared/types'
 import { resolvePiLaunch } from './locate'
 import { spawn } from './spawn'
+import { windowsSystemDirectory } from '../windows-system'
 
 export interface CliResult {
   code: number | null
@@ -29,12 +30,16 @@ const { syncBuiltinESMExports } = require('node:module')
 for (const method of ['spawn', 'spawnSync']) {
   const original = childProcess[method]
   childProcess[method] = function (...args) {
-    const optionsIndex = Array.isArray(args[1]) ? 2 : 1
-    const options = args[optionsIndex]
-    if (options && typeof options === 'object') {
-      args[optionsIndex] = { ...options, windowsHide: true }
-    } else {
-      args.splice(optionsIndex, 0, { windowsHide: true })
+    if (Array.isArray(args[1]) || args[1] === undefined || args[1] === null) {
+      const options = args[2]
+      if (options && typeof options === 'object') {
+        args[2] = { ...options, windowsHide: true }
+      } else {
+        if (args.length < 2) args[1] = []
+        args[2] = { windowsHide: true }
+      }
+    } else if (typeof args[1] === 'object') {
+      args[1] = { ...args[1], windowsHide: true }
     }
     return Reflect.apply(original, this, args)
   }
@@ -112,7 +117,9 @@ export function killProcessTree(child: ChildProcess, done: () => void): void {
     }
   }
   if (process.platform === 'win32' && child.pid) {
-    execFile('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], {
+    const systemDir = windowsSystemDirectory(process.env, 'taskkill.exe')
+    const taskkill = systemDir ? path.join(systemDir, 'taskkill.exe') : 'taskkill.exe'
+    execFile(taskkill, ['/PID', String(child.pid), '/T', '/F'], {
       windowsHide: true,
       timeout: 10_000
     }, () => {

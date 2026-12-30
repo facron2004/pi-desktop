@@ -38,7 +38,7 @@ test('file search drops stale results on query changes and cleared searches stop
   assert.match(textSearch, /if \(result\.truncated\) \{\s*\/\/ The file may have changed during the read\.[\s\S]*?return \{ hits: \[\], bytesRead, budgetExceeded: false, incomplete: true \}/)
   // The gate is not a thing the cache may step around: a hit is answered only
   // for a file whose text an earlier query read *through* the gate.
-  assert.match(textSearch, /rememberText\(textIdentity\(opened\.stats\), file, folded, order\)/)
+  assert.match(textSearch, /rememberText\(textIdentity\(opened\.stats\), file, folded, order, previousOrder, root\)/)
   // And only for the path it was read under. The walk does not report links
   // today (a junction is neither a file nor a directory to `readdir`), so this
   // is defence in depth: an entry keyed by identity alone would answer for an

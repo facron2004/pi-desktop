@@ -126,7 +126,9 @@ import {
   configureSkillCommandsCache,
   discoverSkillCommands,
   invalidateSkillCommandsCache,
-  seedSkillCommandsCache
+  seedSkillCommandsCache,
+  snapshotSkillCommandsCacheGuard,
+  type SkillCommandsCacheGuard
 } from './pi/command-catalog'
 import { effectiveTrust } from './project-trust'
 import { getModelThinkingLevels } from './pi/model-catalog'
@@ -4121,17 +4123,46 @@ export function registerIpc(context: IpcContext): void {
           context.flushInlineCommand?.(id)
         }
       }
-      const result = await supervisor.request(key, command, safePayload, timeoutMs, hint)
+      let skillSeedGuard:
+        | { cwd: string; trustProject: boolean; guard: SkillCommandsCacheGuard }
+        | undefined
       if (command === 'get_commands') {
+        const infoBefore = supervisor.sessionInfo?.(key)
+        if (infoBefore?.cwd && infoBefore.role === 'main') {
+          const settingsBefore = settings.get()
+          const trustBefore = effectiveTrust(settingsBefore, infoBefore.cwd)
+          const piPathBefore = settingsBefore.piPath?.trim() ?? ''
+          if (infoBefore.trustProject === trustBefore && (infoBefore.piPath ?? '') === piPathBefore) {
+            skillSeedGuard = {
+              cwd: infoBefore.cwd,
+              trustProject: trustBefore,
+              guard: snapshotSkillCommandsCacheGuard(infoBefore.cwd, trustBefore)
+            }
+          }
+        }
+      }
+      const result = await supervisor.request(key, command, safePayload, timeoutMs, hint)
+      if (command === 'get_commands' && skillSeedGuard) {
         const commands = (result as { commands?: PiCommand[] } | undefined)?.commands
         if (Array.isArray(commands)) {
           const info = supervisor.sessionInfo?.(key)
-          if (info?.cwd && info.role === 'main') {
+          if (
+            info?.cwd &&
+            info.role === 'main' &&
+            info.cwd === skillSeedGuard.cwd &&
+            info.trustProject === skillSeedGuard.trustProject
+          ) {
             const current = settings.get()
             const currentTrust = effectiveTrust(current, info.cwd)
             const currentPiPath = current.piPath?.trim() ?? ''
             if (info.trustProject === currentTrust && (info.piPath ?? '') === currentPiPath) {
-              seedSkillCommandsCache(info.cwd, current.piPath, currentTrust, commands)
+              seedSkillCommandsCache(
+                info.cwd,
+                current.piPath,
+                currentTrust,
+                commands,
+                skillSeedGuard.guard
+              )
             }
           }
         }

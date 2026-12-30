@@ -88,18 +88,16 @@ test('generate_image writes a decoded picture into the project and returns it in
   const project = mkdtempSync(path.join(process.cwd(), '.tmp-image-tool-run-'))
   const originalCwd = process.cwd()
   const originalFetch = globalThis.fetch
-  const calls: { url: string; init: { body?: string } }[] = []
-  globalThis.fetch = (async (url: string, init: { body?: string }) => {
+  const calls: { url: string; init: { body?: string; redirect?: string } }[] = []
+  globalThis.fetch = (async (url: string, init: { body?: string; redirect?: string }) => {
     calls.push({ url, init })
-    return {
-      ok: true,
-      status: 200,
-      json: async () => ({
+    return new Response(
+      JSON.stringify({
         data: [{ b64_json: TINY_PNG.toString('base64'), mime_type: 'image/png' }],
         model: 'test/image'
       }),
-      text: async () => ''
-    }
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )
   }) as unknown as typeof globalThis.fetch
 
   process.chdir(project)
@@ -144,12 +142,11 @@ test('generate_image saves into the configured output folder and ignores an unsa
   const originalCwd = process.cwd()
   const originalFetch = globalThis.fetch
   const originalDir = process.env.PI_DESKTOP_IMAGE_OUTPUT_DIR
-  globalThis.fetch = (async () => ({
-    ok: true,
-    status: 200,
-    json: async () => ({ data: [{ b64_json: TINY_PNG.toString('base64'), mime_type: 'image/png' }] }),
-    text: async () => ''
-  })) as unknown as typeof globalThis.fetch
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({ data: [{ b64_json: TINY_PNG.toString('base64'), mime_type: 'image/png' }] }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } }
+    )) as unknown as typeof globalThis.fetch
 
   process.chdir(project)
   try {
@@ -212,7 +209,7 @@ test('generate_image rechecks the output directory after the gateway response', 
   mkdirSync(outside)
   const originalCwd = process.cwd()
   const originalFetch = globalThis.fetch
-  let finishFetch!: (response: { ok: boolean; status: number; json: () => Promise<unknown>; text: () => Promise<string> }) => void
+  let finishFetch!: (response: Response) => void
   let notifyFetchStarted!: () => void
   const fetchStarted = new Promise<void>((resolve) => { notifyFetchStarted = resolve })
   globalThis.fetch = (async () => {
@@ -229,12 +226,12 @@ test('generate_image rechecks the output directory after the gateway response', 
     await fetchStarted
     rmSync(path.join(project, 'output'), { recursive: true, force: true })
     symlinkSync(outside, path.join(project, 'output'), process.platform === 'win32' ? 'junction' : 'dir')
-    finishFetch({
-      ok: true,
-      status: 200,
-      json: async () => ({ data: [{ b64_json: TINY_PNG.toString('base64'), mime_type: 'image/png' }] }),
-      text: async () => ''
-    })
+    finishFetch(
+      new Response(
+        JSON.stringify({ data: [{ b64_json: TINY_PNG.toString('base64'), mime_type: 'image/png' }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    )
 
     const result = await pending
     assert.equal(result.isError, true, 'the changed output path must fail closed')
@@ -251,4 +248,106 @@ test('generate_image fails closed on an empty prompt', async () => {
   const tool = await loadTool()
   const result = (await tool.execute('call-2', { prompt: '' })) as { isError?: boolean }
   assert.equal(result.isError, true, 'an empty prompt must fail closed')
+})
+
+test('generate_image passes redirect: "error" and enforces streamed byte caps on JSON and error bodies', async () => {
+  const tool = await loadTool()
+  const project = mkdtempSync(path.join(process.cwd(), '.tmp-image-tool-cap-'))
+  const originalCwd = process.cwd()
+  const originalFetch = globalThis.fetch
+  process.chdir(project)
+  try {
+    // 1. redirect: 'error' must always be passed so Authorization is never forwarded across redirects.
+    let capturedRedirect: unknown
+    globalThis.fetch = (async (_url: unknown, init?: { redirect?: unknown }) => {
+      capturedRedirect = init?.redirect
+      return new Response(
+        JSON.stringify({ data: [{ b64_json: TINY_PNG.toString('base64'), mime_type: 'image/png' }] }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    }) as unknown as typeof globalThis.fetch
+    const ok = (await tool.execute('call-redirect', { prompt: 'Check redirect' })) as { isError?: boolean }
+    assert.equal(ok.isError, undefined)
+    assert.equal(capturedRedirect, 'error', 'image-tool fetch must set redirect: "error"')
+
+    // 2. Oversized Content-Length is rejected before pulling body chunks and cancels the stream.
+    let lengthPulled = 0
+    let lengthCancelled = false
+    const lengthStream = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          lengthPulled += 1
+          controller.enqueue(new Uint8Array(1024))
+        },
+        cancel() {
+          lengthCancelled = true
+        }
+      },
+      { highWaterMark: 0 }
+    )
+    globalThis.fetch = (async () =>
+      new Response(lengthStream, {
+        status: 200,
+        headers: { 'Content-Length': String(200 * 1024 * 1024) }
+      })) as unknown as typeof globalThis.fetch
+    const tooLargeHeader = (await tool.execute('call-len', { prompt: 'Huge header' })) as {
+      isError?: boolean
+      content?: { text?: string }[]
+    }
+    assert.equal(tooLargeHeader.isError, true)
+    assert.match(tooLargeHeader.content?.[0]?.text ?? '', /too large/i)
+    assert.equal(lengthCancelled, true, 'oversized Content-Length stream must be cancelled')
+    assert.equal(lengthPulled, 0, 'must reject Content-Length overflow before reading chunks')
+
+    // 3. Oversized chunked JSON stream without Content-Length cancels promptly on overflow.
+    const oneMbChunk = new Uint8Array(1024 * 1024).fill(0x61)
+    let jsonChunks = 0
+    let jsonCancelled = false
+    const hugeJsonStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        jsonChunks += 1
+        controller.enqueue(oneMbChunk)
+        if (jsonChunks >= 200) controller.close()
+      },
+      cancel() {
+        jsonCancelled = true
+      }
+    })
+    globalThis.fetch = (async () => new Response(hugeJsonStream, { status: 200 })) as unknown as typeof globalThis.fetch
+    const tooLargeStream = (await tool.execute('call-stream', { prompt: 'Huge stream' })) as {
+      isError?: boolean
+      content?: { text?: string }[]
+    }
+    assert.equal(tooLargeStream.isError, true)
+    assert.match(tooLargeStream.content?.[0]?.text ?? '', /too large/i)
+    assert.equal(jsonCancelled, true, 'oversized JSON stream must be cancelled')
+    assert.ok(jsonChunks < 120, `should cancel promptly at cap, pulled ${jsonChunks} MB chunks`)
+
+    // 4. Oversized HTTP error stream truncates at the error byte cap without reading unbounded chunks.
+    let errorChunks = 0
+    let errorCancelled = false
+    const hugeErrorStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        errorChunks += 1
+        controller.enqueue(new Uint8Array(8192).fill(0x65))
+        if (errorChunks >= 50) controller.close()
+      },
+      cancel() {
+        errorCancelled = true
+      }
+    })
+    globalThis.fetch = (async () => new Response(hugeErrorStream, { status: 502 })) as unknown as typeof globalThis.fetch
+    const hugeError = (await tool.execute('call-err', { prompt: 'Huge error' })) as {
+      isError?: boolean
+      content?: { text?: string }[]
+    }
+    assert.equal(hugeError.isError, true)
+    assert.match(hugeError.content?.[0]?.text ?? '', /HTTP 502/)
+    assert.equal(errorCancelled, true, 'oversized error stream must be cancelled')
+    assert.ok(errorChunks <= 4, `should stop pulling error stream early, pulled ${errorChunks} chunks`)
+  } finally {
+    globalThis.fetch = originalFetch
+    process.chdir(originalCwd)
+    rmSync(project, { recursive: true, force: true })
+  }
 })

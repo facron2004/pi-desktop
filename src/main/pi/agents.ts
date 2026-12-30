@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { normalizeAgentDirectory } from '../workspace-files'
 
 /**
  * Named agent presets for the built-in subagent tool.
@@ -181,6 +182,15 @@ function readAgentDirectory(directory: string, workspaceRoot?: string): AgentPre
   return [...byName.values()]
 }
 
+function defaultGlobalAgentsDir(): string {
+  const configured = process.env.PI_CODING_AGENT_DIR?.trim()
+  if (configured) {
+    const normalized = normalizeAgentDirectory(configured)
+    if (normalized) return path.join(normalized, 'agents')
+  }
+  return path.join(os.homedir(), '.pi', 'agent', 'agents')
+}
+
 /**
  * The presets a conversation in `workspacePath` may delegate to. The global
  * directory is user-owned and always read; the project directory only while
@@ -189,7 +199,7 @@ function readAgentDirectory(directory: string, workspaceRoot?: string): AgentPre
 export function readAgentPresets(
   workspacePath: string | undefined,
   trusted: boolean,
-  globalAgentsDir: string = path.join(os.homedir(), '.pi', 'agent', 'agents')
+  globalAgentsDir: string = defaultGlobalAgentsDir()
 ): AgentPreset[] {
   const global = readAgentDirectory(globalAgentsDir)
   const project = trusted && workspacePath

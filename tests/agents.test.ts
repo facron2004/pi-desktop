@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { readAgentPresets } from '../src/main/pi/agents'
 
 const base = mkdtempSync(path.join(os.tmpdir(), 'pi-agents-test-'))
@@ -201,4 +202,31 @@ description: Second file
 Second.`)
   const dup = readAgentPresets(workspace, true, dupDir).find((preset) => preset.name === 'dup')
   assert.equal(dup?.description, 'First file', 'the result must not depend on directory enumeration order')
+})
+
+test('readAgentPresets honors PI_CODING_AGENT_DIR via normalizeAgentDirectory when globalAgentsDir is omitted', (t) => {
+  const customAgentDir = path.join(base, 'custom-agent-dir')
+  const customAgents = path.join(customAgentDir, 'agents')
+  mkdirSync(customAgents, { recursive: true })
+  writeAgent(customAgents, 'env-agent.md', `---
+name: env-agent
+description: Loaded from custom PI_CODING_AGENT_DIR
+---
+Custom agent body.`)
+
+  const prev = process.env.PI_CODING_AGENT_DIR
+  t.after(() => {
+    if (prev === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = prev
+  })
+
+  // Plain absolute path in PI_CODING_AGENT_DIR.
+  process.env.PI_CODING_AGENT_DIR = customAgentDir
+  const fromPath = readAgentPresets(workspace, false)
+  assert.equal(fromPath.some((preset) => preset.name === 'env-agent'), true)
+
+  // file:// URL supported by normalizeAgentDirectory.
+  process.env.PI_CODING_AGENT_DIR = pathToFileURL(customAgentDir).toString()
+  const fromUrl = readAgentPresets(workspace, false)
+  assert.equal(fromUrl.some((preset) => preset.name === 'env-agent'), true)
 })

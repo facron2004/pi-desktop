@@ -38,7 +38,13 @@ import { createChannelAdapter } from './channels/adapters'
 import { applyTaskbarIcon, registerNotificationIdentity, windowIconImage } from './app-icon'
 import { effectiveTrust } from './project-trust'
 import { emulateHarnessMedia, scheduleCapture, scheduleWindowClose } from './screenshot'
-import { didUserDataAclChange, scheduleUserDataAclSweep, secureUserDataDirectoryAsync, SettingsStore } from './settings'
+import {
+  didUserDataAclChange,
+  needsUserDataAclSweep,
+  scheduleUserDataAclSweep,
+  secureUserDataDirectoryAsync,
+  SettingsStore
+} from './settings'
 import { applyKeepAwake } from './keep-awake'
 import { configureExternalSessionRoots, encodeWorkspaceDir, resolveSessionRoot, resolveSessionRoots } from './sessions'
 import { TerminalManager } from './terminal'
@@ -256,6 +262,12 @@ function logRendererCrash(reason: string, exitCode: number): void {
 /** Last time a webview walked history, so a side button's two events count once. */
 const browserHistoryNavAt = new Map<number, number>()
 
+function isMainRendererWebContents(contents: Electron.WebContents | null | undefined): boolean {
+  if (!contents || contents.isDestroyed() || contents.getType() === 'webview') return false
+  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return false
+  return contents.id === mainWindow.webContents.id
+}
+
 function installSessionPermissionPolicies(): void {
   // The guest partition denies everything: a page in the Browser panel never
   // gets a location, a camera or the reader's clipboard, whatever a tool opened
@@ -266,18 +278,15 @@ function installSessionPermissionPolicies(): void {
   })
   browserSession.setPermissionCheckHandler(() => false)
 
-  // The app session answers only for the main renderer, and only for the
-  // permissions `mainPermissionAllowed` names — the terminal's copy and paste,
-  // and going fullscreen. Sensitive permissions are refused by default.
+  // The app session answers only for the main renderer window (not the tray
+  // popup or helper windows), and only for the permissions
+  // `mainPermissionAllowed` names — the terminal's copy and paste, and going
+  // fullscreen. Sensitive permissions are refused by default.
   session.defaultSession.setPermissionRequestHandler((requestContents, permission, callback) => {
-    const isMainRenderer = !requestContents.isDestroyed() && requestContents.getType() !== 'webview'
-    callback(isMainRenderer && mainPermissionAllowed(permission))
+    callback(isMainRendererWebContents(requestContents) && mainPermissionAllowed(permission))
   })
   session.defaultSession.setPermissionCheckHandler((requestContents, permission) => {
-    const isMainRenderer = Boolean(
-      requestContents && !requestContents.isDestroyed() && requestContents.getType() !== 'webview'
-    )
-    return isMainRenderer && mainPermissionAllowed(permission)
+    return isMainRendererWebContents(requestContents) && mainPermissionAllowed(permission)
   })
 }
 
@@ -1271,9 +1280,14 @@ async function start(): Promise<void> {
   applyTray()
   markBoot('main-after-window')
   // The child ACL pass is a migration, not a launch step: it touches tens of
-  // thousands of cached files, so it waits until the window is up and only runs
-  // when this launch actually rewrote the root ACL.
-  if (didUserDataAclChange()) scheduleUserDataAclSweep(app.getPath('userData'))
+  // thousands of cached files, so it waits until the window is up. Check the
+  // completion marker as well as `didUserDataAclChange()` so a launch that quit
+  // before the delay or failed mid-sweep retries automatically (one marker read,
+  // zero process spawns once secured).
+  const userDataDir = app.getPath('userData')
+  if (didUserDataAclChange() || needsUserDataAclSweep(userDataDir)) {
+    scheduleUserDataAclSweep(userDataDir)
+  }
 
   scheduleCapture({ window: mainWindow, supervisor: sup })
   scheduleWindowClose({ window: mainWindow })

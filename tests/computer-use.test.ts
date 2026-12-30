@@ -1,11 +1,12 @@
 import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire, syncBuiltinESMExports } from 'node:module'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { ChildProcess } from 'node:child_process'
-import { computerUseExtension, precompileComputerUseHelper } from '../src/main/pi/computer-use'
+import { computerUseExtension, findCscCompiler, precompileComputerUseHelper } from '../src/main/pi/computer-use'
 
 type Content = { type: string; text?: string; data?: string; mimeType?: string }
 type ToolResult = {
@@ -42,10 +43,15 @@ const realSpawn = nodeChildProcess.spawn
 let spawnCalls = 0
 const spawnedCommands: string[] = []
 const spawned: ChildProcess[] = []
+let spawnInterceptor: SpawnLike | null = null
 nodeChildProcess.spawn = (command, args, options) => {
   if (/powershell|win-desktop/i.test(command)) {
     spawnCalls += 1
     spawnedCommands.push(command)
+  }
+  if (spawnInterceptor) {
+    const intercepted = spawnInterceptor(command, args, options)
+    if (intercepted) return intercepted
   }
   const child = realSpawn(command, args, options)
   spawned.push(child)
@@ -74,8 +80,9 @@ after(async () => {
   rmSync(dir, { recursive: true, force: true, maxRetries: 40, retryDelay: 50 })
 })
 
-async function loadExtension(): Promise<Extension> {
-  const module = (await import(pathToFileURL(extensionFile).href)) as {
+async function loadExtension(cacheBuster = ''): Promise<Extension> {
+  const url = pathToFileURL(extensionFile).href + (cacheBuster ? `?v=${cacheBuster}` : '')
+  const module = (await import(url)) as {
     default: (pi: {
       registerTool: (tool: Tool) => void
       on: (event: string, handler: () => void) => () => void
@@ -229,4 +236,54 @@ test('precompiling caches win-desktop.exe and launches it directly without Power
   assert.match(spawnedCommands[beforeCommands] ?? '', /win-desktop-[0-9a-f]{16}\.exe$/i)
   // Shut down cleanly so the cached exe handle is released before temp cleanup.
   extension.handlers.get('session_shutdown')?.()
+})
+
+test('pre-ready cached exe error hands off to PowerShell fallback without close rejecting current.ready', async () => {
+  if (process.platform !== 'win32') return
+  const exePath = await precompileComputerUseHelper(cacheDir)
+  assert.ok(exePath, 'precompileComputerUseHelper did not produce win-desktop.exe')
+
+  // Load a fresh extension instance so `exeBroken` and `session` start clean.
+  const extension = await loadExtension('handoff-fallback')
+  let interceptedExe = false
+  let fallbackSpawned = false
+  spawnInterceptor = (command) => {
+    if (!interceptedExe && /win-desktop-[0-9a-f]{16}\.exe$/i.test(command)) {
+      interceptedExe = true
+      const fake = Object.assign(new EventEmitter(), {
+        stdout: Object.assign(new EventEmitter(), { setEncoding: () => {} }),
+        stderr: Object.assign(new EventEmitter(), { setEncoding: () => {} }),
+        stdin: Object.assign(new EventEmitter(), { write: () => true }),
+        kill: () => true,
+        exitCode: null,
+        signalCode: null
+      }) as unknown as ChildProcess
+      // Emit error first (launching fallback inside handleFailure), then close on the next tick.
+      queueMicrotask(() => {
+        fake.emit('error', Object.assign(new Error('AV blocked exe'), { code: 'EACCES' }))
+        setImmediate(() => fake.emit('close', 1, null))
+      })
+      return fake
+    }
+    if (/powershell/i.test(command)) fallbackSpawned = true
+    return undefined as unknown as ChildProcess
+  }
+  try {
+    const listed = await extension.tool.execute('handoff-list', { action: 'list_windows' })
+    assert.equal(interceptedExe, true, 'test should intercept cached win-desktop.exe')
+    assert.equal(fallbackSpawned, true, 'handleFailure must fall back to PowerShell')
+    assert.notEqual(listed.isError, true, `fallback should succeed, got: ${listed.content[0]?.text ?? ''}`)
+    assert.match(listed.content[0]?.text ?? '', /\S/)
+  } finally {
+    spawnInterceptor = null
+    extension.handlers.get('session_shutdown')?.()
+  }
+})
+
+test('findCscCompiler and generated extension skip unexpanded %SystemRoot% in WINDIR', () => {
+  if (process.platform !== 'win32') return
+  const resolved = findCscCompiler({ SystemRoot: undefined, WINDIR: '%SystemRoot%' })
+  assert.ok(resolved && !resolved.includes('%'), `expected valid csc.exe path, got ${String(resolved)}`)
+  const source = computerUseExtension()
+  assert.match(source, /value\.includes\('%'\)/, 'extension findCscPath must skip unexpanded % env values')
 })

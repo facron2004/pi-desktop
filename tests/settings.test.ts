@@ -7,17 +7,22 @@ import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
+  aclChildrenSecured,
+  needsUserDataAclSweep,
   parseWindowsUserSid,
   parseWindowsUserName,
   secureUserDataDirectory,
   secureUserDataDirectoryAsync,
   SettingsStore,
+  windowsRootDirectory,
   windowsUserDataAclCommands,
   windowsUserDataAclSecure,
   windowsSystemDirectory,
   windowsUserDataChildAclCommands,
   dedupeWorkspaces
 } from '../src/main/settings'
+import { emojiFontCandidates } from '../src/main/emoji-font'
+import { findCscCompiler } from '../src/main/pi/computer-use'
 import type { Workspace } from '../src/shared/types'
 
 const workspace = (id: string, path: string, lastOpenedAt: number): Workspace => ({
@@ -1073,4 +1078,94 @@ test('a normal quit writes the pending conversation-open hint', () => {
   // hint, so an ordinary exit does not lose the reader's last switch.
   const source = readFileSync(path.resolve(process.cwd(), 'src/main/app-main.ts'), 'utf8')
   assert.match(source, /app\.on\('before-quit'[\s\S]{0,800}settings\?\.flushLastSession\(\)/)
+})
+
+test('interrupted or missing Windows child ACL sweep retries via marker check rather than only didUserDataAclChange', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'pi-acl-marker-'))
+  const sid = 'S-1-5-21-1000-2000-3000-1001'
+  try {
+    assert.equal(aclChildrenSecured(dir, sid), false)
+    if (process.platform === 'win32') {
+      assert.equal(needsUserDataAclSweep(dir, sid), true, 'missing marker must schedule a retry sweep')
+    }
+
+    // Corrupt marker still triggers retry.
+    writeFileSync(path.join(dir, '.acl-children-secured-v1'), '{broken', 'utf8')
+    assert.equal(aclChildrenSecured(dir, sid), false)
+    if (process.platform === 'win32') {
+      assert.equal(needsUserDataAclSweep(dir, sid), true)
+    }
+
+    // Different SID triggers retry.
+    writeFileSync(
+      path.join(dir, '.acl-children-secured-v1'),
+      JSON.stringify({ sid: 'S-1-5-21-9999', at: Date.now() }),
+      'utf8'
+    )
+    assert.equal(aclChildrenSecured(dir, sid), false)
+    if (process.platform === 'win32') {
+      assert.equal(needsUserDataAclSweep(dir, sid), true)
+    }
+
+    // Matching SID completes the gate with zero further sweep scheduling.
+    writeFileSync(
+      path.join(dir, '.acl-children-secured-v1'),
+      JSON.stringify({ sid, at: Date.now() }),
+      'utf8'
+    )
+    assert.equal(aclChildrenSecured(dir, sid), true)
+    assert.equal(needsUserDataAclSweep(dir, sid), false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+
+  const appMain = readFileSync(path.resolve(process.cwd(), 'src/main/app-main.ts'), 'utf8')
+  assert.match(
+    appMain,
+    /needsUserDataAclSweep\([\s\S]{0,120}scheduleUserDataAclSweep\(/,
+    'app-main must schedule the child ACL sweep whenever the completion marker is missing'
+  )
+})
+
+test('shared Windows root and system helpers skip damaged %SystemRoot% values across tools and fonts', () => {
+  const fakeRoot = mkdtempSync(path.join(tmpdir(), 'pi-fake-win-'))
+  try {
+    mkdirSync(path.join(fakeRoot, 'System32'), { recursive: true })
+    mkdirSync(path.join(fakeRoot, 'Fonts'), { recursive: true })
+    mkdirSync(path.join(fakeRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319'), { recursive: true })
+    writeFileSync(path.join(fakeRoot, 'System32', 'taskkill.exe'), '')
+    writeFileSync(path.join(fakeRoot, 'Fonts', 'seguiemj.ttf'), '')
+    writeFileSync(path.join(fakeRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'), '')
+
+    // Unexpanded %SystemRoot% in WINDIR/SystemRoot is skipped in favor of a valid candidate.
+    assert.equal(
+      windowsRootDirectory({ SystemRoot: '%SystemRoot%', windir: fakeRoot }),
+      fakeRoot
+    )
+    assert.equal(
+      windowsSystemDirectory({ SystemRoot: '', WINDIR: '%SystemRoot%', windir: fakeRoot }, 'taskkill.exe'),
+      path.join(fakeRoot, 'System32')
+    )
+    const fontPaths = emojiFontCandidates('win32', {
+      SystemRoot: undefined,
+      WINDIR: '%SystemRoot%',
+      windir: fakeRoot,
+      LOCALAPPDATA: '%LOCALAPPDATA%'
+    })
+    assert.deepEqual(fontPaths, [path.join(fakeRoot, 'Fonts', 'seguiemj.ttf')])
+
+    if (process.platform === 'win32') {
+      assert.equal(
+        findCscCompiler({ SystemRoot: undefined, WINDIR: '%SystemRoot%', windir: fakeRoot }),
+        path.join(fakeRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe')
+      )
+      // Under a fully damaged env block (SystemRoot unset, WINDIR='%SystemRoot%'),
+      // fall back to C:\Windows rather than joining literal '%SystemRoot%'.
+      const damagedFonts = emojiFontCandidates('win32', { SystemRoot: undefined, WINDIR: '%SystemRoot%' })
+      assert.equal(damagedFonts.some((entry) => entry.includes('%')), false)
+      assert.match(windowsSystemDirectory({ WINDIR: '%SystemRoot%' }, 'taskkill.exe') ?? '', /system32$/i)
+    }
+  } finally {
+    rmSync(fakeRoot, { recursive: true, force: true })
+  }
 })

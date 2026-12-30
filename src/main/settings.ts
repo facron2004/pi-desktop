@@ -1,7 +1,7 @@
 import { app } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { execFile, execFileSync } from 'node:child_process'
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import type {
   AppSettings,
@@ -30,6 +30,9 @@ import { isSafeImageOutputDir, normaliseImageOutputDir, OUTPUT_DIR_ERROR } from 
 import { properLockfile } from './proper-lockfile'
 import { isScratchSessionCwd } from './scratch-path'
 import { projectlessPaths } from './user-data'
+import { windowsSystemDirectory } from './windows-system'
+
+export { windowsRootCandidates, windowsRootDirectory, windowsSystemDirectory } from './windows-system'
 
 /** Same folder, whatever slash style or drive-letter case it was opened with. */
 function workspaceKey(value: string): string {
@@ -607,6 +610,7 @@ async function secureWindowsUserDataDirectoryAsync(directory: string): Promise<b
       await runWindowsTool(icacls, args)
     }
     userDataAclChanged = true
+    try { unlinkSync(path.join(target, ACL_CHILDREN_MARKER)) } catch { /* no prior marker */ }
     try {
       if (/^[a-f\d]{64}$/i.test(readFileSync(marker, 'utf8').trim())) unlinkSync(marker)
     } catch {
@@ -686,7 +690,7 @@ export function windowsUserDataChildAclCommands(directory: string): string[][] {
 /** Names the completed child pass, so later launches skip it. */
 const ACL_CHILDREN_MARKER = '.acl-children-secured-v1'
 
-function aclChildrenSecured(directory: string, userSid: string): boolean {
+export function aclChildrenSecured(directory: string, userSid: string): boolean {
   try {
     const parsed: unknown = JSON.parse(readFileSync(path.join(directory, ACL_CHILDREN_MARKER), 'utf8'))
     if (!parsed || typeof parsed !== 'object') return false
@@ -839,30 +843,24 @@ export function didUserDataAclChange(): boolean {
 }
 
 /**
- * The Windows system directory the ACL tools live in.
+ * Whether `directory` still needs the background Windows child ACL pass.
  *
- * Every other Windows path in the app already treats `SystemRoot` as optional
- * (`process.env.SystemRoot || 'C:\\Windows'`); this gate was the one place that
- * made it required, and a machine whose environment block has lost it — an
- * installer rewriting that block, and `windir` left as the literal
- * `%SystemRoot%` — then failed to start before a single tool ran. The candidates
- * are accepted only when the tool itself is there, so a literal `%SystemRoot%`
- * is rejected instead of being joined into a path.
+ * Once the pass completes, `.acl-children-secured-v1` records the owning SID,
+ * so every later launch sees the marker in a single file read and spawns
+ * nothing. When a previous launch quit before the delay elapsed, exited
+ * mid-sweep, or failed `icacls`, the marker is absent and the next launch
+ * schedules the sweep again — even though the root ACL itself is already
+ * secured.
  */
-export function windowsSystemDirectory(
-  environment: NodeJS.ProcessEnv = process.env
-): string | undefined {
-  // The default is the same last resort the rest of the app uses, and it is
-  // checked like the others: a Windows installed elsewhere simply finds nothing
-  // here and the gate refuses to start, as it did before.
-  const roots = [environment.SystemRoot, environment.windir, environment.WINDIR, 'C:\\Windows']
-  for (const root of roots) {
-    const value = (root ?? '').trim()
-    if (!value || value.includes('%')) continue
-    const directory = path.join(value, 'System32')
-    if (existsSync(path.join(directory, 'icacls.exe'))) return directory
-  }
-  return undefined
+export function needsUserDataAclSweep(directory: string, userSid?: string): boolean {
+  if (process.platform !== 'win32') return false
+  const target = path.resolve(directory)
+  const sid = userSid ?? cachedWindowsIdentity?.userSid ?? (() => {
+    const systemDirectory = windowsSystemDirectory()
+    return systemDirectory ? windowsUserSid(systemDirectory) : undefined
+  })()
+  if (!sid) return false
+  return !aclChildrenSecured(target, sid)
 }
 
 function secureWindowsUserDataDirectory(directory: string): boolean {
@@ -884,6 +882,7 @@ function secureWindowsUserDataDirectory(directory: string): boolean {
       execFileSync(icacls, args, { stdio: 'ignore', windowsHide: true })
     }
     userDataAclChanged = true
+    try { unlinkSync(path.join(target, ACL_CHILDREN_MARKER)) } catch { /* no prior marker */ }
     try {
       if (/^[a-f\d]{64}$/i.test(readFileSync(marker, 'utf8').trim())) unlinkSync(marker)
     } catch {
@@ -911,6 +910,7 @@ function secureWindowsUserDataDirectory(directory: string): boolean {
 export function scheduleUserDataAclSweep(directory: string, delayMs = 6_000): void {
   if (process.platform !== 'win32') return
   const target = path.resolve(directory)
+  if (!needsUserDataAclSweep(target)) return
   const systemDirectory = windowsSystemDirectory()
   if (!systemDirectory) return
   const timer = setTimeout(() => {
@@ -931,7 +931,7 @@ function execFileAsync(file: string, args: string[]): Promise<void> {
 }
 
 async function runUserDataAclSweep(target: string, systemDirectory: string): Promise<void> {
-  const userSid = windowsUserSid(systemDirectory)
+  const userSid = (await windowsUserIdentityAsync(systemDirectory))?.userSid
   if (!userSid) return
   if (readdirSync(target).length === 0) return
   if (aclChildrenSecured(target, userSid)) return

@@ -5,7 +5,7 @@ import { hostname as osHostname, networkInterfaces } from 'node:os'
 import { performance } from 'node:perf_hooks'
 import { gzipSync } from 'node:zlib'
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
-import { readFile, stat } from 'node:fs/promises'
+import { lstat, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import type {
   AgentMessage,
@@ -1352,11 +1352,30 @@ export class RemoteAccessService {
     return this.status()
   }
 
+  private clearResponseCaches(): void {
+    this.sessionSnapshots.clear()
+    this.sessionSnapshotBody = null
+    this.lastCompressed = null
+    this.activityCache = null
+  }
+
+  private evictDeviceCaches(deviceId: string): void {
+    const prefix = `${deviceId}|`
+    for (const key of [...this.sessionSnapshots.keys()]) {
+      if (key.startsWith(prefix)) this.sessionSnapshots.delete(key)
+    }
+    this.sessionSnapshotBody = null
+    this.lastCompressed = null
+    this.activityCache = null
+  }
+
   async revokeDevice(id: string): Promise<RemoteAccessStatus> {
+    this.evictDeviceCaches(id)
     if (!await this.persistState((current) => ({
       ...current,
       devices: current.devices.filter((device) => device.id !== id)
     }))) await this.stopServer()
+    else this.evictDeviceCaches(id)
     return this.status()
   }
 
@@ -1366,6 +1385,7 @@ export class RemoteAccessService {
     this.stateSyncTimer = undefined
     this.clearPendingStreamEvents()
     this.clearAllPendingDialogs()
+    this.clearResponseCaches()
     await this.enqueueLifecycle(async () => {
       this.enabled = false
       await this.stopServer()
@@ -1843,6 +1863,7 @@ export class RemoteAccessService {
     this.activeRekeys.clear()
     this.clearPendingStreamEvents()
     this.clearAllPendingDialogs()
+    this.clearResponseCaches()
     this.sessionModelOverrides.clear()
     for (const stream of [...this.streams]) this.closeStream(stream)
     const server = this.server
@@ -2300,17 +2321,23 @@ export class RemoteAccessService {
       // what the projection depends on, so an unchanged file answers from what
       // the last request built; the live fields around it (a run, a dialog, the
       // model) are read fresh every time.
-      const snapshotKey = `${device.id}|${pathKey(ref.file)}`
-      const identity = await stat(ref.file, { bigint: true })
-        .then((stats) => `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeNs}`, () => '')
+      const fileKey = pathKey(ref.file)
+      const snapshotKey = `${device.id}|${fileKey}`
+      const identity = await lstat(ref.file, { bigint: true }).then(
+        (stats) =>
+          stats.isFile() && !stats.isSymbolicLink() && stats.nlink === 1n
+            ? `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeNs}:${stats.ctimeNs}`
+            : '',
+        () => ''
+      )
       const kept = identity ? this.sessionSnapshots.get(snapshotKey) : undefined
       let messages: AgentMessage[]
       let truncated: boolean
       let safeMessages: AgentMessage[]
       if (kept && kept.identity === identity) {
-        // The same file the last request read (the `stat` above is the proof),
-        // so the projection it produced is still the projection — and the gate
-        // that let it through is the one it was read under.
+        // The same regular, unlinked file the last request read (the `lstat`
+        // above is the proof), so the projection it produced is still valid —
+        // and the gate that let it through is the one it was read under.
         this.requireActiveSession(device.id, ref)
         messages = kept.messages
         safeMessages = kept.safe
@@ -2350,18 +2377,21 @@ export class RemoteAccessService {
       const sessionModel = await this.resolveSessionModelInfo(device.id, ref, messages)
       this.requireActiveSession(device.id, ref)
       const sessionInfo = this.options.supervisor.sessionInfo(ref.file)
-      const pendingDialogs = this.pendingDialogs.get(pathKey(ref.file)) ?? []
+      const pendingDialogs = this.pendingDialogs.get(fileKey) ?? []
       // Everything the body is made of, in one string: an unchanged reconnect
       // gets the bytes that were serialised last time instead of serialising a
       // few hundred kilobytes again (and `compress` keeps the gzip of them).
-      const signature = [
-        identity,
-        sessionInfo?.running === true ? 'run' : 'idle',
-        pendingDialogs.map((dialog) => dialog.id).join(','),
-        sessionModel.model ?? '',
-        sessionModel.thinkingLevel ?? ''
-      ].join('|')
-      if (this.sessionSnapshotBody?.signature === signature) {
+      const signature = identity
+        ? [
+            fileKey,
+            identity,
+            sessionInfo?.running === true ? 'run' : 'idle',
+            pendingDialogs.map((dialog) => dialog.id).join(','),
+            sessionModel.model ?? '',
+            sessionModel.thinkingLevel ?? ''
+          ].join('|')
+        : ''
+      if (identity && this.sessionSnapshotBody?.signature === signature) {
         this.sendJsonBody(response, 200, this.sessionSnapshotBody.body)
         return
       }
@@ -2377,7 +2407,9 @@ export class RemoteAccessService {
         model: sessionModel.model,
         thinkingLevel: sessionModel.thinkingLevel
       })
-      this.sessionSnapshotBody = { signature, body }
+      if (identity) {
+        this.sessionSnapshotBody = { signature, body }
+      }
       this.sendJsonBody(response, 200, body)
       return
     }

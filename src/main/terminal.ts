@@ -8,6 +8,7 @@ import {
   type TerminalSessionInfo
 } from '@shared/types'
 import { resolveShellSpec } from './shell'
+import { windowsRootDirectory, windowsSystemDirectory } from './windows-system'
 import { canonicalPath } from './pi/session-file'
 import { assertTerminalWorkingDirectory } from './terminal-path'
 import { isPathWithin } from './workspace-files'
@@ -48,7 +49,10 @@ function clamp(value: number, min: number, max: number): number {
 }
 
 function stopWindowsTerminalTree(pid: number): Promise<boolean> {
-  const taskkill = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe')
+  const systemDir = windowsSystemDirectory(process.env, 'taskkill.exe')
+  const taskkill = systemDir
+    ? path.join(systemDir, 'taskkill.exe')
+    : path.join(windowsRootDirectory() ?? 'C:\\Windows', 'System32', 'taskkill.exe')
   return new Promise(resolve => {
     execFile(taskkill, ['/PID', String(pid), '/T', '/F'], {
       windowsHide: true,

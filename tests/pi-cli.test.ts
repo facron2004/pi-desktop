@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { piVersion, runPiCli } from '../src/main/pi/cli'
@@ -213,6 +213,60 @@ console.log('1.0.1-custom');`
     )
     assert.equal(await piVersion(script), '1.0.1-custom')
     assert.equal(readFileSync(countFile, 'utf8').length, 2)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Windows child-process preload preserves options for spawn(cmd, undefined, options) and spawnSync(cmd, undefined, options)', {
+  skip: process.platform !== 'win32'
+}, async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'pi-cli-preload-args-'))
+  const subDir = path.join(dir, 'child-cwd')
+  mkdirSync(subDir, { recursive: true })
+  const script = path.join(dir, 'probe-spawn.js')
+  writeFileSync(
+    script,
+    `
+const { spawn, spawnSync } = require('node:child_process')
+const subDir = ${JSON.stringify(subDir)}
+const innerCmd = JSON.stringify(process.execPath) + ' -e "process.stdout.write(process.cwd() + \\'|\\' + process.env.PRELOAD_KEEP)"'
+const syncRes = spawnSync(innerCmd, undefined, {
+  cwd: subDir,
+  env: { ...process.env, PRELOAD_KEEP: 'sync-ok' },
+  shell: true,
+  encoding: 'utf8'
+})
+if (syncRes.status !== 0) {
+  console.error('sync failed:', syncRes.status, syncRes.error, syncRes.stderr)
+  process.exit(2)
+}
+const child = spawn(innerCmd, undefined, {
+  cwd: subDir,
+  env: { ...process.env, PRELOAD_KEEP: 'async-ok' },
+  shell: true,
+  stdio: ['ignore', 'pipe', 'pipe']
+})
+let out = ''
+child.stdout.setEncoding('utf8')
+child.stdout.on('data', (chunk) => { out += chunk })
+child.on('close', (code) => {
+  if (code !== 0) process.exit(3)
+  process.stdout.write(JSON.stringify({ sync: syncRes.stdout, async: out }))
+})
+`,
+    'utf8'
+  )
+  try {
+    const result = await runPiCli(['probe'], { customPiPath: script, timeoutMs: 30_000 })
+    assert.equal(result.code, 0, `preload probe failed: ${result.stderr}`)
+    const parsed = JSON.parse(result.stdout) as { sync: string; async: string }
+    const [syncCwd, syncMarker] = parsed.sync.split('|')
+    const [asyncCwd, asyncMarker] = parsed.async.split('|')
+    assert.equal(syncCwd.toLowerCase(), subDir.toLowerCase(), 'spawnSync(cmd, undefined, opts) must preserve cwd')
+    assert.equal(syncMarker, 'sync-ok', 'spawnSync(cmd, undefined, opts) must preserve env')
+    assert.equal(asyncCwd.toLowerCase(), subDir.toLowerCase(), 'spawn(cmd, undefined, opts) must preserve cwd')
+    assert.equal(asyncMarker, 'async-ok', 'spawn(cmd, undefined, opts) must preserve env')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

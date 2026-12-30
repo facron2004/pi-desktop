@@ -85,7 +85,14 @@ interface CachedText {
 
 /** Least recently used first: the map's insertion order is the eviction order. */
 const cachedText = new Map<string, CachedText>()
+/** Latest identity key currently cached for each file path, so edits evict stale versions immediately. */
+const pathToKey = new Map<string, string>()
+/** Last known walk order per project root, so mid-walk evictions never thrash upcoming files. */
+const walkOrderByRoot = new Map<string, Map<string, number>>()
+const MAX_TRACKED_WALK_ROOTS = 4
 let cachedTextBytes = 0
+let maxCachedTextBytes = MAX_CACHED_TEXT_BYTES
+let maxCachedTextEntries = MAX_CACHED_TEXT_ENTRIES
 
 let queries = 0
 let filesOpened = 0
@@ -110,13 +117,45 @@ export function getTextSearchStats(): TextSearchStats {
 }
 
 /** Forget every kept file. The instruments and the tests need a cold start. */
-export function resetTextSearchCache(): void {
+export function resetTextSearchCache(limits?: { maxBytes?: number; maxEntries?: number }): void {
   cachedText.clear()
+  pathToKey.clear()
+  walkOrderByRoot.clear()
   cachedTextBytes = 0
+  maxCachedTextBytes = limits?.maxBytes ?? MAX_CACHED_TEXT_BYTES
+  maxCachedTextEntries = limits?.maxEntries ?? MAX_CACHED_TEXT_ENTRIES
   queries = 0
   filesOpened = 0
   filesFolded = 0
   cacheHits = 0
+}
+
+function rootOrderKey(root: string): string {
+  const resolved = path.resolve(root)
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
+function isInsideRoot(root: string, file: string): boolean {
+  const rel = path.relative(root, file)
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
+}
+
+function rememberWalkOrder(rootKey: string, order: Map<string, number>): void {
+  walkOrderByRoot.delete(rootKey)
+  walkOrderByRoot.set(rootKey, order)
+  while (walkOrderByRoot.size > MAX_TRACKED_WALK_ROOTS) {
+    const oldest = walkOrderByRoot.keys().next().value
+    if (oldest === undefined) break
+    walkOrderByRoot.delete(oldest)
+  }
+}
+
+function deleteCachedEntry(key: string): void {
+  const existing = cachedText.get(key)
+  if (!existing) return
+  cachedText.delete(key)
+  cachedTextBytes -= existing.bytes
+  if (pathToKey.get(existing.path) === key) pathToKey.delete(existing.path)
 }
 
 /**
@@ -154,50 +193,81 @@ function recallText(key: string): CachedText | undefined {
  * This is the policy `sessions.ts` uses for the conversation search's text, and
  * for the same reason.
  */
-function evictionVictim(order: Map<string, number>): string | undefined {
+function evictionVictim(
+  order: Map<string, number>,
+  previousOrder: Map<string, number> | undefined,
+  activeRoot: string
+): string | undefined {
   let victim: string | undefined
   let victimOrder = -1
+  let lastUnknownInRoot: string | undefined
   for (const [key, entry] of cachedText) {
-    const index = order.get(entry.path)
-    if (index === undefined) return key
+    if (!isInsideRoot(activeRoot, entry.path)) return key
+    const index = order.get(entry.path) ?? previousOrder?.get(entry.path)
+    if (index === undefined) {
+      // Never pick the LRU head for an unvisited file under the active root:
+      // keep walking so we fall back to the MRU tail only if needed.
+      lastUnknownInRoot = key
+      continue
+    }
     if (index > victimOrder) {
       victim = key
       victimOrder = index
     }
   }
-  return victim
+  // When a prior walk recorded this root's order, an entry absent from both
+  // `order` and `previousOrder` is no longer part of the walk (e.g., deleted),
+  // so evict its tail first; otherwise evict the farthest file in the walk.
+  if (previousOrder && lastUnknownInRoot !== undefined) return lastUnknownInRoot
+  return victim ?? lastUnknownInRoot
 }
 
 /**
  * Drop entries until `bytes` more fit, under both the byte and the entry bound.
  *
- * The victim is chosen by `evictionVictim`; the key being written is never the
- * victim of its own insertion.
+ * Superseded versions of `file` are evicted before choosing any other victim so
+ * editing an early file never leaves a dead version pinned in the cache.
  */
-function makeRoom(key: string, bytes: number, order: Map<string, number>): void {
-  const previous = cachedText.get(key)
-  if (previous) {
-    cachedTextBytes -= previous.bytes
-    cachedText.delete(key)
+function makeRoom(
+  key: string,
+  file: string,
+  bytes: number,
+  order: Map<string, number>,
+  previousOrder: Map<string, number> | undefined,
+  activeRoot: string
+): void {
+  deleteCachedEntry(key)
+  const previousKeyForPath = pathToKey.get(file)
+  if (previousKeyForPath && previousKeyForPath !== key) {
+    deleteCachedEntry(previousKeyForPath)
   }
   while (
-    (cachedTextBytes + bytes > MAX_CACHED_TEXT_BYTES || cachedText.size >= MAX_CACHED_TEXT_ENTRIES) &&
+    (cachedTextBytes + bytes > maxCachedTextBytes || cachedText.size >= maxCachedTextEntries) &&
     cachedText.size > 0
   ) {
-    const victim = evictionVictim(order)
+    const victim = evictionVictim(order, previousOrder, activeRoot)
     if (victim === undefined || victim === key) break
-    const evicted = cachedText.get(victim)
-    if (!evicted) break
-    cachedText.delete(victim)
-    cachedTextBytes -= evicted.bytes
+    deleteCachedEntry(victim)
   }
 }
 
-function rememberText(key: string, file: string, folded: string, order: Map<string, number>): void {
+function rememberText(
+  key: string,
+  file: string,
+  folded: string,
+  order: Map<string, number>,
+  previousOrder: Map<string, number> | undefined,
+  activeRoot: string
+): void {
   const bytes = folded.length * 2
-  if (bytes > MAX_CACHED_TEXT_BYTES) return
-  makeRoom(key, bytes, order)
+  const previousKeyForPath = pathToKey.get(file)
+  if (previousKeyForPath && previousKeyForPath !== key) {
+    deleteCachedEntry(previousKeyForPath)
+  }
+  if (bytes > maxCachedTextBytes) return
+  makeRoom(key, file, bytes, order, previousOrder, activeRoot)
   cachedText.set(key, { folded, bytes, path: file })
+  pathToKey.set(file, key)
   cachedTextBytes += bytes
 }
 
@@ -214,10 +284,13 @@ function rememberSkip(
   key: string,
   file: string,
   skip: 'too-big' | 'not-file',
-  order: Map<string, number>
+  order: Map<string, number>,
+  previousOrder: Map<string, number> | undefined,
+  activeRoot: string
 ): void {
-  makeRoom(key, 0, order)
+  makeRoom(key, file, 0, order, previousOrder, activeRoot)
   cachedText.set(key, { folded: '', skip, bytes: 0, path: file })
+  pathToKey.set(file, key)
 }
 
 /**
@@ -366,7 +439,8 @@ async function searchFileText(
   preResolvedRoot: string | undefined,
   superseded: () => boolean,
   deniedChecker: DeniedExternalChecker,
-  order: Map<string, number>
+  order: Map<string, number>,
+  previousOrder: Map<string, number> | undefined
 ): Promise<FileScan> {
   const perFile = Math.min(remainingHits, MAX_TEXT_HITS_PER_FILE)
   if (perFile <= 0 || remainingBytes <= 0) {
@@ -381,7 +455,12 @@ async function searchFileText(
   if (cachedText.size > 0) {
     const probe = await stat(file, { bigint: true }).catch(() => null)
     if (probe?.isFile()) {
-      const kept = recallText(textIdentity(probe))
+      const probeKey = textIdentity(probe)
+      const previousKeyForPath = pathToKey.get(file)
+      if (previousKeyForPath && previousKeyForPath !== probeKey) {
+        deleteCachedEntry(previousKeyForPath)
+      }
+      const kept = recallText(probeKey)
       // The identity says "the same bytes"; the path says "the same file where
       // it was read". Today's walk reports a link as neither a file nor a
       // directory, so it never yields one and this can only matter if that
@@ -437,11 +516,11 @@ async function searchFileText(
     if (!stats.isFile() || stats.size === 0n) {
       // An empty file, or something that stopped being a regular file: nothing
       // to search, and nothing that a later query has to read again.
-      rememberSkip(textIdentity(stats), file, 'not-file', order)
+      rememberSkip(textIdentity(stats), file, 'not-file', order, previousOrder, root)
       return { hits: [], bytesRead: 0, budgetExceeded: false, incomplete: false }
     }
     if (stats.size > BigInt(MAX_FILE_BYTES)) {
-      rememberSkip(textIdentity(stats), file, 'too-big', order)
+      rememberSkip(textIdentity(stats), file, 'too-big', order, previousOrder, root)
       return { hits: [], bytesRead: 0, budgetExceeded: false, incomplete: true }
     }
     if (stats.size > BigInt(remainingBytes)) {
@@ -486,7 +565,7 @@ async function searchFileText(
     // The file decoded to no text — a picture, a font, a binary blob. That is a
     // negative answer, and it stays one while the file's identity does, which is
     // what keeps the next query from opening it again.
-    rememberText(textIdentity(opened.stats), file, '', order)
+    rememberText(textIdentity(opened.stats), file, '', order, previousOrder, root)
     return { hits: [], bytesRead, budgetExceeded: false, incomplete: false }
   }
   const folded = content.toLowerCase()
@@ -494,7 +573,7 @@ async function searchFileText(
   // Kept only now: the text the gate read is the text the next query reuses.
   // `stats` is the identity the open was made against, so a file that moved
   // between the read and this line is simply not kept.
-  rememberText(textIdentity(opened.stats), file, folded, order)
+  rememberText(textIdentity(opened.stats), file, folded, order, previousOrder, root)
   return { hits: matchesInText(file, content, folded, needle, perFile), bytesRead, budgetExceeded: false, incomplete: false }
 }
 
@@ -528,6 +607,8 @@ export async function searchWorkspaceText(request: TextSearchRequest): Promise<T
   if (!needle) return { hits: [], truncated: false }
   queries += 1
   const base = path.resolve(request.root)
+  const rootKey = rootOrderKey(base)
+  const previousOrder = walkOrderByRoot.get(rootKey)
   const realRoot = await realpath(request.root).catch(() => undefined)
   const deniedChecker = request.deniedChecker
   const ceiling = request.ceiling
@@ -563,7 +644,18 @@ export async function searchWorkspaceText(request: TextSearchRequest): Promise<T
       ))
       const results = await Promise.all(
         batch.slice(offset, offset + width).map(file =>
-          searchFileText(base, file, needle, remainingHits, remainingBytes, realRoot, superseded, deniedChecker, order)
+          searchFileText(
+            base,
+            file,
+            needle,
+            remainingHits,
+            remainingBytes,
+            realRoot,
+            superseded,
+            deniedChecker,
+            order,
+            previousOrder
+          )
         )
       )
       offset += width
@@ -613,6 +705,21 @@ export async function searchWorkspaceText(request: TextSearchRequest): Promise<T
     }
   )
   await flushPending()
+  if (!superseded() && order.size > 0) {
+    if (!stopWalk && !walked.truncated) {
+      rememberWalkOrder(rootKey, order)
+    } else if (!previousOrder) {
+      rememberWalkOrder(rootKey, order)
+    } else {
+      const merged = new Map(order)
+      let nextIndex = merged.size
+      for (const [file] of previousOrder) {
+        if (merged.size >= MAX_TEXT_SEARCH_SCAN_ENTRIES) break
+        if (!merged.has(file)) merged.set(file, nextIndex++)
+      }
+      rememberWalkOrder(rootKey, merged)
+    }
+  }
   if (superseded()) return { hits: [], truncated: false }
   if (walked.truncated) truncated = true
   hits.sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line)

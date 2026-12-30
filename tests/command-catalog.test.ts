@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { PiCommand } from '@shared/types'
@@ -8,7 +8,8 @@ import {
   configureSkillCommandsCache,
   discoverSkillCommands,
   invalidateSkillCommandsCache,
-  seedSkillCommandsCache
+  seedSkillCommandsCache,
+  snapshotSkillCommandsCacheGuard
 } from '../src/main/pi/command-catalog'
 
 function writeSkill(dir: string, folder: string, frontmatter: string, body = 'Body\n'): string {
@@ -346,4 +347,98 @@ test('symlink directory cycles terminate cleanly and Tier 2 watches baseDir pare
   })
   assert.equal(liveCalls, 2, 'adding a sibling skill under dirname(baseDir) must invalidate Tier 2 cache')
   assert.deepEqual(second.map((c) => c.name).sort(), ['skill:pkg-one', 'skill:pkg-two'])
+})
+
+test('concurrent invalidation or mutation during async discovery or passive seed never poisons memory or disk cache', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'pi-cmd-race-'))
+  const fakeHome = path.join(root, 'home')
+  const agentDir = path.join(fakeHome, '.pi', 'agent')
+  const skillsDir = path.join(agentDir, 'skills')
+  const workspace = path.join(root, 'workspace')
+  const diskCache = path.join(root, 'skill-catalog-cache.json')
+  mkdirSync(skillsDir, { recursive: true })
+  mkdirSync(workspace, { recursive: true })
+
+  const prevAgentDir = process.env.PI_CODING_AGENT_DIR
+  const prevHome = process.env.HOME
+  process.env.PI_CODING_AGENT_DIR = agentDir
+  process.env.HOME = fakeHome
+  configureSkillCommandsCache(diskCache)
+  invalidateSkillCommandsCache()
+  t.after(() => {
+    if (prevAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = prevAgentDir
+    if (prevHome === undefined) delete process.env.HOME
+    else process.env.HOME = prevHome
+    configureSkillCommandsCache(null)
+    invalidateSkillCommandsCache()
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  writeSkill(skillsDir, 'before-skill', 'name: before-skill\ndescription: Present before mutation')
+
+  // 1. Start an async Tier 2 discovery and invalidate while it is in flight.
+  let releaseLive!: (value: PiCommand[]) => void
+  let startedLive!: () => void
+  const liveStarted = new Promise<void>((resolve) => { startedLive = resolve })
+  const staleDiscovery = discoverSkillCommands(workspace, undefined, false, {
+    queryLiveCommands: () => {
+      startedLive()
+      return new Promise<PiCommand[]>((resolve) => { releaseLive = resolve })
+    }
+  })
+  await liveStarted
+
+  // Package/resource mutation writes a new skill and invalidates cache mid-flight.
+  writeSkill(skillsDir, 'after-skill', 'name: after-skill\ndescription: Added during in-flight discovery')
+  const future = new Date(Date.now() + 5000)
+  utimesSync(skillsDir, future, future)
+  invalidateSkillCommandsCache()
+
+  // Resolving the stale discovery must NOT store stale pre-mutation skills into memory or disk cache.
+  releaseLive([{ name: 'skill:before-skill', description: 'Stale', source: 'skill' }])
+  const staleResult = await staleDiscovery
+  assert.deepEqual(staleResult.map((c) => c.name), ['skill:before-skill'])
+  assert.equal(existsSync(diskCache), false, 'stale in-flight discovery must not persist to disk cache')
+
+  // Next discovery must not hit a poisoned cache; it sees both skills from disk.
+  const fresh = await discoverSkillCommands(workspace, undefined, false)
+  assert.deepEqual(fresh.map((c) => c.name).sort(), ['skill:after-skill', 'skill:before-skill'])
+
+  // 2. Passive seedSkillCommandsCache with a pre-request guard rejects stale results after invalidation or fingerprint change.
+  invalidateSkillCommandsCache()
+  const guardBeforeInvalidation = snapshotSkillCommandsCacheGuard(workspace, false)
+  invalidateSkillCommandsCache()
+  seedSkillCommandsCache(
+    workspace,
+    '/custom/pi',
+    false,
+    [{ name: 'skill:stale-seed', description: 'Stale seed', source: 'skill' }],
+    guardBeforeInvalidation
+  )
+  assert.equal(existsSync(diskCache), false, 'seedSkillCommandsCache must skip store when generation changed')
+
+  const guardBeforeMutation = snapshotSkillCommandsCacheGuard(workspace, false)
+  writeSkill(skillsDir, 'third-skill', 'name: third-skill\ndescription: Fingerprint changed')
+  const future2 = new Date(Date.now() + 10000)
+  utimesSync(skillsDir, future2, future2)
+  seedSkillCommandsCache(
+    workspace,
+    '/custom/pi',
+    false,
+    [{ name: 'skill:stale-fingerprint', description: 'Stale seed', source: 'skill' }],
+    guardBeforeMutation
+  )
+  assert.equal(existsSync(diskCache), false, 'seedSkillCommandsCache must skip store when rootFingerprint changed')
+
+  // ipc.ts must capture snapshotSkillCommandsCacheGuard before awaiting supervisor.request('get_commands').
+  const ipcSource = readFileSync(path.resolve(process.cwd(), 'src/main/ipc.ts'), 'utf8')
+  const guardPos = ipcSource.indexOf('snapshotSkillCommandsCacheGuard(')
+  const requestPos = ipcSource.indexOf(
+    'await supervisor.request(key, command, safePayload, timeoutMs, hint)',
+    guardPos
+  )
+  assert.ok(guardPos > 0 && requestPos > guardPos, 'ipc.ts must snapshot guard before awaiting get_commands RPC')
+  const seedPos = ipcSource.indexOf('seedSkillCommandsCache(', requestPos)
+  assert.ok(seedPos > requestPos, 'ipc.ts must pass captured guard to seedSkillCommandsCache after RPC')
 })

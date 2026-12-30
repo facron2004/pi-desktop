@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { hostname as osHostname, tmpdir } from 'node:os'
 import { Readable } from 'node:stream'
@@ -3448,4 +3448,125 @@ test('SSE streams enable TCP keep-alive, reap backpressured peers despite heartb
   assert.equal(timedOut.res.listenerCount('close'), 0)
   assert.equal(timedOut.res.listenerCount('drain'), 0)
   assert.equal(timedOut.socket.listenerCount('timeout'), 0)
+})
+
+test('GET /api/session probes with lstat/nlink/ctimeNs, includes pathKey and identity guard in sessionSnapshotBody, and clears caches on stop/dispose/revoke', async (t) => {
+  const h = remoteHarness(t)
+  const workspacePath = path.join(h.userData, 'cache-hardening-ws')
+  mkdirSync(workspacePath, { recursive: true })
+  h.settings.workspaces = [{ id: 'ws-cache', path: workspacePath }]
+
+  const sessionA = 'session-cache-a'
+  const sessionB = 'session-cache-b'
+  const fileA = writeRemoteSessionFile(h.sessionRoot, workspacePath, sessionA)
+  writeRemoteSessionFile(h.sessionRoot, workspacePath, sessionB)
+
+  const cacheInternals = h.service as unknown as {
+    server: { close: (cb: () => void) => void; closeAllConnections: () => void } | null
+    sessionSnapshots: Map<string, { identity: string; messages: unknown[]; safe: unknown[]; truncated: boolean }>
+    sessionSnapshotBody: { signature: string; body: string } | null
+    lastCompressed: { body: string; compressed: Buffer } | null
+    activityCache: { at: number; signature: string; core: string; body: string; etag: string } | null
+    stopServer: () => Promise<void>
+  }
+
+  // 1. First fetch populates sessionSnapshots and sessionSnapshotBody with pathKey in signature.
+  const first = await h.request({
+    url: `/api/session?workspaceId=ws-cache&sessionId=${sessionA}`,
+    token: h.token,
+    headers: { 'accept-encoding': 'gzip' }
+  })
+  assert.equal(first.status, 200)
+  assert.equal(cacheInternals.sessionSnapshots.size, 1)
+  assert.ok(cacheInternals.sessionSnapshotBody, 'sessionSnapshotBody should be populated for regular file')
+  assert.ok(
+    cacheInternals.sessionSnapshotBody!.signature.startsWith(`${pathKeyOf(fileA)}|`),
+    'sessionSnapshotBody signature must include pathKey(ref.file)'
+  )
+
+  // 2. Adding a hardlink (nlink > 1) must bypass the lstat cache and hit openSessionFile (which rejects hardlinks with 404).
+  const hardlinkPath = path.join(path.dirname(fileA), 'hardlink-copy.jsonl')
+  let createdHardlink = false
+  try {
+    linkSync(fileA, hardlinkPath)
+    createdHardlink = true
+  } catch {
+    t.diagnostic('hard links unavailable in this environment')
+  }
+  if (createdHardlink) {
+    // Also plant an empty-identity sentinel in sessionSnapshotBody to prove identity === '' never reads it.
+    cacheInternals.sessionSnapshotBody = { signature: '|idle|||', body: '{"poisoned":true}' }
+    const afterHardlink = await h.request({
+      url: `/api/session?workspaceId=ws-cache&sessionId=${sessionA}`,
+      token: h.token
+    })
+    assert.equal(afterHardlink.status, 404, 'hard-linked session file must not be served from cache')
+    assert.equal(afterHardlink.body.includes('poisoned'), false)
+    rmSync(hardlinkPath, { force: true })
+  }
+
+  // 3. Replacing a cached session file with a symlink must bypass the cache and be rejected by openSessionFile.
+  const targetCopy = path.join(h.userData, 'outside-copy.jsonl')
+  writeFileSync(targetCopy, readFileSync(fileA))
+  rmSync(fileA, { force: true })
+  let createdSymlink = false
+  try {
+    symlinkSync(targetCopy, fileA, 'file')
+    createdSymlink = true
+  } catch {
+    t.diagnostic('file symlinks unavailable in this environment')
+  }
+  if (createdSymlink) {
+    const afterSymlink = await h.request({
+      url: `/api/session?workspaceId=ws-cache&sessionId=${sessionA}`,
+      token: h.token
+    })
+    assert.equal(afterSymlink.status, 404, 'symlinked session file must not be served from cache')
+    rmSync(fileA, { force: true })
+  }
+  writeFileSync(fileA, readFileSync(targetCopy))
+
+  // 4. Populate all four caches (sessionSnapshots, sessionSnapshotBody, lastCompressed, activityCache).
+  const repopulated = await h.request({
+    url: `/api/session?workspaceId=ws-cache&sessionId=${sessionB}`,
+    token: h.token,
+    headers: { 'accept-encoding': 'gzip' }
+  })
+  assert.equal(repopulated.status, 200)
+  const act = await h.request({ url: '/api/activity', token: h.token })
+  assert.equal(act.status, 200)
+  assert.equal(cacheInternals.sessionSnapshots.size, 1)
+  assert.ok(cacheInternals.sessionSnapshotBody)
+  assert.ok(cacheInternals.activityCache)
+
+  // 5. revokeDevice() must evict that device's snapshot entries and clear shared body/compressed/activity caches.
+  const deviceId = h.service.status().devices[0]?.id
+  assert.ok(deviceId)
+  await h.service.revokeDevice(deviceId!)
+  assert.equal(cacheInternals.sessionSnapshots.size, 0, 'revokeDevice must evict revoked device sessionSnapshots')
+  assert.equal(cacheInternals.sessionSnapshotBody, null, 'revokeDevice must clear sessionSnapshotBody')
+  assert.equal(cacheInternals.lastCompressed, null, 'revokeDevice must clear lastCompressed')
+  assert.equal(cacheInternals.activityCache, null, 'revokeDevice must clear activityCache')
+
+  // 6. stopServer() and dispose() must also clear all four caches.
+  cacheInternals.server = { close: (cb) => cb(), closeAllConnections: () => {} }
+  cacheInternals.sessionSnapshots.set('dev|file', { identity: '1', messages: [], safe: [], truncated: false })
+  cacheInternals.sessionSnapshotBody = { signature: 'sig', body: '{}' }
+  cacheInternals.lastCompressed = { body: '{}', compressed: Buffer.from('x') }
+  cacheInternals.activityCache = { at: Date.now(), signature: 's', core: '{}', body: '{}', etag: '"e"' }
+  await cacheInternals.stopServer()
+  assert.equal(cacheInternals.sessionSnapshots.size, 0)
+  assert.equal(cacheInternals.sessionSnapshotBody, null)
+  assert.equal(cacheInternals.lastCompressed, null)
+  assert.equal(cacheInternals.activityCache, null)
+
+  cacheInternals.sessionSnapshots.set('dev|file', { identity: '1', messages: [], safe: [], truncated: false })
+  cacheInternals.sessionSnapshotBody = { signature: 'sig', body: '{}' }
+  cacheInternals.lastCompressed = { body: '{}', compressed: Buffer.from('x') }
+  cacheInternals.activityCache = { at: Date.now(), signature: 's', core: '{}', body: '{}', etag: '"e"' }
+  await h.service.dispose()
+  assert.equal(cacheInternals.sessionSnapshots.size, 0)
+  assert.equal(cacheInternals.sessionSnapshotBody, null)
+  assert.equal(cacheInternals.lastCompressed, null)
+  assert.equal(cacheInternals.activityCache, null)
 })

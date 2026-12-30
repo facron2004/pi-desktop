@@ -519,3 +519,71 @@ test('readCommitDetail and readCommitPatch accept 64-character SHA-256 commit ha
   assert.ok(patch, 'SHA-256 commit patch must not be rejected by isHash')
   assert.match(patch.text, /\+sha256/)
 })
+
+test('readBranches detects a branch switch inside an existing linked worktree', async (t) => {
+  const { root, git, cleanup } = gitRepoFixture()
+  const worktree = path.join(path.dirname(root), `${path.basename(root)}-linked-head`)
+  t.after(async () => {
+    rmSync(worktree, { recursive: true, force: true })
+    await cleanup()
+  })
+  writeFileSync(path.join(root, 'file.txt'), 'init\n')
+  git('add', '.')
+  git('commit', '-qm', 'initial')
+  const added = await addWorktree(root, worktree, 'wt-branch-a', true)
+  assert.equal(added.ok, true)
+
+  const initial = await readBranches(root)
+  assert.equal(
+    initial.worktrees.some((wt) => path.resolve(wt.path) === path.resolve(worktree) && wt.branch === 'wt-branch-a'),
+    true
+  )
+  const beforeCached = getGitStats().spawns
+  await readBranches(root)
+  assert.equal(getGitStats().spawns - beforeCached, 0, 'unchanged linked worktree should hit branchesCache')
+
+  // Switch branch inside the existing linked worktree: only .git/worktrees/<name>/HEAD changes.
+  execFileSync('git', ['-C', worktree, 'checkout', '-q', '-b', 'wt-branch-b'], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe']
+  })
+  const afterSwitch = await readBranches(root)
+  assert.equal(
+    afterSwitch.worktrees.some((wt) => path.resolve(wt.path) === path.resolve(worktree) && wt.branch === 'wt-branch-b'),
+    true,
+    'branchesSignature must stat linked worktree HEAD files and notice branch switches'
+  )
+})
+
+test('readBranches from a linked worktree detects a branch switch in the main worktree', async (t) => {
+  const { root, git, cleanup } = gitRepoFixture()
+  const worktree = path.join(path.dirname(root), `${path.basename(root)}-main-head`)
+  t.after(async () => {
+    rmSync(worktree, { recursive: true, force: true })
+    await cleanup()
+  })
+  writeFileSync(path.join(root, 'file.txt'), 'init\n')
+  git('add', '.')
+  git('commit', '-qm', 'initial')
+  const mainBranch = git('rev-parse', '--abbrev-ref', 'HEAD').trim()
+  const added = await addWorktree(root, worktree, 'wt-branch-a', true)
+  assert.equal(added.ok, true)
+
+  const initial = await readBranches(worktree)
+  assert.equal(
+    initial.worktrees.some((wt) => path.resolve(wt.path) === path.resolve(root) && wt.branch === mainBranch),
+    true
+  )
+  const beforeCached = getGitStats().spawns
+  await readBranches(worktree)
+  assert.equal(getGitStats().spawns - beforeCached, 0, 'unchanged main worktree should hit branchesCache')
+
+  // Switch branch in the main worktree: only commonDir/HEAD changes, while the linked worktree's gitDir/HEAD is untouched.
+  git('checkout', '-q', '-b', 'main-branch-b')
+  const afterSwitch = await readBranches(worktree)
+  assert.equal(
+    afterSwitch.worktrees.some((wt) => path.resolve(wt.path) === path.resolve(root) && wt.branch === 'main-branch-b'),
+    true,
+    'branchesSignature must stat commonDir/HEAD when reading from a linked worktree'
+  )
+})

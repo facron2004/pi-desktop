@@ -1758,11 +1758,13 @@ interface ManagedSnapshot {
 }
 
 let managedSnapshot: ManagedSnapshot | null = null
+let managedGeneration = 0
 let managedBuilds = 0
 let managedReuses = 0
 
 /** Forget the kept listing, so the next open re-reads every folder. */
 export function invalidateManagedPackages(): void {
+  managedGeneration += 1
   managedSnapshot = null
 }
 
@@ -1807,6 +1809,7 @@ export async function listManagedPackages(
     return managedSnapshot.rows.map(copiedManagedPackage)
   }
 
+  const startGeneration = managedGeneration
   const rows: ManagedPackage[] = []
   const seen = new Set<string>()
   const userFile = packageSettingsFile('user')
@@ -1854,7 +1857,9 @@ export async function listManagedPackages(
     )
   )
   managedBuilds += 1
-  managedSnapshot = { trusted, project, agentDir, at: Date.now(), rows: rows.map(copiedManagedPackage) }
+  if (managedGeneration === startGeneration) {
+    managedSnapshot = { trusted, project, agentDir, at: Date.now(), rows: rows.map(copiedManagedPackage) }
+  }
   return rows
 }
 
@@ -2079,6 +2084,8 @@ export async function setPackageEnabled(
     })
   } catch (error) {
     return { ok: false, output: error instanceof Error ? error.message : String(error) }
+  } finally {
+    invalidateManagedPackages()
   }
 }
 
@@ -2120,6 +2127,8 @@ export async function removePackage(
     })
   } catch (error) {
     return { ok: false, output: error instanceof Error ? error.message : String(error) }
+  } finally {
+    invalidateManagedPackages()
   }
 }
 
@@ -2200,6 +2209,8 @@ export async function createResource(input: CreateResourceInput): Promise<Market
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') return alreadyExists()
     return { ok: false, output: error instanceof Error ? error.message : String(error) }
+  } finally {
+    invalidateManagedPackages()
   }
   return {
     ok: true,
@@ -2234,17 +2245,21 @@ export async function installGitRepository(
   options: MarketplaceInstallOptions = {}
 ): Promise<MarketplaceInstallResult> {
   invalidateManagedPackages()
-  const source = normaliseGitRepository(input)
-  if (!source) throw new Error('Invalid GitHub repository.')
-  const result = await runPiCli(['install', source], {
-    cwd: options.cwd && options.cwd.trim() ? options.cwd : undefined,
-    customPiPath: options.customPiPath,
-    timeoutMs: INSTALL_TIMEOUT_MS,
-    onOutput: options.onProgress
-  })
-  return {
-    ok: result.code === 0,
-    output: `${result.stdout}\n${result.stderr}`.trim()
+  try {
+    const source = normaliseGitRepository(input)
+    if (!source) throw new Error('Invalid GitHub repository.')
+    const result = await runPiCli(['install', source], {
+      cwd: options.cwd && options.cwd.trim() ? options.cwd : undefined,
+      customPiPath: options.customPiPath,
+      timeoutMs: INSTALL_TIMEOUT_MS,
+      onOutput: options.onProgress
+    })
+    return {
+      ok: result.code === 0,
+      output: `${result.stdout}\n${result.stderr}`.trim()
+    }
+  } finally {
+    invalidateManagedPackages()
   }
 }
 
@@ -2591,19 +2606,23 @@ export async function installNpmPackage(
   options: MarketplaceInstallOptions = {}
 ): Promise<MarketplaceInstallResult> {
   invalidateManagedPackages()
-  const name = typeof packageName === 'string' ? packageName.trim() : ''
-  if (!isValidNpmPackageName(name)) {
-    throw new Error('Invalid npm package name.')
-  }
-  const result = await runPiCli(['install', `npm:${name}`], {
-    cwd: options.cwd && options.cwd.trim() ? options.cwd : undefined,
-    customPiPath: options.customPiPath,
-    timeoutMs: INSTALL_TIMEOUT_MS,
-    onOutput: options.onProgress
-  })
-  return {
-    ok: result.code === 0,
-    output: `${result.stdout}\n${result.stderr}`.trim()
+  try {
+    const name = typeof packageName === 'string' ? packageName.trim() : ''
+    if (!isValidNpmPackageName(name)) {
+      throw new Error('Invalid npm package name.')
+    }
+    const result = await runPiCli(['install', `npm:${name}`], {
+      cwd: options.cwd && options.cwd.trim() ? options.cwd : undefined,
+      customPiPath: options.customPiPath,
+      timeoutMs: INSTALL_TIMEOUT_MS,
+      onOutput: options.onProgress
+    })
+    return {
+      ok: result.code === 0,
+      output: `${result.stdout}\n${result.stderr}`.trim()
+    }
+  } finally {
+    invalidateManagedPackages()
   }
 }
 
@@ -2617,59 +2636,63 @@ export async function installMarketplaceEntry(
   userDataDir: string = app.getPath('userData')
 ): Promise<MarketplaceInstallResult> {
   invalidateManagedPackages()
-  if (typeof id !== 'string' || !id.trim()) {
-    throw new Error('Invalid marketplace entry id.')
-  }
-  // A local package is not in the catalog; the id is resolved against the
-  // folder this build scanned, so the renderer still never names a path.
-  if (id.trim().toLowerCase().startsWith('local:')) {
-    const local = await findLocalPackage(id)
-    if (!local) throw new Error(`Unknown local package: ${id}`)
-    const installOptions = {
+  try {
+    if (typeof id !== 'string' || !id.trim()) {
+      throw new Error('Invalid marketplace entry id.')
+    }
+    // A local package is not in the catalog; the id is resolved against the
+    // folder this build scanned, so the renderer still never names a path.
+    if (id.trim().toLowerCase().startsWith('local:')) {
+      const local = await findLocalPackage(id)
+      if (!local) throw new Error(`Unknown local package: ${id}`)
+      const installOptions = {
+        cwd: options.cwd && options.cwd.trim() ? options.cwd : undefined,
+        customPiPath: options.customPiPath,
+        timeoutMs: INSTALL_TIMEOUT_MS,
+        onOutput: options.onProgress
+      }
+      // The shelf package is published to npm under its own name; install that
+      // first so the reader gets the registry copy (and its updates). A build
+      // that is offline, or a package that is not published yet, falls back to
+      // the folder this build ships, which is the same package.
+      if (local.entry.install.startsWith('npm:')) {
+        const npmResult = await runPiCli(['install', local.entry.install], installOptions)
+        if (npmResult.code === 0) {
+          return {
+            ok: true,
+            output: `${npmResult.stdout}\n${npmResult.stderr}`.trim()
+          }
+        }
+      }
+      const result = await runPiCli(['install', local.dir], installOptions)
+      return {
+        ok: result.code === 0,
+        output: `${result.stdout}\n${result.stderr}`.trim()
+      }
+    }
+    const snapshot = await listMarketplace(userDataDir)
+    const wanted = id.trim().toLowerCase()
+    const entry = snapshot.entries.find((item) => item.id.toLowerCase() === wanted)
+    if (!entry) throw new Error(`Unknown marketplace entry: ${id}`)
+
+    const source = entry.install.trim()
+    const kind = installSourceKind(source)
+    if (!kind) {
+      throw new Error(`Marketplace entry ${entry.id} has an unsupported install source.`)
+    }
+    if (kind === 'skills') return await installSkillCollection(source)
+
+    const result = await runPiCli(['install', source], {
       cwd: options.cwd && options.cwd.trim() ? options.cwd : undefined,
       customPiPath: options.customPiPath,
       timeoutMs: INSTALL_TIMEOUT_MS,
       onOutput: options.onProgress
-    }
-    // The shelf package is published to npm under its own name; install that
-    // first so the reader gets the registry copy (and its updates). A build
-    // that is offline, or a package that is not published yet, falls back to
-    // the folder this build ships, which is the same package.
-    if (local.entry.install.startsWith('npm:')) {
-      const npmResult = await runPiCli(['install', local.entry.install], installOptions)
-      if (npmResult.code === 0) {
-        return {
-          ok: true,
-          output: `${npmResult.stdout}\n${npmResult.stderr}`.trim()
-        }
-      }
-    }
-    const result = await runPiCli(['install', local.dir], installOptions)
+    })
     return {
       ok: result.code === 0,
       output: `${result.stdout}\n${result.stderr}`.trim()
     }
-  }
-  const snapshot = await listMarketplace(userDataDir)
-  const wanted = id.trim().toLowerCase()
-  const entry = snapshot.entries.find((item) => item.id.toLowerCase() === wanted)
-  if (!entry) throw new Error(`Unknown marketplace entry: ${id}`)
-
-  const source = entry.install.trim()
-  const kind = installSourceKind(source)
-  if (!kind) {
-    throw new Error(`Marketplace entry ${entry.id} has an unsupported install source.`)
-  }
-  if (kind === 'skills') return installSkillCollection(source)
-
-  const result = await runPiCli(['install', source], {
-    cwd: options.cwd && options.cwd.trim() ? options.cwd : undefined,
-    customPiPath: options.customPiPath,
-    timeoutMs: INSTALL_TIMEOUT_MS,
-    onOutput: options.onProgress
-  })
-  return {
-    ok: result.code === 0,
-    output: `${result.stdout}\n${result.stderr}`.trim()
+  } finally {
+    invalidateManagedPackages()
   }
 }

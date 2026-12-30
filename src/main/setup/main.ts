@@ -159,6 +159,8 @@ function createWindow(): void {
     if (installing) event.preventDefault()
   })
   window.webContents.on('will-navigate', (event) => event.preventDefault())
+  window.webContents.on('will-redirect', (event) => event.preventDefault())
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
 
   void window.loadFile(path.join(app.getAppPath(), 'setup', 'index.html'))
 }

@@ -114,7 +114,7 @@ test('#125-6: image-tool emits clean translatable errors for network, HTTP, time
     globalThis.fetch = (async () => ({
       ok: true,
       status: 200,
-      text: async () => '',
+      text: async () => JSON.stringify({ data: [] }),
       json: async () => ({ data: [] })
     })) as unknown as typeof globalThis.fetch
     const noImages = await tool.execute('c-none', { prompt: 'a mountain lake' })

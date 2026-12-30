@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
+import { windowsRootDirectory } from './windows-system'
 
 /**
  * The platform's colour emoji font, read once for the renderer.
@@ -13,17 +14,25 @@ import path from 'node:path'
 let cached: Uint8Array | null | undefined
 let pending: Promise<Uint8Array | null> | undefined
 
-function candidates(): string[] {
-  if (process.platform === 'win32') {
-    const windir = process.env.WINDIR ?? 'C:\\Windows'
+export function emojiFontCandidates(
+  platform: NodeJS.Platform = process.platform,
+  environment: NodeJS.ProcessEnv = process.env
+): string[] {
+  if (platform === 'win32') {
+    const fontRel = path.join('Fonts', 'seguiemj.ttf')
+    const windir =
+      windowsRootDirectory(environment, fontRel) ??
+      windowsRootDirectory(environment) ??
+      'C:\\Windows'
+    const localAppData = environment.LOCALAPPDATA?.trim()
     return [
-      path.join(windir, 'Fonts', 'seguiemj.ttf'),
-      ...(process.env.LOCALAPPDATA
-        ? [path.join(process.env.LOCALAPPDATA, 'Microsoft', 'Windows', 'Fonts', 'seguiemj.ttf')]
+      path.join(windir, fontRel),
+      ...(localAppData && !localAppData.includes('%')
+        ? [path.join(localAppData, 'Microsoft', 'Windows', 'Fonts', 'seguiemj.ttf')]
         : [])
     ]
   }
-  if (process.platform === 'darwin') {
+  if (platform === 'darwin') {
     return [
       '/System/Library/Fonts/Apple Color Emoji.ttc',
       '/System/Library/Fonts/Supplemental/Apple Color Emoji.ttc',
@@ -38,7 +47,7 @@ function candidates(): string[] {
 }
 
 async function loadEmojiFont(): Promise<Uint8Array | null> {
-  for (const file of candidates()) {
+  for (const file of emojiFontCandidates()) {
     try {
       const data = await readFile(file)
       cached = new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
