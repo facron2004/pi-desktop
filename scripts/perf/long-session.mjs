@@ -360,16 +360,21 @@ const evalScript = `(async () => {
     for (const open of [true, false, true]) {
       const reached = await reachDisclosure(open)
       // ProcessTrail keeps its body mounted while it folds — the closing beat
-      // is a transition, not an unmount — so the disclosure is read as the
-      // folded painted state (data-closing, which is what collapses it) and
-      // the rows are read to prove the fold neither loses nor duplicates one.
+      // is a transition, not an unmount — and then unmounts it through the
+      // delayed-unmount hook. Both are the folded state: data-closing is set
+      // while the beat runs, and the body is gone once it ends. Reading only
+      // the attribute made a runner slow enough to finish the beat report
+      // "folded: false" for a disclosure that had folded, so the fold is read
+      // as either shape and the rows are read to prove the fold neither loses
+      // nor duplicates one.
       const body = firstTurn.querySelector('.process__body')
       toolRows.push({
         reached,
         asked: open,
         ariaExpanded: head.getAttribute('aria-expanded'),
+        bodyMounted: body !== null,
         rows: Array.from(firstTurn.querySelectorAll('.process__body .tool'), row => row.textContent),
-        folded: body?.getAttribute('data-closing') === 'true'
+        folded: body === null || body.getAttribute('data-closing') === 'true'
       })
     }
   }
@@ -496,7 +501,15 @@ try {
     [false, true, false],
     'tool disclosure did not fold and unfold'
   )
-  assert.deepEqual(readings.toolRows.map((sample) => sample.rows.length), [1, 1, 1], 'tool disclosure lost or duplicated a row')
+  // The folded sample is read either during the closing beat (body still
+  // mounted, rows there) or after it (body unmounted, no rows): both are the
+  // fold. The two open samples must show the one row, and it must be the same
+  // row before and after the fold.
+  assert.deepEqual(
+    readings.toolRows.map((sample) => sample.rows.length),
+    [1, readings.toolRows[1].bodyMounted ? 1 : 0, 1],
+    'tool disclosure lost or duplicated a row'
+  )
   assert.deepEqual(readings.toolRows[0].rows, readings.toolRows[2].rows, 'reopening changed the tool row')
   if (process.env.PI_DESKTOP_AUDIT_STREAM === '1') {
     assert.equal(readings.stream?.visible, true, 'the complete streamed text must reach the DOM')
