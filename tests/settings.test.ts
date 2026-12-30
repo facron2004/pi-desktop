@@ -14,6 +14,7 @@ import {
   SettingsStore,
   windowsUserDataAclCommands,
   windowsUserDataAclSecure,
+  windowsSystemDirectory,
   windowsUserDataChildAclCommands,
   dedupeWorkspaces
 } from '../src/main/settings'
@@ -53,6 +54,26 @@ function aclToolsAvailable(): boolean {
     return false
   }
 }
+
+test('the data-folder gate finds the system tools without SystemRoot', () => {
+  if (process.platform !== 'win32') return
+  // An installer can rewrite the machine's environment block and leave neither
+  // `SystemRoot` nor a usable `windir` behind (`windir` is sometimes the literal
+  // `%SystemRoot%`). The gate used to stop there, before a single tool ran; the
+  // candidates are now checked by the tool existing, so the launch survives.
+  assert.match(windowsSystemDirectory({}) ?? '', /system32$/i)
+  assert.match(windowsSystemDirectory({ windir: '%SystemRoot%' }) ?? '', /system32$/i)
+  assert.equal(
+    windowsSystemDirectory({ SystemRoot: '%NOPE%', windir: '%SystemRoot%' }),
+    windowsSystemDirectory({})
+  )
+  // A block that points somewhere real is still used.
+  const real = process.env.SystemRoot ?? 'C:\\Windows'
+  assert.equal(
+    (windowsSystemDirectory({ SystemRoot: real }) ?? '').toLowerCase(),
+    path.join(real, 'System32').toLowerCase()
+  )
+})
 
 /**
  * The folder the mocked `app.getPath('userData')` points at.

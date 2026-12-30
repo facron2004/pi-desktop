@@ -1,7 +1,7 @@
 import { app } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { execFile, execFileSync } from 'node:child_process'
-import { chmodSync, copyFileSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import type {
   AppSettings,
@@ -588,10 +588,8 @@ async function windowsUserIdentityAsync(
 
 async function secureWindowsUserDataDirectoryAsync(directory: string): Promise<boolean> {
   const target = path.resolve(directory)
-  const systemRoot = process.env.SystemRoot
-  if (!systemRoot) return false
-
-  const systemDirectory = path.join(systemRoot, 'System32')
+  const systemDirectory = windowsSystemDirectory()
+  if (!systemDirectory) return false
   const icacls = path.join(systemDirectory, 'icacls.exe')
   try {
     // The two reads are independent: the SID says which principal is "us",
@@ -840,13 +838,39 @@ export function didUserDataAclChange(): boolean {
   return userDataAclChanged
 }
 
+/**
+ * The Windows system directory the ACL tools live in.
+ *
+ * Every other Windows path in the app already treats `SystemRoot` as optional
+ * (`process.env.SystemRoot || 'C:\\Windows'`); this gate was the one place that
+ * made it required, and a machine whose environment block has lost it — an
+ * installer rewriting that block, and `windir` left as the literal
+ * `%SystemRoot%` — then failed to start before a single tool ran. The candidates
+ * are accepted only when the tool itself is there, so a literal `%SystemRoot%`
+ * is rejected instead of being joined into a path.
+ */
+export function windowsSystemDirectory(
+  environment: NodeJS.ProcessEnv = process.env
+): string | undefined {
+  // The default is the same last resort the rest of the app uses, and it is
+  // checked like the others: a Windows installed elsewhere simply finds nothing
+  // here and the gate refuses to start, as it did before.
+  const roots = [environment.SystemRoot, environment.windir, environment.WINDIR, 'C:\\Windows']
+  for (const root of roots) {
+    const value = (root ?? '').trim()
+    if (!value || value.includes('%')) continue
+    const directory = path.join(value, 'System32')
+    if (existsSync(path.join(directory, 'icacls.exe'))) return directory
+  }
+  return undefined
+}
+
 function secureWindowsUserDataDirectory(directory: string): boolean {
   const target = path.resolve(directory)
-  const systemRoot = process.env.SystemRoot
-  if (!systemRoot) return false
+  const systemDirectory = windowsSystemDirectory()
+  if (!systemDirectory) return false
 
   try {
-    const systemDirectory = path.join(systemRoot, 'System32')
     if (windowsUserDataAclAlreadySecured(target, systemDirectory)) return true
     const icacls = path.join(systemDirectory, 'icacls.exe')
     const marker = path.join(target, '.acl-secured-v1')
@@ -887,10 +911,10 @@ function secureWindowsUserDataDirectory(directory: string): boolean {
 export function scheduleUserDataAclSweep(directory: string, delayMs = 6_000): void {
   if (process.platform !== 'win32') return
   const target = path.resolve(directory)
-  const systemRoot = process.env.SystemRoot
-  if (!systemRoot) return
+  const systemDirectory = windowsSystemDirectory()
+  if (!systemDirectory) return
   const timer = setTimeout(() => {
-    void runUserDataAclSweep(target, path.join(systemRoot, 'System32')).catch(() => {
+    void runUserDataAclSweep(target, systemDirectory).catch(() => {
       /* A failed sweep is retried on the next launch. */
     })
   }, delayMs)
