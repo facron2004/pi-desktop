@@ -342,15 +342,32 @@ const evalScript = `(async () => {
   const head = await until(() => firstTurn.querySelector('.process__head'), 3000)
   const toolRows = []
   if (head) {
+    // A click that lands in the middle of the fold's closing transition can be
+    // swallowed, and the old shape took the very next read as the answer — so a
+    // lost click surfaced as "tool disclosure did not fold and unfold", which is
+    // a claim about the component for something the runner did. Each step asks
+    // again until the disclosure reports the state it was asked for, and a state
+    // that never arrives is reported as such instead of being read as the state.
+    const reachDisclosure = async (open) => {
+      const deadline = Date.now() + 6000
+      do {
+        if (head.getAttribute('aria-expanded') === String(open)) return true
+        head.click()
+        await until(() => head.getAttribute('aria-expanded') === String(open), 700)
+      } while (Date.now() < deadline)
+      return head.getAttribute('aria-expanded') === String(open)
+    }
     for (const open of [true, false, true]) {
-      if (head.getAttribute('aria-expanded') !== String(open)) head.click()
-      await until(() => head.getAttribute('aria-expanded') === String(open), 2000)
+      const reached = await reachDisclosure(open)
       // ProcessTrail keeps its body mounted while it folds — the closing beat
       // is a transition, not an unmount — so the disclosure is read as the
       // folded painted state (data-closing, which is what collapses it) and
       // the rows are read to prove the fold neither loses nor duplicates one.
       const body = firstTurn.querySelector('.process__body')
       toolRows.push({
+        reached,
+        asked: open,
+        ariaExpanded: head.getAttribute('aria-expanded'),
         rows: Array.from(firstTurn.querySelectorAll('.process__body .tool'), row => row.textContent),
         folded: body?.getAttribute('data-closing') === 'true'
       })
@@ -468,6 +485,12 @@ try {
   // The body stays mounted while it folds (that is the closing transition), so
   // the disclosure is the collapsed state, not an empty child list; the row
   // itself must be the same one before, during and after the fold.
+  assert.deepEqual(
+    readings.toolRows.map((sample) => sample.reached),
+    [true, true, true],
+    'the process disclosure never reported the state it was asked for: ' +
+      readings.toolRows.map((sample) => `asked ${sample.asked}, read ${sample.ariaExpanded}`).join('; ')
+  )
   assert.deepEqual(
     readings.toolRows.map((sample) => sample.folded),
     [false, true, false],
