@@ -104,53 +104,183 @@ interface Lane {
  * Colours belong to a lane for its lifetime, not to a column: a column that is
  * closed and reused months later is a new branch and gets a new colour.
  */
+/**
+ * Whether the history never has two lanes open at once: every commit is the one
+ * the lane above is waiting for, or a tip that starts after the previous line
+ * ended at a root, and no commit has a second parent.
+ */
+function staysOnOneLane(commits: readonly GitCommit[]): boolean {
+  let expected: string | null = null
+  for (const commit of commits) {
+    if (expected !== null && commit.fullHash !== expected) return false
+    const parents = commit.parents
+    if (parents.length > 1) return false
+    expected = parents.length === 1 ? parents[0] : null
+  }
+  return true
+}
+
+/**
+ * The rows of a history that stays on one lane.
+ *
+ * Every row is the same shape — the dot in column 0, a line up when the row
+ * continues the one above, a line down to its parent — so the lane index, the
+ * free-column heap and the waiting lists of the general walk have nothing to
+ * decide. A root ends its line, and the next tip starts a new one in the same
+ * column with the next colour, as the general walk colours a reused column.
+ */
+function layoutSingleLaneHistory(commits: readonly GitCommit[]): CommitGraphRow[] {
+  const rows: CommitGraphRow[] = []
+  let color = 0
+  let continues = false
+  for (const commit of commits) {
+    const parents = commit.parents
+    rows.push({
+      lane: 0,
+      color,
+      merge: false,
+      continues,
+      through: [],
+      incoming: [],
+      outgoing: parents.length === 0 ? [] : [{ lane: 0, color }],
+      width: 0
+    })
+    if (parents.length === 0) {
+      continues = false
+      color += 1
+    } else {
+      continues = true
+    }
+  }
+  return rows
+}
+
 export function layoutCommitGraph(commits: readonly GitCommit[]): CommitGraphRow[] {
+  if (staysOnOneLane(commits)) return layoutSingleLaneHistory(commits)
   const lanes: Array<Lane | null> = []
   let nextColor = 0
   const colorOf = (index: number): number => lanes[index]?.color ?? 0
-  const open = (hash: string, color?: number): number => {
-    let index = lanes.indexOf(null)
-    if (index < 0) {
-      lanes.push(null)
-      index = lanes.length - 1
+
+  /**
+   * The lanes waiting for each hash, ascending, so the first entry is the
+   * leftmost lane a scan of `lanes` would have found. Scanning every lane for
+   * the commit and again for each parent made a wide graph grow with the
+   * square of its lane count; this answers both from the hash.
+   */
+  const waitingFor = new Map<string, number[]>()
+  /** Columns that are closed, as a min-heap: the root is the first free column. */
+  const free: number[] = []
+  const release = (index: number): void => {
+    let at = free.length
+    free.push(index)
+    while (at > 0) {
+      const parent = (at - 1) >> 1
+      if (free[parent] <= free[at]) break
+      const swap = free[parent]
+      free[parent] = free[at]
+      free[at] = swap
+      at = parent
     }
-    lanes[index] = { hash, color: color ?? nextColor++ }
+  }
+  const takeFree = (): number => {
+    const top = free[0]
+    const last = free.pop() as number
+    if (free.length > 0) {
+      free[0] = last
+      let at = 0
+      for (;;) {
+        const left = at * 2 + 1
+        const right = left + 1
+        let smallest = at
+        if (left < free.length && free[left] < free[smallest]) smallest = left
+        if (right < free.length && free[right] < free[smallest]) smallest = right
+        if (smallest === at) break
+        const swap = free[smallest]
+        free[smallest] = free[at]
+        free[at] = swap
+        at = smallest
+      }
+    }
+    return top
+  }
+  const forget = (index: number): void => {
+    const previous = lanes[index]
+    if (!previous) return
+    const list = waitingFor.get(previous.hash)
+    if (!list) return
+    const at = list.indexOf(index)
+    if (at >= 0) list.splice(at, 1)
+    if (list.length === 0) waitingFor.delete(previous.hash)
+  }
+  const expect = (index: number, hash: string, color: number): void => {
+    forget(index)
+    lanes[index] = { hash, color }
+    const list = waitingFor.get(hash)
+    if (!list) {
+      waitingFor.set(hash, [index])
+      return
+    }
+    let at = list.length
+    while (at > 0 && list[at - 1] > index) at -= 1
+    list.splice(at, 0, index)
+  }
+  const close = (index: number): void => {
+    if (lanes[index] === null) return
+    forget(index)
+    lanes[index] = null
+    release(index)
+  }
+  /** The leftmost lane waiting for `hash`, or -1. */
+  const laneWaitingFor = (hash: string): number => {
+    const list = waitingFor.get(hash)
+    return list && list.length > 0 ? list[0] : -1
+  }
+  const open = (hash: string, color?: number): number => {
+    let index: number
+    if (free.length > 0) {
+      index = takeFree()
+    } else {
+      index = lanes.length
+      lanes.push(null)
+    }
+    expect(index, hash, color ?? nextColor++)
     return index
   }
 
   const rows: CommitGraphRow[] = []
   for (const commit of commits) {
-    const waiting: number[] = []
-    for (let index = 0; index < lanes.length; index += 1) {
-      if (lanes[index]?.hash === commit.fullHash) waiting.push(index)
-    }
+    // Copied: the lanes this commit closes are removed from the stored list.
+    const waiting = waitingFor.get(commit.fullHash)?.slice() ?? []
     const lane = waiting.length > 0 ? waiting[0] : open(commit.fullHash)
     const color = colorOf(lane)
+    const waitingSet = waiting.length > 1 ? new Set(waiting) : null
 
     // Lanes that are waiting for someone further down pass through this row;
     // a lane that is waiting for this very commit curves into the dot instead.
     const through: CommitGraphEdge[] = []
     for (let index = 0; index < lanes.length; index += 1) {
-      if (index === lane || lanes[index] === null || waiting.includes(index)) continue
-      through.push({ lane: index, color: colorOf(index) })
+      const entry = lanes[index]
+      if (index === lane || entry === null) continue
+      if (waitingSet ? waitingSet.has(index) : waiting.length === 1 && waiting[0] === index) continue
+      through.push({ lane: index, color: entry.color })
     }
     const incoming: CommitGraphEdge[] = waiting.slice(1).map((index) => {
       const edge = { lane: index, color: colorOf(index) }
-      lanes[index] = null
+      close(index)
       return edge
     })
 
     const parents = commit.parents
     const outgoing: CommitGraphEdge[] = []
     if (parents.length === 0) {
-      lanes[lane] = null
+      close(lane)
     } else {
       // Every parent but the first is resolved before the first parent's lane
       // is decided: the column this commit occupies stays taken while the
       // branch's own lanes are handed out, so a new lane can never reuse it.
       for (let index = parents.length - 1; index >= 1; index -= 1) {
         const parent = parents[index]
-        const existing = lanes.findIndex((entry) => entry?.hash === parent)
+        const existing = laneWaitingFor(parent)
         if (existing >= 0) {
           outgoing.push({ lane: existing, color })
           continue
@@ -159,7 +289,7 @@ export function layoutCommitGraph(commits: readonly GitCommit[]): CommitGraphRow
         outgoing.push({ lane: opened, color: colorOf(opened) })
       }
       const first = parents[0]
-      const existing = lanes.findIndex((entry) => entry?.hash === first)
+      const existing = laneWaitingFor(first)
       if (existing === lane) {
         outgoing.push({ lane, color })
       } else if (existing >= 0 && waiting.length === 0) {
@@ -167,7 +297,7 @@ export function layoutCommitGraph(commits: readonly GitCommit[]): CommitGraphRow
         // merged back): close the lane here and curve into the lane that owns
         // the parent, the way `git log --graph` draws `|/` under the tip.
         outgoing.push({ lane: existing, color })
-        lanes[lane] = null
+        close(lane)
       } else {
         // Keep the edge in this lane. When nothing expected the parent yet it
         // simply runs down; when another lane already expects it (this commit
@@ -176,13 +306,15 @@ export function layoutCommitGraph(commits: readonly GitCommit[]): CommitGraphRow
         // and this one curves into it. That keeps the checked-out branch on its
         // own colour through a merge base instead of handing the rest of its
         // history to the branch that happened to reach the base first.
-        lanes[lane] = { hash: first, color }
+        expect(lane, first, color)
         outgoing.push({ lane, color })
       }
     }
 
-    const touched = [lane, ...through.map((edge) => edge.lane)]
-    for (const edge of [...incoming, ...outgoing]) touched.push(edge.lane)
+    let width = lane
+    for (const edge of through) if (edge.lane > width) width = edge.lane
+    for (const edge of incoming) if (edge.lane > width) width = edge.lane
+    for (const edge of outgoing) if (edge.lane > width) width = edge.lane
     rows.push({
       lane,
       color,
@@ -191,7 +323,7 @@ export function layoutCommitGraph(commits: readonly GitCommit[]): CommitGraphRow
       through,
       incoming,
       outgoing,
-      width: Math.max(...touched)
+      width
     })
   }
   return rows
@@ -206,4 +338,60 @@ export function commitGraphLaneX(lane: number): number {
 export function commitGraphWidth(rows: readonly CommitGraphRow[]): number {
   const lanes = rows.reduce((widest, row) => Math.max(widest, row.width), 0)
   return commitGraphLaneX(lanes) + COMMIT_GRAPH_LANE_INSET + 8
+}
+
+/** Rows kept mounted above and below the scrollport so wheel steps never flash blank. */
+export const COMMIT_GRAPH_OVERSCAN = 8
+
+export interface CommitGraphWindow {
+  start: number
+  end: number
+  topPad: number
+  bottomPad: number
+}
+
+/**
+ * The slice of commit rows the scrollport needs mounted right now.
+ *
+ * Every row has the fixed height `COMMIT_GRAPH_ROW_HEIGHT`, so the scroll
+ * position names the visible slice directly without measuring individual rows.
+ */
+export function commitGraphVisibleRange(
+  scrollTop: number,
+  viewportHeight: number,
+  total: number,
+  overscan = COMMIT_GRAPH_OVERSCAN
+): CommitGraphWindow {
+  if (total <= 0) return { start: 0, end: 0, topPad: 0, bottomPad: 0 }
+  const clampedTop = Math.max(0, scrollTop)
+  const visibleRows = Math.max(
+    1,
+    Math.ceil(Math.max(COMMIT_GRAPH_ROW_HEIGHT, viewportHeight) / COMMIT_GRAPH_ROW_HEIGHT)
+  )
+  const firstVisible = Math.floor(clampedTop / COMMIT_GRAPH_ROW_HEIGHT)
+  const start = Math.max(0, Math.min(total, firstVisible - overscan))
+  const end = Math.max(start, Math.min(total, firstVisible + visibleRows + overscan))
+  return {
+    start,
+    end,
+    topPad: start * COMMIT_GRAPH_ROW_HEIGHT,
+    bottomPad: (total - end) * COMMIT_GRAPH_ROW_HEIGHT
+  }
+}
+
+/**
+ * The scrollTop that brings `index` into the scrollport without moving it
+ * when it is already completely visible.
+ */
+export function commitGraphScrollTopForRow(
+  index: number,
+  scrollTop: number,
+  viewportHeight: number
+): number {
+  if (viewportHeight <= 0) return Math.max(0, index * COMMIT_GRAPH_ROW_HEIGHT)
+  const rowTop = index * COMMIT_GRAPH_ROW_HEIGHT
+  const rowBottom = rowTop + COMMIT_GRAPH_ROW_HEIGHT
+  if (rowTop < scrollTop) return rowTop
+  if (rowBottom > scrollTop + viewportHeight) return Math.max(0, rowBottom - viewportHeight)
+  return scrollTop
 }

@@ -9,7 +9,8 @@
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import {
+  readFileSync } from 'node:fs'
 import path from 'node:path'
 import type { GitCommit } from '@shared/types'
 import {
@@ -22,7 +23,11 @@ import {
   detailOpenAfterPick,
   growCommitGraphLimit,
   hasOlderCommits,
-  layoutCommitGraph
+  layoutCommitGraph,
+  COMMIT_GRAPH_OVERSCAN,
+  COMMIT_GRAPH_ROW_HEIGHT,
+  commitGraphScrollTopForRow,
+  commitGraphVisibleRange
 } from '../src/renderer/src/lib/commit-graph'
 
 const commit = (hash: string, parents: string[] = []): GitCommit => ({
@@ -211,9 +216,10 @@ test('the dialog opens with no detail and toggles it from a press', () => {
   // Opening the graph shows the history, not a commit: nothing is answered
   // until the reader presses a row.
   assert.match(dialog, /const \[detailOpen, setDetailOpen\] = useState\(false\)/)
-  assert.match(dialog, /const pickCommit = \(hash: string\) => \{/)
-  assert.match(dialog, /setDetailOpen\(detailOpenAfterPick\(detailOpen, hash, selected\)\)/)
-  assert.match(dialog, /onClick=\{\(\) => pickCommit\(commit\.fullHash\)\}/)
+  assert.match(dialog, /const pickCommit = useCallback\(\(hash: string\) => \{/)
+  assert.match(dialog, /setDetailOpen\(detailOpenAfterPick\(detailOpenRef\.current, hash, selectedRef\.current\)\)/)
+  assert.match(dialog, /onClick=\{\(\) => onPick\(commit\.fullHash\)\}/)
+  assert.match(dialog, /onPick=\{pickCommit\}/)
   // The strip is drawn only while the disclosure is open.
   assert.match(dialog, /\{selectedCommit && detailOpen \? \(/)
   // Walking the list with the arrows only selects: the press is the door.
@@ -228,4 +234,168 @@ test('Space toggles the inline detail strip, scroll pagination shows a status ro
   assert.match(dialog, /if \(event\.key === ' '\) \{[\s\S]{0,140}?pickCommit\(hash\)/)
   assert.match(dialog, /loading && canLoadOlder \? \([\s\S]{0,120}?role="status"/)
   assert.match(dialog, /if \(commitsRef\.current && commitsRef\.current\.length > 0\)/)
+})
+
+
+test('a column freed between two running lanes is the one the next tip reuses', () => {
+  // Three tips open lanes 0, 1 and 2. The middle branch ends at a root, which
+  // frees column 1 while column 2 is still running; the next tip takes column 1
+  // (the first free column) with a fresh colour, and column 2 keeps passing.
+  const rows = layoutCommitGraph([
+    commit('a', ['b']),
+    commit('c', ['d']),
+    commit('e', ['f']),
+    commit('d'),
+    commit('g', ['b']),
+    commit('b'),
+    commit('f')
+  ])
+  assert.equal(rows[1].lane, 1)
+  assert.equal(rows[2].lane, 2)
+  assert.equal(rows[3].lane, 1)
+  assert.deepEqual(rows[3].outgoing, [], 'a root closes its own lane')
+  const tip = rows[4]
+  assert.equal(tip.lane, 1, 'the freed middle column is reused before a new one opens')
+  assert.equal(tip.color, 3, 'a reused column is a new branch and takes the next colour')
+  assert.deepEqual(tip.through, [
+    { lane: 0, color: 0 },
+    { lane: 2, color: 2 }
+  ])
+  assert.equal(tip.width, 2)
+})
+
+test('an octopus merge opens one lane per parent that nobody expects yet', () => {
+  const rows = layoutCommitGraph([
+    commit('m', ['a', 'b', 'c']),
+    commit('a', ['z']),
+    commit('b', ['z']),
+    commit('c', ['z']),
+    commit('z')
+  ])
+  const merge = rows[0]
+  assert.equal(merge.merge, true)
+  assert.deepEqual(
+    merge.outgoing.map((edge) => edge.lane),
+    [1, 2, 0],
+    'the later parents are handed out first, and the first parent keeps the lane'
+  )
+  assert.equal(merge.width, 2)
+  // b and c arrive from the right and curve into z; a stays on its lane.
+  assert.deepEqual(rows[4].incoming.map((edge) => edge.lane), [1, 2])
+  assert.equal(rows[4].lane, 0)
+})
+
+test('two lanes waiting for the same commit both curve into its dot', () => {
+  // A commit reached by three children: the leftmost lane keeps the dot and the
+  // other two arrive as incoming edges, in lane order.
+  const rows = layoutCommitGraph([
+    commit('x', ['p', 'q']),
+    commit('y', ['q']),
+    commit('p', ['q']),
+    commit('q')
+  ])
+  const q = rows[3]
+  assert.equal(q.lane, 0)
+  assert.equal(q.continues, true)
+  assert.deepEqual(q.incoming.map((edge) => edge.lane), [1])
+  assert.deepEqual(q.through, [])
+})
+
+test('lines that end at a root and start again stay on one lane, each with a new colour', () => {
+  // Two unrelated straight histories listed one after the other: the second
+  // tip reuses column 0 after the first root closed it, with the next colour.
+  const rows = layoutCommitGraph([
+    commit('a', ['b']),
+    commit('b'),
+    commit('c', ['d']),
+    commit('d', ['e']),
+    commit('e')
+  ])
+  for (const row of rows) {
+    assert.equal(row.lane, 0)
+    assert.equal(row.merge, false)
+    assert.deepEqual(row.through, [])
+    assert.deepEqual(row.incoming, [])
+  }
+  assert.deepEqual(rows.map((row) => row.color), [0, 0, 1, 1, 1])
+  assert.deepEqual(rows.map((row) => row.continues), [false, true, false, true, true])
+  assert.deepEqual(rows[1].outgoing, [], 'a root has no line below it')
+  assert.deepEqual(rows[2].outgoing, [{ lane: 0, color: 1 }])
+  assert.deepEqual(rows.map((row) => row.width), [0, 0, 0, 0, 0])
+})
+
+test('a long straight history lays out exactly as the general walk would draw it', () => {
+  const commits: GitCommit[] = []
+  for (let index = 0; index < 300; index += 1) {
+    commits.push(commit('h' + index, index + 1 < 300 ? ['h' + (index + 1)] : []))
+  }
+  const rows = layoutCommitGraph(commits)
+  assert.equal(rows.length, 300)
+  rows.forEach((row, index) => {
+    assert.equal(row.lane, 0)
+    assert.equal(row.color, 0)
+    assert.equal(row.continues, index > 0)
+    assert.deepEqual(row.outgoing, index === 299 ? [] : [{ lane: 0, color: 0 }])
+  })
+})
+
+test('a second tip listed while the first line is still open leaves the single-lane path', () => {
+  // b is still waiting for a when d, another branch's head, is listed.
+  const rows = layoutCommitGraph([commit('b', ['a']), commit('d', ['a']), commit('a')])
+  assert.equal(rows[1].lane, 1, 'the second tip opens its own column')
+  assert.equal(rows[1].continues, false)
+  assert.deepEqual(rows[1].through, [{ lane: 0, color: 0 }], 'the first line passes the second tip')
+  assert.deepEqual(rows[1].outgoing, [{ lane: 0, color: 1 }], 'and the tip curves back into it')
+})
+
+test('picking a row redraws only the rows whose selection changed', () => {
+  const dialog = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/CommitHistoryDialog.tsx'), 'utf8')
+  assert.match(dialog, /const CommitGraphListRow = memo\(function CommitGraphListRow\(/)
+  // Stable callbacks: the press reads the latest selection through refs.
+  assert.match(dialog, /detailOpenRef\.current = detailOpen/)
+  assert.match(dialog, /selectedRef\.current = selected/)
+  assert.match(dialog, /const openCommit = useCallback\(\(hash: string\) => setDetailHash\(hash\), \[\]\)/)
+  assert.match(dialog, /onOpen=\{openCommit\}/)
+  assert.match(dialog, /onDoubleClick=\{\(\) => onOpen\(commit\.hash\)\}/)
+  // The list renders the memoized row, not an inline element per commit.
+  assert.match(dialog, /<CommitGraphListRow\n\s+key=\{commit\.fullHash\}/)
+})
+
+test('commitGraphVisibleRange windows fixed-height rows with overscan and spacer heights', () => {
+  assert.deepEqual(commitGraphVisibleRange(0, 420, 0), { start: 0, end: 0, topPad: 0, bottomPad: 0 })
+
+  const top = commitGraphVisibleRange(0, 420, 1000, 5)
+  assert.equal(top.start, 0)
+  assert.equal(top.end, 15)
+  assert.equal(top.topPad, 0)
+  assert.equal(top.bottomPad, 985 * COMMIT_GRAPH_ROW_HEIGHT)
+
+  const mid = commitGraphVisibleRange(500 * COMMIT_GRAPH_ROW_HEIGHT, 420, 1000, 5)
+  assert.equal(mid.start, 495)
+  assert.equal(mid.end, 515)
+  assert.equal(mid.topPad, 495 * COMMIT_GRAPH_ROW_HEIGHT)
+  assert.equal(mid.bottomPad, 485 * COMMIT_GRAPH_ROW_HEIGHT)
+
+  const tail = commitGraphVisibleRange(995 * COMMIT_GRAPH_ROW_HEIGHT, 420, 1000, 5)
+  assert.equal(tail.start, 990)
+  assert.equal(tail.end, 1000)
+  assert.equal(tail.bottomPad, 0)
+  assert.equal(COMMIT_GRAPH_OVERSCAN > 0, true)
+})
+
+test('commitGraphScrollTopForRow only scrolls when the target row leaves the viewport', () => {
+  const vh = 420
+  assert.equal(commitGraphScrollTopForRow(5, 0, vh), 0)
+  assert.equal(commitGraphScrollTopForRow(12, 0, vh), 13 * COMMIT_GRAPH_ROW_HEIGHT - vh)
+  assert.equal(commitGraphScrollTopForRow(3, 200, vh), 3 * COMMIT_GRAPH_ROW_HEIGHT)
+})
+
+test('CommitHistoryDialog windows mounted rows and keeps keyboard navigation across off-screen rows', () => {
+  const dialog = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/CommitHistoryDialog.tsx'), 'utf8')
+  assert.match(dialog, /commitGraphVisibleRange\(/)
+  assert.match(dialog, /commitGraphScrollTopForRow\(/)
+  assert.match(dialog, /event\.key === 'PageDown' \|\| event\.key === 'PageUp'/)
+  assert.match(dialog, /commits\.slice\(start, end\)\.map/)
+  assert.match(dialog, /aria-posinset=\{posInSet\}/)
+  assert.match(dialog, /aria-setsize=\{setSize\}/)
 })

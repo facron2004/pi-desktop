@@ -422,10 +422,16 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   padding: 0;
   overflow-x: hidden;
   overflow-y: auto;
+  overflow-anchor: none;
   list-style: none;
   outline: none;
 }
 
+
+.change-graph__spacer {
+  pointer-events: none;
+  flex: 0 0 auto;
+}
 
 .change-graph__row {
   height: var(--change-graph-row, 42px);

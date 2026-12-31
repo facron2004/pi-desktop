@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, Copy, FileDiff, MessageSquarePlus, RefreshCw, X } from 'lucide-react'
 import type { AppLanguage, GitCommit as GitCommitEntry } from '@shared/types'
@@ -8,6 +8,8 @@ import {
   COMMIT_GRAPH_PAGE,
   COMMIT_GRAPH_ROW_HEIGHT,
   commitGraphLaneX,
+  commitGraphScrollTopForRow,
+  commitGraphVisibleRange,
   commitGraphWidth,
   detailOpenAfterPick,
   growCommitGraphLimit,
@@ -25,6 +27,8 @@ import '../styles/commit-history.css'
 const LANE_COLORS = 6
 /** The graph column never gets narrower than its header needs. */
 const MIN_GRAPH_WIDTH = 96
+/** Fallback viewport height before the first layout measurement of the row list. */
+const DEFAULT_VIEWPORT_HEIGHT = 600
 
 function laneColor(color: number): string {
   return `var(--graph-lane-${color % LANE_COLORS})`
@@ -122,6 +126,79 @@ function GraphCell({ row, width }: { row: CommitGraphRow; width: number }) {
   )
 }
 
+
+/**
+ * One commit in the list.
+ *
+ * Memoized: picking a row changes the selection of two rows at most (the one
+ * left and the one reached), and the dialog around them also redraws for the
+ * detail strip, a copy confirmation and a refresh. Without the memo every one
+ * of those rebuilt all 2 000 rows and their SVG lanes. The callbacks are the
+ * dialog's stable ones, so a row only renders again when its own props change.
+ */
+const CommitGraphListRow = memo(function CommitGraphListRow({
+  commit,
+  row,
+  width,
+  active,
+  posInSet,
+  setSize,
+  now,
+  language,
+  onPick,
+  onOpen
+}: {
+  commit: GitCommitEntry
+  row: CommitGraphRow
+  width: number
+  active: boolean
+  posInSet: number
+  setSize: number
+  now: Date
+  language: AppLanguage
+  onPick: (hash: string) => void
+  onOpen: (hash: string) => void
+}) {
+  return (
+    <li
+      role="option"
+      aria-selected={active}
+      aria-posinset={posInSet}
+      aria-setsize={setSize}
+      tabIndex={active ? 0 : -1}
+      data-commit-row={commit.fullHash}
+      data-selected={active || undefined}
+      className="change-graph__row"
+      onClick={() => onPick(commit.fullHash)}
+      onDoubleClick={() => onOpen(commit.hash)}
+    >
+      <GraphCell row={row} width={width} />
+      <span className="change-graph__subject">
+        {commit.refs.map((ref) => (
+          <span
+            key={`${ref.kind}:${ref.name}`}
+            className="change-graph__ref"
+            data-kind={ref.kind}
+            title={ref.name}
+          >
+            {ref.name}
+          </span>
+        ))}
+        <span className="change-graph__message" title={commit.subject}>
+          {commit.subject}
+        </span>
+      </span>
+      <time className="change-graph__time" dateTime={new Date(commit.date).toISOString()}>
+        {formatClock(commit.date, now, language)}
+      </time>
+      <span className="change-graph__author" title={commit.author}>
+        {commit.author}
+      </span>
+      <span className="change-graph__hash">{commit.hash}</span>
+    </li>
+  )
+})
+
 /**
  * The floating change graph opened from the task rail's 「Change graph」 row.
  *
@@ -157,10 +234,29 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
   const copyTimer = useRef<number | null>(null)
   const commitsRef = useRef(commits)
   commitsRef.current = commits
+  const rowsRef = useRef<HTMLUListElement>(null)
+  const pendingFocusHashRef = useRef<string | null>(null)
+  const viewportHeightRef = useRef(DEFAULT_VIEWPORT_HEIGHT)
+  const scrollTopRef = useRef(0)
   // The window the graph has read. A repository's older history is one page
   // further: the footer's press (or scrolling to the end) widens the same read,
   // so the lanes stay one continuous drawing.
   const [limit, setLimit] = useState(COMMIT_GRAPH_PAGE)
+  const [windowRange, setWindowRange] = useState<{ start: number; end: number }>(() => {
+    const initial = commitGraphVisibleRange(0, DEFAULT_VIEWPORT_HEIGHT, COMMIT_GRAPH_PAGE)
+    return { start: initial.start, end: initial.end }
+  })
+
+  const syncWindow = useCallback((nextScrollTop: number, nextViewportHeight: number, total: number) => {
+    scrollTopRef.current = nextScrollTop
+    viewportHeightRef.current = nextViewportHeight
+    const next = commitGraphVisibleRange(nextScrollTop, nextViewportHeight, total)
+    setWindowRange((current) =>
+      current.start === next.start && current.end === next.end
+        ? current
+        : { start: next.start, end: next.end }
+    )
+  }, [])
 
   const loadHistory = useCallback(async () => {
     if (!expectedRoot) return
@@ -199,10 +295,41 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
     if (loading) return
     setLimit((current) => growCommitGraphLimit(current))
   }, [loading])
-  /** Scrolling to the end is the same request as the footer's press. */
+  const commitCount = commits?.length ?? 0
+  useLayoutEffect(() => {
+    const list = rowsRef.current
+    const height = list && list.clientHeight > 0 ? list.clientHeight : viewportHeightRef.current
+    const top = list ? list.scrollTop : scrollTopRef.current
+    syncWindow(top, height, commitCount)
+  }, [commitCount, syncWindow])
+
+  const hasCommits = commitCount > 0
+  useEffect(() => {
+    if (!hasCommits) return
+    const list = rowsRef.current
+    if (!list || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      if (list.clientHeight <= 0) return
+      syncWindow(list.scrollTop, list.clientHeight, commitsRef.current?.length ?? 0)
+    })
+    observer.observe(list)
+    return () => observer.disconnect()
+  }, [hasCommits, syncWindow])
+
+  useLayoutEffect(() => {
+    const hash = pendingFocusHashRef.current
+    if (!hash) return
+    const row = rowsRef.current?.querySelector<HTMLElement>(`[data-commit-row="${hash}"]`)
+    if (!row) return
+    pendingFocusHashRef.current = null
+    row.focus({ preventScroll: true })
+  }, [windowRange, selected])
+
+  /** Scrolling updates the mounted row window and loads older pages near the end. */
   const onRowsScroll = (event: React.UIEvent<HTMLUListElement>) => {
-    if (!canLoadOlder) return
     const rows = event.currentTarget
+    syncWindow(rows.scrollTop, rows.clientHeight || viewportHeightRef.current, commits?.length ?? 0)
+    if (!canLoadOlder) return
     if (rows.scrollTop + rows.clientHeight < rows.scrollHeight - 160) return
     loadOlder()
   }
@@ -255,11 +382,19 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
     showToast(t('Added to the composer'))
   }
 
+  // Read through refs so the row callbacks keep one identity for the life of
+  // the dialog; the memoized rows depend on that.
+  const detailOpenRef = useRef(detailOpen)
+  detailOpenRef.current = detailOpen
+  const selectedRef = useRef(selected)
+  selectedRef.current = selected
+
   /** A press opens this row’s detail; the picked row pressed again puts it away. */
-  const pickCommit = (hash: string) => {
-    setDetailOpen(detailOpenAfterPick(detailOpen, hash, selected))
+  const pickCommit = useCallback((hash: string) => {
+    setDetailOpen(detailOpenAfterPick(detailOpenRef.current, hash, selectedRef.current))
     setSelected(hash)
-  }
+  }, [])
+  const openCommit = useCallback((hash: string) => setDetailHash(hash), [])
 
   const onListKeyDown = (event: KeyboardEvent<HTMLUListElement>) => {
     if (event.altKey || event.ctrlKey || event.metaKey) return
@@ -279,16 +414,42 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
       pickCommit(hash)
       return
     }
-    // The arrows move between rows and select the one they land on; the detail
-    // strip is the reader's own press to open, so walking the list never draws
-    // it (Enter still opens the whole commit).
-    const rows = [...event.currentTarget.querySelectorAll<HTMLElement>('[data-commit-row]')]
-    const next = rowIndexAfterKey(event.key, rows.indexOf(target), rows.length)
+    if (!commits || commits.length === 0) return
+    const currentHash = target.dataset.commitRow
+    const currentIndex = commits.findIndex((entry) => entry.fullHash === currentHash)
+    if (currentIndex < 0) return
+    // The arrows and page keys move across the full commit list even when rows
+    // outside the scrollport are unmounted; the detail strip stays the reader's
+    // own press to open (Enter still opens the whole commit).
+    const list = event.currentTarget
+    const viewportHeight = list.clientHeight || viewportHeightRef.current
+    let next: number | undefined
+    if (event.key === 'PageDown' || event.key === 'PageUp') {
+      const step = Math.max(1, Math.floor(viewportHeight / COMMIT_GRAPH_ROW_HEIGHT) - 1)
+      next =
+        event.key === 'PageDown'
+          ? Math.min(commits.length - 1, currentIndex + step)
+          : Math.max(0, currentIndex - step)
+    } else {
+      next = rowIndexAfterKey(event.key, currentIndex, commits.length)
+    }
     if (next === undefined) return
     event.preventDefault()
-    rows[next].focus()
-    const key = rows[next].dataset.commitRow
-    if (key) setSelected(key)
+    const nextCommit = commits[next]
+    if (!nextCommit) return
+    setSelected(nextCommit.fullHash)
+    const nextScrollTop = commitGraphScrollTopForRow(next, list.scrollTop, viewportHeight)
+    if (nextScrollTop !== list.scrollTop) {
+      list.scrollTop = nextScrollTop
+      syncWindow(nextScrollTop, viewportHeight, commits.length)
+    }
+    const mountedRow = list.querySelector<HTMLElement>(`[data-commit-row="${nextCommit.fullHash}"]`)
+    if (mountedRow) {
+      pendingFocusHashRef.current = null
+      mountedRow.focus({ preventScroll: true })
+    } else {
+      pendingFocusHashRef.current = nextCommit.fullHash
+    }
   }
 
   const body = !git ? (
@@ -325,52 +486,57 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
           <span>{t('Commit')}</span>
         </div>
         <ul
+          ref={rowsRef}
           className="change-graph__rows"
           role="listbox"
           aria-label={t('Change graph')}
           onKeyDown={onListKeyDown}
           onScroll={onRowsScroll}
         >
-          {commits.map((commit, index) => {
-            const active = commit.fullHash === selected
+          {(() => {
+            const start = Math.min(windowRange.start, commits.length)
+            const end = Math.max(start, Math.min(windowRange.end, commits.length))
+            const topPad = start * COMMIT_GRAPH_ROW_HEIGHT
+            const bottomPad = (commits.length - end) * COMMIT_GRAPH_ROW_HEIGHT
             return (
-              <li
-                key={commit.fullHash}
-                role="option"
-                aria-selected={active}
-                tabIndex={active ? 0 : -1}
-                data-commit-row={commit.fullHash}
-                data-selected={active || undefined}
-                className="change-graph__row"
-                onClick={() => pickCommit(commit.fullHash)}
-                onDoubleClick={() => setDetailHash(commit.hash)}
-              >
-                <GraphCell row={graphRows[index]} width={laneWidth} />
-                <span className="change-graph__subject">
-                  {commit.refs.map((ref) => (
-                    <span
-                      key={`${ref.kind}:${ref.name}`}
-                      className="change-graph__ref"
-                      data-kind={ref.kind}
-                      title={ref.name}
-                    >
-                      {ref.name}
-                    </span>
-                  ))}
-                  <span className="change-graph__message" title={commit.subject}>
-                    {commit.subject}
-                  </span>
-                </span>
-                <time className="change-graph__time" dateTime={new Date(commit.date).toISOString()}>
-                  {formatClock(commit.date, now, language)}
-                </time>
-                <span className="change-graph__author" title={commit.author}>
-                  {commit.author}
-                </span>
-                <span className="change-graph__hash">{commit.hash}</span>
-              </li>
+              <>
+                {topPad > 0 ? (
+                  <li
+                    className="change-graph__spacer"
+                    role="presentation"
+                    aria-hidden="true"
+                    style={{ height: topPad }}
+                  />
+                ) : null}
+                {commits.slice(start, end).map((commit, offset) => {
+                  const index = start + offset
+                  return (
+                    <CommitGraphListRow
+                      key={commit.fullHash}
+                      commit={commit}
+                      row={graphRows[index]}
+                      width={laneWidth}
+                      active={commit.fullHash === selected}
+                      posInSet={index + 1}
+                      setSize={commits.length}
+                      now={now}
+                      language={language}
+                      onPick={pickCommit}
+                      onOpen={openCommit}
+                    />
+                  )
+                })}
+                {bottomPad > 0 ? (
+                  <li
+                    className="change-graph__spacer"
+                    role="presentation"
+                    aria-hidden="true"
+                    style={{ height: bottomPad }}
+                  />
+                ) : null}
+              </>
             )
-          })}
+          })()}
         </ul>
         {loading && canLoadOlder ? (
           <div className="change-graph__state" role="status">
