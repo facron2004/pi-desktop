@@ -363,12 +363,24 @@ test('Finding 10: CommitDetailDialog, CommitHistoryDialog, SessionTreeDialog, an
   assert.match(history, /showToast\(t\('The clipboard is not available'\), 'error'\)/, 'CommitHistoryDialog must toast clipboard errors')
   assert.match(history, /copied === key \? <Check size=\{12\} \/> : <Copy size=\{12\} \/>/, 'CommitHistoryDialog must swap Copy icon to Check on copy')
   assert.match(history, /data-commit-row=\{commit\.fullHash\}/, 'CommitHistoryDialog rows must carry data-commit-row')
-  assert.match(history, /rowIndexAfterKey\(event\.key, rows\.indexOf\(target\), rows\.length\)/, 'CommitHistoryDialog must support arrow navigation')
+  // Virtualized rows navigate by commit index across the full (or filtered) list,
+  // including rows that are not mounted, and focus the destination without clicking it.
+  const historyKeyStart = history.indexOf('const onListKeyDown = ')
+  assert(historyKeyStart >= 0, 'CommitHistoryDialog must support arrow navigation')
+  const historyKeyEnd = history.indexOf('\n  }\n', historyKeyStart)
+  const historyKeys = history.slice(historyKeyStart, historyKeyEnd < 0 ? undefined : historyKeyEnd)
+  assert.match(historyKeys, /const currentHash = target\.dataset\.commitRow\s*const currentIndex = (?:commits|visibleCommits)\.findIndex\(\(entry\) => entry\.fullHash === currentHash\)/, 'CommitHistoryDialog navigation must start from the focused commit in the full list')
+  assert.match(historyKeys, /next = rowIndexAfterKey\(event\.key, currentIndex, (?:commits|visibleCommits)\.length\)/, 'CommitHistoryDialog must support arrow navigation')
+  assert.match(historyKeys, /commitGraphScrollTopForRow\(next, list\.scrollTop, viewportHeight\)/, 'CommitHistoryDialog arrow navigation must scroll offscreen commits into view')
+  assert.match(historyKeys, /mountedRow\.focus\(\{ preventScroll: true \}\)[\s\S]*pendingFocusHashRef\.current = nextCommit\.fullHash/, 'CommitHistoryDialog arrow navigation must focus mounted and deferred rows')
+  assert.doesNotMatch(historyKeys, /\.click\(\)/, 'CommitHistoryDialog arrow navigation must not click a row')
+  assert.match(history, /onKeyDown=\{onListKeyDown\}/, 'CommitHistoryDialog must attach its arrow navigation to the commit list')
+  assert.match(history, /useLayoutEffect\(\(\) => \{\s*const hash = pendingFocusHashRef\.current\s*if \(!hash\) return\s*const row = rowsRef\.current\?\.querySelector<HTMLElement>\([\s\S]{0,160}?\n\s*if \(!row\) return\s*pendingFocusHashRef\.current = null\s*row\.focus\(\{ preventScroll: true \}\)/, 'CommitHistoryDialog must focus the destination after virtualized rows mount')
   assert.doesNotMatch(history, /rows\[next\]\.click\(\)/, 'CommitHistoryDialog arrow navigation must move focus only')
   // The change graph is a table with lanes and ref chips, not a one-line log
   // list: the graph column is laid out from the commits, a chip names its kind,
   // and the selected row answers on the strip below instead of a second dialog.
-  assert.match(history, /layoutCommitGraph\(commits \?\? \[\]\)/, 'CommitHistoryDialog must draw the lane layout')
+  assert.match(history, /layoutCommitGraph\((?:commits|visibleCommits) \?\? \[\]\)/, 'CommitHistoryDialog must draw the lane layout')
   assert.match(history, /data-kind=\{ref\.kind\}/, 'each ref chip must carry its kind')
   assert.match(history, /setDetailHash\(selectedCommit\.hash\)/, 'the detail strip must open the commit its row names')
   assert.match(history, /insertIntoComposer\(`commit \$\{selectedCommit\.hash\}/, 'Add to context must insert a commit reference into the composer')
