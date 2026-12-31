@@ -174,3 +174,30 @@ test('highlightCode chunks large multi-line comments cleanly and honors cache: f
   await highlightCode(partial, 'ts', true, { cache: false })
   assert.equal(readHighlightedCodeSync(partial, 'ts', true), null)
 })
+
+test('single-slice and chunked highlighting escape markup, keep font styles, and merge redundant spans', async () => {
+  const snippet = [
+    '// *italic* comment with <tag> & "quotes" and \'apos\'',
+    'export function check(a: number, b: number): boolean {',
+    '  return a < b && b > 0',
+    '}'
+  ].join('\n')
+
+  const shortHtml = await highlightCode(snippet, 'ts', true, { cache: false })
+  assert.equal((shortHtml.match(/<span class="line">/g) ?? []).length, 4)
+  assert.match(shortHtml, /&lt;tag&gt;/)
+  assert.match(shortHtml, /&amp;/)
+  assert.match(shortHtml, /&quot;quotes&quot;/)
+  assert.match(shortHtml, /&#39;apos&#39;/)
+
+  const mdHtml = await highlightCode('**bold** and *italic* text', 'markdown', true, { cache: false })
+  assert.match(mdHtml, /font-weight:bold/)
+  assert.match(mdHtml, /font-style:italic/)
+
+  const longCode = Array.from({ length: 120 }, (_, i) => `const v${i} = ${i} < 100 && ${i} > 0`).join('\n')
+  const longHtml = await highlightCode(longCode, 'ts', true, { cache: false })
+  assert.equal((longHtml.match(/<span class="line">/g) ?? []).length, 120)
+  // Whitespace tokens between keywords/identifiers are merged into adjacent spans
+  // instead of emitting standalone space-only <span> elements.
+  assert.doesNotMatch(longHtml, /<span style="[^"]*"> <\/span>/)
+})

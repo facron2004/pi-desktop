@@ -233,13 +233,19 @@ const HIGHLIGHT_SLICE_BUDGET_MS = 10
 // their synchronous work together, without counting time between requests.
 let highlightWorkMs = 0
 
+const HTML_ESCAPE_TEST = /[&<>"']/
+const HTML_ESCAPE_GLOBAL = /[&<>"']/g
+const HTML_ESCAPE_MAP: Record<string, string> = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;'
+}
+
 function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
+  if (!HTML_ESCAPE_TEST.test(value)) return value
+  return value.replace(HTML_ESCAPE_GLOBAL, (ch) => HTML_ESCAPE_MAP[ch])
 }
 
 function nowMs(): number {
@@ -297,21 +303,76 @@ function plainShikiHtml(code: string, isDark: boolean): string {
   return `<pre class="shiki ${theme}" style="background-color:${bg};color:${fg}" tabindex="0"><code>${body}</code></pre>`
 }
 
-function formatTokenLine(tokens: readonly { content: string; color?: string; fontStyle?: number }[]): string {
-  if (tokens.length === 0) return '<span class="line"></span>'
-  let inner = ''
-  for (const token of tokens) {
-    const styles: string[] = []
-    if (token.color) styles.push(`color:${token.color}`)
-    if (token.fontStyle) {
-      if (token.fontStyle & 1) styles.push('font-style:italic')
-      if (token.fontStyle & 2) styles.push('font-weight:bold')
-      if (token.fontStyle & 4) styles.push('text-decoration:underline')
-    }
-    const text = escapeHtml(token.content)
-    inner += styles.length ? `<span style="${styles.join(';')}">${text}</span>` : text
+function formatTokenSpan(text: string, color: string | undefined, fontStyle: number): string {
+  if (!fontStyle) {
+    return color ? `<span style="color:${color}">${text}</span>` : text
   }
+  let style = color ? `color:${color}` : ''
+  if (fontStyle & 1) style += style ? ';font-style:italic' : 'font-style:italic'
+  if (fontStyle & 2) style += style ? ';font-weight:bold' : 'font-weight:bold'
+  if (fontStyle & 4) style += style ? ';text-decoration:underline' : 'text-decoration:underline'
+  return style ? `<span style="${style}">${text}</span>` : text
+}
+
+const ONLY_WHITESPACE = /^\s+$/
+
+function formatTokenLine(tokens: readonly { content: string; color?: string; fontStyle?: number }[]): string {
+  const count = tokens.length
+  if (count === 0) return '<span class="line"></span>'
+  let inner = ''
+  let hasRun = false
+  let runColor: string | undefined
+  let runStyle = 0
+  let runText = ''
+  let pendingSpace = ''
+  for (let i = 0; i < count; i += 1) {
+    const token = tokens[i]
+    const color = token.color
+    const fontStyle = token.fontStyle ?? 0
+    // Match Shiki's mergeWhitespaces: fold non-underlined whitespace-only tokens
+    // into the following token so long and short blocks emit fewer <span> nodes.
+    if (i + 1 < count && !(fontStyle & 4) && !((tokens[i + 1].fontStyle ?? 0) & 4) && ONLY_WHITESPACE.test(token.content)) {
+      pendingSpace += token.content
+      continue
+    }
+    const text = pendingSpace ? pendingSpace + escapeHtml(token.content) : escapeHtml(token.content)
+    pendingSpace = ''
+    if (!hasRun) {
+      hasRun = true
+      runColor = color
+      runStyle = fontStyle
+      runText = text
+    } else if (color === runColor && fontStyle === runStyle) {
+      runText += text
+    } else {
+      inner += formatTokenSpan(runText, runColor, runStyle)
+      runColor = color
+      runStyle = fontStyle
+      runText = text
+    }
+  }
+  if (hasRun) inner += formatTokenSpan(runText, runColor, runStyle)
   return `<span class="line">${inner}</span>`
+}
+
+function fitsSingleSlice(code: string): boolean {
+  let lines = 1
+  let lineStart = 0
+  let remaining = 512 ** 2
+  for (let i = 0; i < code.length; i += 1) {
+    if (code.charCodeAt(i) === 10) {
+      const len = i > lineStart && code.charCodeAt(i - 1) === 13 ? i - lineStart - 1 : i - lineStart
+      remaining -= len * len
+      if (remaining < 0) return false
+      lines += 1
+      if (lines > CHUNKED_HIGHLIGHT_LINE_THRESHOLD) return false
+      lineStart = i + 1
+    }
+  }
+  const lastLen = code.length > lineStart && code.charCodeAt(code.length - 1) === 13
+    ? code.length - lineStart - 1
+    : code.length - lineStart
+  return remaining - lastLen * lastLen >= 0
 }
 
 // Long comment lines can take roughly quadratic time to tokenize. Allow
@@ -340,13 +401,23 @@ async function highlightInChunks(
     checkReaders()
   }
   let sliceStart = nowMs()
-  const lines = code.split(/\r?\n/)
-  if (lines.length <= CHUNKED_HIGHLIGHT_LINE_THRESHOLD &&
-      chunkEnd(lines, 0, CHUNKED_HIGHLIGHT_LINE_THRESHOLD) === lines.length) {
-    const html = highlighter.codeToHtml(code, { lang, theme })
+  if (fitsSingleSlice(code)) {
+    // Bypass Shiki's HAST tree construction and HTML serializer for the common
+    // single-slice path; formatTokenLine emits the same line markup directly.
+    const result = highlighter.codeToTokens(code, { lang, theme })
+    const bg = result.bg ?? (theme === DARK ? '#0d1117' : '#ffffff')
+    const fg = result.fg ?? (theme === DARK ? '#e6edf3' : '#1f2328')
+    const themeClass = (result.themeName as Theme | undefined) ?? theme
+    const rows = result.tokens
+    const formatted = new Array<string>(rows.length)
+    for (let i = 0; i < rows.length; i += 1) {
+      formatted[i] = formatTokenLine(rows[i])
+    }
+    const html = `<pre class="shiki ${themeClass}" style="background-color:${bg};color:${fg}" tabindex="0"><code>${formatted.join('\n')}</code></pre>`
     highlightWorkMs += nowMs() - sliceStart
     return html
   }
+  const lines = code.split(/\r?\n/)
 
   let grammarState: ReturnType<Highlighter['getLastGrammarState']> | undefined
   let bg = theme === DARK ? '#0d1117' : '#ffffff'
