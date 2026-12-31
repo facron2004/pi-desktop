@@ -1,4 +1,4 @@
-import { memo, useCallback, useContext, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useContext, useDeferredValue, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, ChevronUp, Copy, Database, Ellipsis, GitFork, List, Search, X } from 'lucide-react'
 import { useAppStore } from '../store/useAppStore'
 import { useConversationScope, useSessionViewSlice } from '../lib/conversation-scope'
@@ -273,6 +273,83 @@ function useHistoryRestore(clientKey: string, sessionKey: string, count: number,
   return { edge, finish }
 }
 
+
+/**
+ * Tiny subscription box for the turn currently under the scrollport's top edge.
+ *
+ * Only SessionRail reads scrolledTurnId; keeping it out of Thread state
+ * means scrolling across 100+ settled turns updates the rail directly without
+ * re-rendering Thread or walking visibleTurns on every scroll frame.
+ */
+class ScrolledTurnStore {
+  private value: string | null = null
+  private listeners = new Set<() => void>()
+
+  get = (): string | null => this.value
+
+  set(next: string | null): void {
+    if (this.value === next) return
+    this.value = next
+    for (const listener of this.listeners) listener()
+  }
+
+  subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+}
+
+const TrackedSessionRail = memo(function TrackedSessionRail({
+  turns,
+  activeTurn,
+  atBottom,
+  lastSessionTurnId,
+  scrolledTurnStore,
+  onSelect
+}: {
+  turns: SessionTurn[]
+  activeTurn: SessionTurn
+  atBottom: boolean
+  lastSessionTurnId: string | null
+  scrolledTurnStore: ScrolledTurnStore
+  onSelect: (turnId: string) => void
+}) {
+  const scrolledTurnId = useSyncExternalStore(
+    scrolledTurnStore.subscribe,
+    scrolledTurnStore.get,
+    scrolledTurnStore.get
+  )
+  return (
+    <SessionRail
+      turns={turns}
+      activeTurn={activeTurn}
+      activeTurnId={atBottom ? lastSessionTurnId : scrolledTurnId}
+      onSelect={onSelect}
+    />
+  )
+})
+
+function directTurnNodes(inner: HTMLDivElement | null, sessionOnly: boolean): HTMLElement[] {
+  if (!inner) return []
+  const out: HTMLElement[] = []
+  for (let i = 0; i < inner.children.length; i += 1) {
+    const child = inner.children[i]
+    if (!(child instanceof HTMLElement)) continue
+    if (!child.hasAttribute('data-turn')) continue
+    if (sessionOnly && !child.hasAttribute('data-session-turn')) continue
+    out.push(child)
+  }
+  return out
+}
+
+function openChangesInspector(): void {
+  window.dispatchEvent(
+    new CustomEvent<InspectorRequest>('pi:open-inspector', {
+      detail: { tab: 'changes' }
+    })
+  )
+}
+
 export const Thread = memo(function Thread() {
   /**
    * The conversation this transcript shows.
@@ -462,7 +539,11 @@ export const Thread = memo(function Thread() {
   }), [followOutput])
   /** One active-turn measurement per frame, not one per scroll event. */
   const activeSyncFrameRef = useRef(0)
-  const [scrolledTurnId, setScrolledTurnId] = useState<string | null>(null)
+  const scrolledTurnStoreRef = useRef<ScrolledTurnStore | null>(null)
+  if (!scrolledTurnStoreRef.current) scrolledTurnStoreRef.current = new ScrolledTurnStore()
+  const scrolledTurnStore = scrolledTurnStoreRef.current
+  const innerRef = useRef<HTMLDivElement>(null)
+  const sessionTurnNodesRef = useRef<HTMLElement[]>([])
   const [, setHistoryViewVersion] = useState(0)
   /** True while "load all" walks the fold open a page per frame. */
   const [loadingAllHistory, setLoadingAllHistory] = useState(false)
@@ -581,29 +662,31 @@ export const Thread = memo(function Thread() {
     ? turns[userMetadata.lastUserTurnIndex] as SessionTurn
     : undefined
   const lastSessionTurnId = sessionTurns.at(-1)?.id ?? null
-  const activeTurnId = atBottom ? lastSessionTurnId : scrolledTurnId
   const syncActiveTurn = useCallback((container: HTMLDivElement) => {
-    const visibleTurns = container.querySelectorAll<HTMLElement>('[data-turn][data-session-turn]')
-    if (visibleTurns.length === 0) {
-      setScrolledTurnId((previous) => (previous === null ? previous : null))
+    let nodes = sessionTurnNodesRef.current
+    if (nodes.length === 0 || !nodes[0]?.isConnected) {
+      nodes = directTurnNodes(innerRef.current, true)
+      sessionTurnNodesRef.current = nodes
+    }
+    if (nodes.length === 0) {
+      scrolledTurnStore.set(null)
       return
     }
     const threshold = container.getBoundingClientRect().top + 96
     let low = 0
-    let high = visibleTurns.length - 1
+    let high = nodes.length - 1
     let best = 0
     while (low <= high) {
       const mid = (low + high) >> 1
-      if (visibleTurns[mid].getBoundingClientRect().top <= threshold) {
+      if (nodes[mid].getBoundingClientRect().top <= threshold) {
         best = mid
         low = mid + 1
       } else {
         high = mid - 1
       }
     }
-    const next = visibleTurns[best]?.dataset.turn ?? null
-    setScrolledTurnId((previous) => (previous === next ? previous : next))
-  }, [])
+    scrolledTurnStore.set(nodes[best]?.dataset.turn ?? null)
+  }, [scrolledTurnStore])
   const hiddenTurnCount = Math.max(0, turns.length - VISIBLE_RECENT_TURNS)
   const hiddenMessageCountRef = useRef<{
     sessionKey: string
@@ -649,11 +732,14 @@ export const Thread = memo(function Thread() {
     () => firstVisibleTurn > 0 ? turns.slice(firstVisibleTurn) : turns,
     [turns, firstVisibleTurn]
   )
+  useLayoutEffect(() => {
+    sessionTurnNodesRef.current = directTurnNodes(innerRef.current, true)
+  }, [visibleTurns, restoreEdge, sessionKey])
   const foldQuery = searchQueryKey(deferredSearchQuery)
   const canFork = isMainSurface && Boolean(activeSessionFile)
   const nextPromptAfterTurn = useMemo(
-    () => canFork ? forkPrompts(visibleTurns) : undefined,
-    [canFork, visibleTurns]
+    () => canFork ? forkPrompts(turns) : undefined,
+    [canFork, turns]
   )
   // The live RunSummary belongs to the turn that holds the run's prompt, not
   // to whichever turn is last. A run is minted when `agent_start` arrives,
@@ -1187,7 +1273,7 @@ export const Thread = memo(function Thread() {
   const jumpTurn = useCallback((direction: -1 | 1) => {
     const container = scrollRef.current
     if (!container) return
-    const visibleTurnNodes = container.querySelectorAll<HTMLElement>('[data-turn]')
+    const visibleTurnNodes = directTurnNodes(innerRef.current, false)
     if (visibleTurnNodes.length === 0) return
 
     const containerTop = container.getBoundingClientRect().top
@@ -1459,11 +1545,13 @@ export const Thread = memo(function Thread() {
   return (
     <div className="thread-frame">
     {sessionTurns.length > 1 ? (
-      <SessionRail
+      <TrackedSessionRail
         key={clientKey}
         turns={sessionTurns}
         activeTurn={lastSessionTurn!}
-        activeTurnId={activeTurnId}
+        atBottom={atBottom}
+        lastSessionTurnId={lastSessionTurnId}
+        scrolledTurnStore={scrolledTurnStore}
         onSelect={jumpToTurnTop}
       />
     ) : null}
@@ -1591,6 +1679,7 @@ export const Thread = memo(function Thread() {
 
       <ThreadRevealContext.Provider value={revealController}>
       <div
+        ref={innerRef}
         className="thread__inner"
         data-restoring={restoreEdge > 0 || undefined}
         data-history-collapsed={historyCollapsed}
@@ -1652,65 +1741,66 @@ export const Thread = memo(function Thread() {
               copied && (copied === userId || turn.steers.some((steer) => steer.id === copied))
                 ? copied
                 : null
+            const turnContextReveal =
+              contextJump?.sessionKey === sessionKey && contextJump.turnId === turn.id
+                ? contextJump
+                : null
             return (
-              <ErrorBoundary key={`${clientKey}:${turn.id}`} scope="turn">
-                <SearchContext.Provider value={turnSearchQuery}>
-                <ContextReveal.Provider value={contextJump?.sessionKey === sessionKey && contextJump.turnId === turn.id ? contextJump : null}>
-                <ThreadTurnView
-                  turn={turn}
-                  searchMatch={turnSearchMatch}
-                  threadKey={sessionKey}
-                  models={models}
-                  t={t}
-                  onCopy={copy}
-                  copiedUserId={copiedUserId}
-                  replyCopied={Boolean(replyId && copied === replyId)}
-                  onEdit={isMainSurface && activeSessionFile ? beginMessageEdit : undefined}
-                  onFork={isMainSurface && activeSessionFile ? forkFromMessage : undefined}
-                  onForkAnswer={isMainSurface && activeSessionFile ? forkAfterAnswer : undefined}
-                  nextUser={nextPromptAfterTurn?.[index]}
-                  onCancelEdit={cancelMessageEdit}
-                  onSubmitEdit={submitEditedMessage}
-                  editing={Boolean(turn.user && editingUserId === turn.user.id)}
-                  run={run}
-                  runDurationMs={
-                    turn.user
-                      ? userTimingDuration(
+              <ThreadTurnSlot
+                key={`${clientKey}:${turn.id}`}
+                turn={turn}
+                searchMatch={turnSearchMatch}
+                searchQuery={turnSearchQuery}
+                contextReveal={turnContextReveal}
+                threadKey={sessionKey}
+                models={models}
+                t={t}
+                onCopy={copy}
+                copiedUserId={copiedUserId}
+                replyCopied={Boolean(replyId && copied === replyId)}
+                onEdit={isMainSurface && activeSessionFile ? beginMessageEdit : undefined}
+                onFork={isMainSurface && activeSessionFile ? forkFromMessage : undefined}
+                onForkAnswer={isMainSurface && activeSessionFile ? forkAfterAnswer : undefined}
+                nextUser={nextPromptAfterTurn?.[turnIndex]}
+                onCancelEdit={cancelMessageEdit}
+                onSubmitEdit={submitEditedMessage}
+                editing={Boolean(turn.user && editingUserId === turn.user.id)}
+                run={run}
+                runDurationMs={
+                  turn.user
+                    ? userTimingDuration(
+                      runDurationsMs,
+                      turn.user.timestamp,
+                      userOrdinal,
+                      userTimestampCounts.get(turn.user.timestamp) ?? 0
+                    )
+                    : turn.roundBreak
+                      ? roundTimingDuration(
                         runDurationsMs,
-                        turn.user.timestamp,
-                        userOrdinal,
-                        userTimestampCounts.get(turn.user.timestamp) ?? 0
+                        turn.roundBreak.timestamp,
+                        roundOrdinal,
+                        roundTimestampCounts.get(turn.roundBreak.timestamp) ?? 0
                       )
-                      : turn.roundBreak
-                        ? roundTimingDuration(
-                          runDurationsMs,
-                          turn.roundBreak.timestamp,
-                          roundOrdinal,
-                          roundTimestampCounts.get(turn.roundBreak.timestamp) ?? 0
-                        )
-                        : undefined
-                  }
-                  goalRound={slice.agentMode === 'goal'}
-                  isLastTurn={isLastTurn}
-                  showWaitStatus={isLastTurn && transport === 'connected' && !retry && !cwdWait}
-                  statusRow={
-                    isLastTurn && runOpen && runWorksInTurn(run, turn) ? (
-                      <RunStatusRow
-                        run={run}
-                        transport={transport}
-                        retry={retry}
-                        onStopRetry={stop}
-                        activity={activity}
-                        cwdWait={cwdWait}
-                        showElapsed={!liveRunSummaryInTurn}
-                        hideRoutineStatus={liveRunSummaryInTurn}
-                      />
-                    ) : undefined
-                  }
-                />
-                </ContextReveal.Provider>
-                </SearchContext.Provider>
-              </ErrorBoundary>
+                      : undefined
+                }
+                goalRound={slice.agentMode === 'goal'}
+                isLastTurn={isLastTurn}
+                showWaitStatus={isLastTurn && transport === 'connected' && !retry && !cwdWait}
+                statusRow={
+                  isLastTurn && runOpen && runWorksInTurn(run, turn) ? (
+                    <RunStatusRow
+                      run={run}
+                      transport={transport}
+                      retry={retry}
+                      onStopRetry={stop}
+                      activity={activity}
+                      cwdWait={cwdWait}
+                      showElapsed={!liveRunSummaryInTurn}
+                      hideRoutineStatus={liveRunSummaryInTurn}
+                    />
+                  ) : undefined
+                }
+              />
             )
           })}
         </ThreadEnvStoreProvider>
@@ -1908,6 +1998,37 @@ function equalThreadTurnViewProps(
   )
 }
 
+interface ThreadTurnSlotProps extends ThreadTurnViewProps {
+  searchQuery: string
+  contextReveal: (ContextDestination & { sessionKey: string }) | null
+}
+
+function equalThreadTurnSlotProps(
+  previous: ThreadTurnSlotProps,
+  next: ThreadTurnSlotProps
+): boolean {
+  return (
+    previous.searchQuery === next.searchQuery &&
+    previous.contextReveal === next.contextReveal &&
+    equalThreadTurnViewProps(previous, next)
+  )
+}
+
+const ThreadTurnSlot = memo(function ThreadTurnSlot({
+  searchQuery,
+  contextReveal,
+  ...viewProps
+}: ThreadTurnSlotProps) {
+  let content: ReactNode = <ThreadTurnView {...viewProps} />
+  if (contextReveal) {
+    content = <ContextReveal.Provider value={contextReveal}>{content}</ContextReveal.Provider>
+  }
+  if (searchQuery) {
+    content = <SearchContext.Provider value={searchQuery}>{content}</SearchContext.Provider>
+  }
+  return <ErrorBoundary scope="turn">{content}</ErrorBoundary>
+}, equalThreadTurnSlotProps)
+
 const ThreadTurnView = memo(function ThreadTurnView({
   turn,
   searchMatch,
@@ -1953,21 +2074,25 @@ const ThreadTurnView = memo(function ThreadTurnView({
   // when the turn comes from a reopened session — fall back to the duration
   // the transcript itself can prove.
   const settledDurationMs = runDurationMs ?? turnElapsedMs(turn)
+  const settledOutcome = useMemo<RunState | undefined>(
+    () =>
+      settledDurationMs !== undefined || recordedOutcome
+        ? {
+            phase: 'idle',
+            turns: 0,
+            settled: true,
+            outcome: recordedOutcome ?? 'completed',
+            durationMs: settledDurationMs
+          }
+        : undefined,
+    [recordedOutcome, settledDurationMs]
+  )
   const outcome: RunState | undefined =
     liveOutcome
       ? run
       : isLastTurn && runIsThisTurns && run.settled && run.outcome
         ? { ...run, durationMs: run.durationMs ?? settledDurationMs }
-        : settledDurationMs !== undefined || recordedOutcome
-          ? {
-              ...run,
-              compaction: undefined,
-              phase: 'idle',
-              settled: true,
-              outcome: recordedOutcome ?? 'completed',
-              durationMs: settledDurationMs
-            }
-          : undefined
+        : settledOutcome
   // The live tail, decided before the footer: a settled answer keeps its
   // model/token/copy/fork footer unless *this turn* is the one still being
   // written. Keying the footer on "last turn and the run is open" hid it from
@@ -2088,6 +2213,18 @@ const ThreadTurnView = memo(function ThreadTurnView({
    * place directly under the summary; the caption's JSX is written to stay one
    * expression (ux-visual-wave2) and the summary's chevron owns the fold.
    */
+  const renderSteer = useCallback(
+    (item: UserItem) => (
+      <UserMessage
+        key={item.id}
+        item={item}
+        onCopy={onCopy}
+        copied={copiedUserId === item.id ? item.id : null}
+        onFork={onFork}
+      />
+    ),
+    [onCopy, copiedUserId, onFork]
+  )
   const turnHead = outcome ? (
     <div className="turn__head" key="turn-head">
       <RunSummary
@@ -2144,15 +2281,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
               // one clock and one usage reading and the bubble sits where it
               // landed. It is not the turn's prompt, so it carries no pencil
               // (editing it would rewind a branch the message never opened).
-              renderSteer={(item) => (
-                <UserMessage
-                  key={item.id}
-                  item={item}
-                  onCopy={onCopy}
-                  copied={copiedUserId === item.id ? item.id : null}
-                  onFork={onFork}
-                />
-              )}
+              renderSteer={renderSteer}
             />
 
             {turn.bash.map((item) => (
@@ -2171,13 +2300,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
               <FileChangeSummary
                 changes={turnChanges}
                 tools={turn.tools}
-                onReview={() =>
-                  window.dispatchEvent(
-                    new CustomEvent<InspectorRequest>('pi:open-inspector', {
-                      detail: { tab: 'changes' }
-                    })
-                  )
-                }
+                onReview={openChangesInspector}
               />
             ) : null}
 

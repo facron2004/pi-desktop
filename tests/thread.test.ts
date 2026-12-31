@@ -1485,3 +1485,27 @@ test('Thread.tsx surfaces a localized new-output cue on the jump-to-latest contr
   assert.match(src, /t\('New output'\)/)
   assert.match(src, /t\('Scroll to new output'\)/)
 })
+
+test('Thread.tsx keeps scroll-active turn tracking out of Thread state and avoids deep DOM scans', () => {
+  const source = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/Thread.tsx'), 'utf8')
+  assert.ok(source.includes('class ScrolledTurnStore'))
+  assert.ok(source.includes('const TrackedSessionRail = memo('))
+  assert.ok(source.includes('useSyncExternalStore('))
+  assert.ok(source.includes('function directTurnNodes('))
+  assert.equal(source.includes("container.querySelectorAll<HTMLElement>('[data-turn]"), false)
+})
+
+test('Markdown, StreamingText, and Thread keep Round 7 Load-all fast paths wired', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { resolve } = await import('node:path')
+  const md = readFileSync(resolve(process.cwd(), 'src/renderer/src/components/Markdown.tsx'), 'utf8')
+  const st = readFileSync(resolve(process.cwd(), 'src/renderer/src/components/conversation/StreamingText.tsx'), 'utf8')
+  const th = readFileSync(resolve(process.cwd(), 'src/renderer/src/components/Thread.tsx'), 'utf8')
+  assert.match(md, /const markdownComponentsPlain: Components = \{/)
+  assert.match(md, /searching \? markdownComponents : markdownComponentsPlain/)
+  assert.match(md, /needsGfmParser\(children\)/)
+  assert.match(st, /const everLiveRef = useRef\(Boolean\(streaming\) \|\| hasRevealedOffset\(revealKey\)\)/)
+  assert.match(st, /const LiveStreamingText = memo\(function LiveStreamingText/)
+  assert.match(th, /forkPrompts\(turns\)/)
+  assert.match(th, /const ThreadTurnSlot = memo\(function ThreadTurnSlot/)
+})
