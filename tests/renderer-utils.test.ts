@@ -690,6 +690,16 @@ test('parseAnsi and stripAnsi handle SGR, non-SGR CSI, OSC, charsets, resets, an
   ])
   assert.equal(stripAnsi(mixed), 'abcdefg')
   assert.equal(stripAnsi('hello\u001b'), 'hello')
+
+  // Truecolor (38;2;r;g;b), colon separators, empty/trailing SGR reset, and invalid extended mode fallback.
+  const extended = '\u001b[38;2;255;0;128;1mbold\u001b[mplain\u001b[92;mreset\u001b[38;1mkeep\u001b[31:1mcolon'
+  assert.deepEqual(parseAnsi(extended), [
+    { text: 'bold', bold: true },
+    { text: 'plainreset' },
+    { text: 'keep', bold: true },
+    { text: 'colon', tone: 'red', bold: true }
+  ])
+  assert.equal(stripAnsi(extended), 'boldplainresetkeepcolon')
 })
 
 test('collectSegmentHighlightSlices matches O(S*R) reference across multi-segment and multi-hit spans', () => {

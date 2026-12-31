@@ -40,29 +40,35 @@ export interface AnsiSegment {
 }
 
 const ESC = '\u001b'
-const BEL = '\u0007'
+const ESC_CODE = 0x1b
+const BEL_CODE = 0x07
+const LBRACKET_CODE = 0x5b // '['
+const RBRACKET_CODE = 0x5d // ']'
+const BACKSLASH_CODE = 0x5c // '\'
+const LOWER_M_CODE = 0x6d // 'm'
+const LOWER_C_CODE = 0x63 // 'c'
 
-const BASIC_TONES: Record<number, AnsiTone> = {
-  30: 'black',
-  31: 'red',
-  32: 'green',
-  33: 'yellow',
-  34: 'blue',
-  35: 'magenta',
-  36: 'cyan',
-  37: 'white'
-}
+const BASIC_TONES: readonly AnsiTone[] = [
+  'black',
+  'red',
+  'green',
+  'yellow',
+  'blue',
+  'magenta',
+  'cyan',
+  'white'
+]
 
-const BRIGHT_TONES: Record<number, AnsiTone> = {
-  90: 'bright-black',
-  91: 'bright-red',
-  92: 'bright-green',
-  93: 'bright-yellow',
-  94: 'bright-blue',
-  95: 'bright-magenta',
-  96: 'bright-cyan',
-  97: 'bright-white'
-}
+const BRIGHT_TONES: readonly AnsiTone[] = [
+  'bright-black',
+  'bright-red',
+  'bright-green',
+  'bright-yellow',
+  'bright-blue',
+  'bright-magenta',
+  'bright-cyan',
+  'bright-white'
+]
 
 /** The style a run of text is drawn with. `tone` is absent at the default. */
 interface Style {
@@ -80,7 +86,12 @@ function resetStyle(style: Style): void {
 function append(segments: AnsiSegment[], text: string, style: Style): void {
   if (!text) return
   const last = segments[segments.length - 1]
-  if (last && last.tone === style.tone && !!last.bold === style.bold && !!last.dim === style.dim) {
+  if (
+    last &&
+    last.tone === style.tone &&
+    (last.bold === true) === style.bold &&
+    (last.dim === true) === style.dim
+  ) {
     last.text += text
     return
   }
@@ -92,79 +103,118 @@ function append(segments: AnsiSegment[], text: string, style: Style): void {
 }
 
 /**
- * `ESC [ … m` parameters. An empty parameter is 0, as the spec says, and a
- * missing body means a bare `ESC [ m` — also a reset.
+ * Apply one SGR sequence directly from `text[start..end)` without slicing
+ * the parameter substring or allocating a temporary `number[]`.
+ *
+ * An empty parameter is 0, as the spec says, and an empty body (`ESC [ m`)
+ * is a reset.
  */
-function parseParams(body: string): number[] {
-  if (!body) return [0]
-  const params: number[] = []
-  let value = 0
-  let hasDigit = false
-  for (let index = 0; index < body.length; index += 1) {
-    const code = body.charCodeAt(index)
-    if (code === 59 || code === 58) {
-      // `;` or `:` separator
-      params.push(hasDigit ? value : 0)
-      value = 0
-      hasDigit = false
-    } else if (code >= 48 && code <= 57) {
-      value = value * 10 + (code - 48)
-      hasDigit = true
-    } else if (!hasDigit) {
-      // Ignore leading whitespace/signs or non-digits; parseInt fallback treats non-numeric as 0.
-      if (code !== 32) {
-        // Advance to next separator, pushing 0.
-        while (index + 1 < body.length) {
-          const next = body.charCodeAt(index + 1)
+function applySgrRange(text: string, start: number, end: number, style: Style): void {
+  if (start >= end) {
+    resetStyle(style)
+    return
+  }
+
+  let index = start
+  let pendingExt = false
+  let skip = 0
+
+  while (true) {
+    let value = 0
+    let hasDigit = false
+
+    while (index < end) {
+      const ch = text.charCodeAt(index)
+      if (ch === 59 || ch === 58) {
+        // ';' or ':' separator
+        break
+      }
+      if (ch >= 48 && ch <= 57) {
+        value = value * 10 + (ch - 48)
+        hasDigit = true
+        index += 1
+      } else if (!hasDigit) {
+        if (ch === 32) {
+          index += 1
+        } else {
+          // Non-numeric token: advance to next separator and treat as 0.
+          index += 1
+          while (index < end) {
+            const next = text.charCodeAt(index)
+            if (next === 59 || next === 58) break
+            index += 1
+          }
+          value = 0
+          hasDigit = false
+          break
+        }
+      } else {
+        // Trailing non-digits after digits (matches parseInt stopping early).
+        index += 1
+        while (index < end) {
+          const next = text.charCodeAt(index)
           if (next === 59 || next === 58) break
           index += 1
         }
-        value = 0
-        hasDigit = false
-      }
-    } else {
-      // Trailing non-digits after digits (matches `parseInt` stopping at first non-digit).
-      while (index + 1 < body.length) {
-        const next = body.charCodeAt(index + 1)
-        if (next === 59 || next === 58) break
-        index += 1
+        break
       }
     }
+
+    const code = hasDigit ? value : 0
+    if (skip > 0) {
+      skip -= 1
+    } else {
+      let consumed = false
+      if (pendingExt) {
+        pendingExt = false
+        if (code === 5) {
+          skip = 1
+          consumed = true
+        } else if (code === 2) {
+          skip = 3
+          consumed = true
+        }
+      }
+      if (!consumed) {
+        if (code === 0) {
+          resetStyle(style)
+        } else if (code === 1) {
+          style.bold = true
+        } else if (code === 2) {
+          style.dim = true
+          if (!style.tone) style.tone = 'dim'
+        } else if (code === 22) {
+          style.bold = false
+          style.dim = false
+          if (style.tone === 'dim') style.tone = undefined
+        } else if (code === 39) {
+          style.tone = undefined
+        } else if (code >= 30 && code <= 37) {
+          style.tone = BASIC_TONES[code - 30]
+        } else if (code >= 90 && code <= 97) {
+          style.tone = BRIGHT_TONES[code - 90]
+        } else if (code === 38 || code === 48 || code === 58) {
+          // Extended colour (256-colour or true colour). Unsupported, but its
+          // arguments still have to be consumed or they read as SGR codes.
+          pendingExt = true
+        }
+      }
+    }
+
+    if (index >= end) break
+    // Step past ';' or ':'; a trailing separator produces one more empty (0) param.
+    index += 1
   }
-  params.push(hasDigit ? value : 0)
-  return params
 }
 
-/** Apply one SGR sequence to the running style. */
-function applySgr(body: string, style: Style): void {
-  const params = parseParams(body)
-  for (let index = 0; index < params.length; index += 1) {
-    const code = params[index]
-    if (code === 0) {
-      resetStyle(style)
-    } else if (code === 1) {
-      style.bold = true
-    } else if (code === 2) {
-      style.dim = true
-      if (!style.tone) style.tone = 'dim'
-    } else if (code === 22) {
-      style.bold = false
-      style.dim = false
-      if (style.tone === 'dim') style.tone = undefined
-    } else if (code === 39) {
-      style.tone = undefined
-    } else if (BASIC_TONES[code] || BRIGHT_TONES[code]) {
-      style.tone = BASIC_TONES[code] ?? BRIGHT_TONES[code]
-    } else if (code === 38 || code === 48 || code === 58) {
-      // Extended colour (256-colour or true colour). Unsupported, but its
-      // arguments still have to be consumed or they read as SGR codes.
-      const mode = params[index + 1]
-      if (mode === 5) index += 2
-      else if (mode === 2) index += 4
-    }
-    // Everything else (backgrounds, underline, blink, inverse…) has no visual
-    // equivalent here and is ignored; it never reaches the log.
-  }
+function isOscLike(code: number): boolean {
+  // ']' (93), 'P' (80), '^' (94), '_' (95)
+  return code === RBRACKET_CODE || code === 80 || code === 94 || code === 95
+}
+
+function isCharsetDesignation(code: number): boolean {
+  // '(' (40), ')' (41), '*' (42), '+' (43), '#' (35), '%' (37)
+  return (code >= 40 && code <= 43) || code === 35 || code === 37
 }
 
 /**
@@ -174,14 +224,15 @@ function applySgr(body: string, style: Style): void {
  * also how `stripAnsi` works — copy must never carry the escape bytes.
  */
 export function parseAnsi(text: string): AnsiSegment[] {
+  const len = text.length
   let esc = text.indexOf(ESC)
-  if (esc === -1) return text ? [{ text }] : []
+  if (esc === -1) return len > 0 ? [{ text }] : []
 
   const segments: AnsiSegment[] = []
   const style: Style = { bold: false, dim: false }
 
   let index = 0
-  while (index < text.length) {
+  while (index < len) {
     if (esc < index) esc = text.indexOf(ESC, index)
     if (esc === -1) {
       append(segments, text.slice(index), style)
@@ -192,32 +243,34 @@ export function parseAnsi(text: string): AnsiSegment[] {
     }
     index = esc
 
-    const next = text[index + 1]
-    if (next === '[') {
+    if (index + 1 >= len) break
+    const next = text.charCodeAt(index + 1)
+    if (next === LBRACKET_CODE) {
       // CSI ends on the first byte in 0x40–0x7E (the final byte).
       let end = index + 2
-      while (end < text.length) {
+      while (end < len) {
         const code = text.charCodeAt(end)
         if (code >= 0x40 && code <= 0x7e) break
         end += 1
       }
-      if (end >= text.length) break // still arriving; the next chunk completes it
-      if (text[end] === 'm') {
-        applySgr(text.slice(index + 2, end), style)
+      if (end >= len) break // still arriving; the next chunk completes it
+      if (text.charCodeAt(end) === LOWER_M_CODE) {
+        applySgrRange(text, index + 2, end, style)
       }
       index = end + 1
       continue
     }
 
-    if (next === ']' || next === 'P' || next === '^' || next === '_') {
+    if (isOscLike(next)) {
       // OSC/DCS/PM/APC: terminated by BEL or by ST (`ESC \`).
       let end = index + 2
-      while (end < text.length) {
-        if (text[end] === BEL) {
+      while (end < len) {
+        const ch = text.charCodeAt(end)
+        if (ch === BEL_CODE) {
           end += 1
           break
         }
-        if (text[end] === ESC && text[end + 1] === '\\') {
+        if (ch === ESC_CODE && end + 1 < len && text.charCodeAt(end + 1) === BACKSLASH_CODE) {
           end += 2
           break
         }
@@ -227,16 +280,15 @@ export function parseAnsi(text: string): AnsiSegment[] {
       continue
     }
 
-    if (next === '(' || next === ')' || next === '*' || next === '+' || next === '#' || next === '%') {
+    if (isCharsetDesignation(next)) {
       // Character-set designation: `ESC ( B` and friends; the designator byte
       // belongs to the sequence.
-      index = Math.min(text.length, index + 3)
+      index = index + 3 < len ? index + 3 : len
       continue
     }
 
-    if (next === undefined) break
     // Any other two-byte escape. `ESC c` is a full reset.
-    if (next === 'c') {
+    if (next === LOWER_C_CODE) {
       resetStyle(style)
     }
     index += 2
@@ -247,12 +299,13 @@ export function parseAnsi(text: string): AnsiSegment[] {
 
 /** The text with every escape sequence removed — what copy and search use. */
 export function stripAnsi(text: string): string {
+  const len = text.length
   let esc = text.indexOf(ESC)
   if (esc === -1) return text
 
   const parts: string[] = []
   let index = 0
-  while (index < text.length) {
+  while (index < len) {
     if (esc < index) esc = text.indexOf(ESC, index)
     if (esc === -1) {
       parts.push(text.slice(index))
@@ -261,26 +314,29 @@ export function stripAnsi(text: string): string {
     if (esc > index) parts.push(text.slice(index, esc))
     index = esc
 
-    const next = text[index + 1]
-    if (next === '[') {
+    if (index + 1 >= len) break
+    const next = text.charCodeAt(index + 1)
+    if (next === LBRACKET_CODE) {
       let end = index + 2
-      while (end < text.length) {
+      while (end < len) {
         const code = text.charCodeAt(end)
         if (code >= 0x40 && code <= 0x7e) break
         end += 1
       }
-      if (end >= text.length) break
+      if (end >= len) break
       index = end + 1
       continue
     }
-    if (next === ']' || next === 'P' || next === '^' || next === '_') {
+
+    if (isOscLike(next)) {
       let end = index + 2
-      while (end < text.length) {
-        if (text[end] === BEL) {
+      while (end < len) {
+        const ch = text.charCodeAt(end)
+        if (ch === BEL_CODE) {
           end += 1
           break
         }
-        if (text[end] === ESC && text[end + 1] === '\\') {
+        if (ch === ESC_CODE && end + 1 < len && text.charCodeAt(end + 1) === BACKSLASH_CODE) {
           end += 2
           break
         }
@@ -289,11 +345,12 @@ export function stripAnsi(text: string): string {
       index = end
       continue
     }
-    if (next === '(' || next === ')' || next === '*' || next === '+' || next === '#' || next === '%') {
-      index = Math.min(text.length, index + 3)
+
+    if (isCharsetDesignation(next)) {
+      index = index + 3 < len ? index + 3 : len
       continue
     }
-    if (next === undefined) break
+
     index += 2
   }
 
