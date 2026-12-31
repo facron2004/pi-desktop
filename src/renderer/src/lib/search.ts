@@ -27,6 +27,7 @@ export interface SearchHit {
 
 interface CachedChunkMatches {
   text: string
+  lower: string
   needle: string
   indexes: number[]
   scannedLimit: number
@@ -37,16 +38,24 @@ const matchesByChunk = new WeakMap<SearchableChunk, CachedChunkMatches>()
 
 function matchIndexes(chunk: SearchableChunk, needle: string, limit: number): number[] {
   const cached = matchesByChunk.get(chunk)
-  if (cached?.text === chunk.text) {
+  const sameText = cached !== undefined && cached.text === chunk.text
+  if (sameText) {
     if (cached.needle === needle && (cached.complete || cached.scannedLimit >= limit)) return cached.indexes
     // A complete miss also rules out any longer query containing that word.
     // Keep the shorter miss so backspacing and retyping can reuse it too.
     if (cached.complete && !cached.indexes.length && needle.includes(cached.needle)) return cached.indexes
   }
 
-  const text = chunk.text.toLowerCase()
+  // Keep the lowercased text on the chunk so extending or editing a query
+  // never re-lowercases megabytes of transcript on every keystroke.
+  const text = sameText ? cached.lower : chunk.text.toLowerCase()
   const indexes: number[] = []
-  let from = 0
+  // When extending a prefix that already matched, no occurrence of the longer
+  // needle can begin before the prefix's first occurrence.
+  let from =
+    sameText && cached.needle.length > 0 && cached.indexes.length > 0 && needle.startsWith(cached.needle)
+      ? cached.indexes[0]
+      : 0
   // Stop at the requested count. A fold never needs to scan the rest of
   // a long answer just to establish that it contains a second match.
   while (indexes.length < limit) {
@@ -56,7 +65,7 @@ function matchIndexes(chunk: SearchableChunk, needle: string, limit: number): nu
     from = index + needle.length
   }
   matchesByChunk.set(chunk, {
-    text: chunk.text, needle, indexes, scannedLimit: limit, complete: indexes.length < limit
+    text: chunk.text, lower: text, needle, indexes, scannedLimit: limit, complete: indexes.length < limit
   })
   return indexes
 }
@@ -111,4 +120,13 @@ export function splitSnippet(snippet: string, query: string): [string, string, s
   const at = snippet.toLowerCase().indexOf(needle)
   if (at === -1) return [snippet, '', '']
   return [snippet.slice(0, at), snippet.slice(at, at + needle.length), snippet.slice(at + needle.length)]
+}
+
+/** Turn a short single-line selection into an initial in-thread search query. */
+export function extractSearchSelection(selectionText: string | null | undefined, maxLength: number): string | null {
+  if (!selectionText) return null
+  const trimmed = selectionText.trim()
+  if (!trimmed || trimmed.length > maxLength) return null
+  if (trimmed.includes('\n') || trimmed.includes('\r')) return null
+  return trimmed
 }

@@ -12,7 +12,7 @@ import { artifactsOfTurn } from '../lib/task-panel'
 import { isEditingField } from '../lib/editing-field'
 import { formatClock, formatCost, formatExactTokens, formatTokens } from '../lib/format'
 import { formatNumber } from '../lib/intl'
-import { findMatches, hasMatch, splitSnippet, type SearchableChunk, type SearchHit } from '../lib/search'
+import { extractSearchSelection, findMatches, hasMatch, splitSnippet, type SearchableChunk, type SearchHit } from '../lib/search'
 import { toolSearchChunk } from '../lib/tool-search'
 import { modelName } from '../lib/models'
 import { scrollBehavior } from '../lib/motion'
@@ -492,8 +492,30 @@ export const Thread = memo(function Thread() {
     if (active instanceof HTMLElement && !active.closest('.thread-search')) {
       searchReturnFocusRef.current = active
     }
+    const selection = window.getSelection()
+    const container = scrollRef.current
+    if (
+      selection &&
+      !selection.isCollapsed &&
+      container &&
+      selection.anchorNode &&
+      selection.focusNode &&
+      container.contains(selection.anchorNode) &&
+      container.contains(selection.focusNode)
+    ) {
+      const selected = extractSearchSelection(selection.toString(), MAX_SEARCH_QUERY_LENGTH)
+      if (selected) {
+        setQuery(selected)
+        setHitIndex(0)
+      }
+    }
     setSearchOpen(true)
-    requestAnimationFrame(() => searchInputRef.current?.focus())
+    requestAnimationFrame(() => {
+      const input = searchInputRef.current
+      if (!input) return
+      input.focus()
+      input.select()
+    })
   }, [])
 
   const closeSearch = useCallback(() => {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { findMatches, hasMatch } from '../src/renderer/src/lib/search'
+import { extractSearchSelection, findMatches, hasMatch } from '../src/renderer/src/lib/search'
 import { matchesToolGroup, toolSearchChunk } from '../src/renderer/src/lib/tool-search'
 import type { ToolItem } from '../src/renderer/src/lib/thread'
 
@@ -91,4 +91,26 @@ test('a prompt without a block key still counts its own occurrences', () => {
   const hits = findMatches([{ turnId: 't1', messageId: 'u1', source: 'You', text: 'one two one' }], 'one')
   assert.deepEqual(hits.map((hit) => hit.occurrence), [0, 1])
   assert.equal('blockKey' in (hits[0] ?? {}), false)
+})
+
+test('incremental prefix searches reuse cached lowercased text and handle extending and backspacing', () => {
+  const chunk = { turnId: 't1', source: 'Pi' as const, text: 'Alpha Beta Gamma AlphaBeta' }
+  assert.deepEqual(findMatches([chunk], 'alp').map(h => h.index), [0, 17])
+  assert.deepEqual(findMatches([chunk], 'alphab').map(h => h.index), [17])
+  assert.deepEqual(findMatches([chunk], 'alphabeta').map(h => h.index), [17])
+  assert.deepEqual(findMatches([chunk], 'beta').map(h => h.index), [6, 22])
+  // Prefix starting after earlier matches still finds matches when extending from a single hit
+  assert.deepEqual(findMatches([chunk], 'ga').map(h => h.index), [11])
+  assert.deepEqual(findMatches([chunk], 'gamma').map(h => h.index), [11])
+})
+
+test('extractSearchSelection accepts short single-line selections and rejects multiline or oversized ones', () => {
+  assert.equal(extractSearchSelection('  useAppStore  ', 200), 'useAppStore')
+  assert.equal(extractSearchSelection('', 200), null)
+  assert.equal(extractSearchSelection('   ', 200), null)
+  assert.equal(extractSearchSelection(null, 200), null)
+  assert.equal(extractSearchSelection('line1\nline2', 200), null)
+  assert.equal(extractSearchSelection('line1\rline2', 200), null)
+  assert.equal(extractSearchSelection('a'.repeat(201), 200), null)
+  assert.equal(extractSearchSelection('a'.repeat(200), 200), 'a'.repeat(200))
 })
