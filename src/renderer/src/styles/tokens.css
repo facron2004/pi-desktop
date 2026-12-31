@@ -539,6 +539,43 @@
   --project-icon-purple: #a78bfa;
   --project-icon-pink: #f472b6;
   --project-icon-red: var(--status-danger);
+
+  /* File-type marks. Each language carries its own ink on the chrome rather
+     than sitting in a tile, so the dark set is the brighter side of the
+     palette and the light theme deepens the same hues below. */
+  --file-js: #f7df1e;
+  --file-js-ink: #1a1808;
+  --file-ts: #3178c6;
+  --file-ts-ink: #ffffff;
+  --file-json: #f2c14e;
+  --file-style: #6baaff;
+  --file-html: #ff7a52;
+  --file-xml: #57c7d4;
+  --file-vue: #45c28d;
+  --file-vue-inner: #35495e;
+  --file-svelte: #ff7043;
+  --file-python: #4fa3d8;
+  --file-python-yellow: #ffd43b;
+  --file-rust: #e57a4c;
+  --file-rust-ink: #210d06;
+  --file-go: #2fc6e8;
+  --file-c: #7fb3ff;
+  --file-cpp: #99a0ff;
+  --file-csharp: #c7a0ff;
+  --file-java: #f0895f;
+  --file-java-steam: #8fd0f5;
+  --file-kotlin: #a98cff;
+  --file-kotlin-2: #c0abff;
+  --file-kotlin-accent: #ffa36b;
+  --file-swift: #ff8552;
+  --file-ruby: #ff6b86;
+  --file-php: #b6baff;
+  --file-sql: #4fd7c6;
+  --file-code: #9aa8bd;
+  --file-markdown: #6fb8ff;
+  --file-shell: #5fe39a;
+  --file-image: #4ccbd9;
+  --file-plain: #a0abbd;
 }
 
 :root[data-theme='light'] {
@@ -684,6 +721,42 @@
   --project-icon-purple: #7c3aed;
   --project-icon-pink: #db2777;
   --project-icon-red: var(--status-danger);
+
+  /* The light theme deepens every file mark so it keeps its shape against
+     white chrome; the JavaScript square keeps its yellow with dark letters. */
+  --file-js: #f0d019;
+  --file-js-ink: #1a1808;
+  --file-ts: #3178c6;
+  --file-ts-ink: #ffffff;
+  --file-json: #a16207;
+  --file-style: #2563eb;
+  --file-html: #c2410c;
+  --file-xml: #0e7490;
+  --file-vue: #2f9e77;
+  --file-vue-inner: #35495e;
+  --file-svelte: #d84315;
+  --file-python: #3776ab;
+  --file-python-yellow: #d49b00;
+  --file-rust: #b94a20;
+  --file-rust-ink: #ffffff;
+  --file-go: #007d9c;
+  --file-c: #2f62c4;
+  --file-cpp: #4f46c8;
+  --file-csharp: #7c3aed;
+  --file-java: #c94a2b;
+  --file-java-steam: #3485b8;
+  --file-kotlin: #6d3fe0;
+  --file-kotlin-2: #8a63e8;
+  --file-kotlin-accent: #d95d12;
+  --file-swift: #d94719;
+  --file-ruby: #d62b55;
+  --file-php: #5c61a8;
+  --file-sql: #0f766e;
+  --file-code: #526175;
+  --file-markdown: #1e70b8;
+  --file-shell: #0f8a4a;
+  --file-image: #0e7f8f;
+  --file-plain: #5b6b7f;
 }
 
 /* The tone picker has two levels: the default tokens above, and a high

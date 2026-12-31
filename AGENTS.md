@@ -5592,14 +5592,24 @@ from `fs:list`, unchanged in shape from before: folders, sizes, the same
 navigation. A clean repository opens on `All files`; once the reader picks an
 index, a later git refresh does not move it.
 
-Both indexes use the same row vocabulary: a **file-type icon** instead of an
-extension spelled out — code brackets for source, braces for data, a picture
-for images, a terminal prompt for scripts, a lined page for prose — tinted per
-family from `lib/files.ts`'s tone, plus 27px rows and the change mark on the
-right. Only the changed index tints names — modified blue, added green, deleted
-struck through — because `All files` is for browsing, not reviewing. Folders in
-either index wear a small dot for the strongest change below them; files wear
-the framed glyph.
+Both indexes use the same row vocabulary: a **frameless language mark** instead
+of an extension spelled out and instead of a rounded tile — the shape is the
+logo, painted straight on the tree chrome. JavaScript and TypeScript keep their
+brand square; Java is a coffee cup, Python the two-tone snake, Swift the bird,
+Ruby a faceted gem, Vue the green chevron, Svelte its orange S, Kotlin a
+purple/orange K; JSON draws braces, CSS a hash, HTML angle brackets, XML a tag,
+SQL a cylinder, Markdown `M↓`, shell a terminal prompt, an image a photo frame
+and plain text a folded page. `FileIcon` keeps one exhaustive
+`Record<FileTone, ReactNode>` glyph table; `tokens.css` gives every tone a
+brighter dark-theme ink and a deeper light-theme ink (the frameless marks clear
+3:1 on their own chrome, and the JS/TS squares and Rust gear clear 4.5:1
+between their fill and glyph ink; the yellow JavaScript square has its own dark
+rim so it still reads on white), and `tests/ux-visual-wave2.test.ts` holds the
+table, both palettes and the ink bindings. Rows stay 27px with the change mark on the right. Only the changed
+index tints names — modified blue, added green, deleted struck through —
+because `All files` is for browsing, not reviewing. Folders in either index
+wear a small dot for the strongest change below them; files wear the language
+mark.
 
 The tree's show/hide control is a **folder button in the panel header**, not a
 control inside the tree: it sits in the panel strip's right corner next to

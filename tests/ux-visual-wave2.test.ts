@@ -527,6 +527,65 @@ test('an inline file reference wears the shared language badge and reads as a Co
   assert.doesNotMatch(markdown, /FileCode2/)
 })
 
+test('every file type wears a frameless language mark that reads on both themes', () => {
+  const tones = [
+    'ts', 'js', 'json', 'style', 'html', 'xml', 'vue', 'svelte', 'python', 'rust',
+    'go', 'c', 'cpp', 'csharp', 'java', 'kotlin', 'swift', 'ruby', 'php', 'sql',
+    'code', 'markdown', 'shell', 'image', 'plain'
+  ]
+  const tokens = read('src/renderer/src/styles/tokens.css')
+  const dark = extractBlock(tokens, ':root {')
+  const light = extractBlock(tokens, ":root[data-theme='light'] {")
+  const readColor = (block: string, name: string): RgbaColor => {
+    const match = new RegExp(`--${name}:\\s*(#[0-9a-f]{6});`, 'i').exec(block)
+    assert.ok(match, `no ${name} colour for this theme`)
+    return parseHex(match[1])
+  }
+  const darkChrome = readColor(dark, 'surface-chrome')
+  const lightChrome = readColor(light, 'surface-chrome')
+
+  for (const tone of tones) {
+    if (tone === 'js' || tone === 'ts') continue
+    // A frameless mark is painted straight on the tree chrome at 15px, so each
+    // theme has to clear the 3:1 graphical floor on its own surface.
+    const darkMark = readColor(dark, `file-${tone}`)
+    const lightMark = readColor(light, `file-${tone}`)
+    assert.ok(contrastRatio(darkMark, darkChrome) >= 3, `dark ${tone} mark falls below 3:1 on chrome`)
+    assert.ok(contrastRatio(lightMark, lightChrome) >= 3, `light ${tone} mark falls below 3:1 on chrome`)
+  }
+  for (const block of [dark, light]) {
+    for (const tone of ['js', 'ts', 'rust']) {
+      const fill = readColor(block, `file-${tone}`)
+      const ink = readColor(block, `file-${tone}-ink`)
+      assert.ok(contrastRatio(fill, ink) >= 4.5, `${tone} glyph ink falls below 4.5:1 on its fill`)
+    }
+  }
+
+  const icon = read('src/renderer/src/components/FileIcon.tsx')
+  assert.match(icon, /const GLYPHS: Record<FileTone, ReactNode> = \{/)
+  for (const tone of tones) {
+    assert.match(icon, new RegExp(`\\n  ${tone}:`), `no glyph was drawn for ${tone}`)
+  }
+  assert.match(icon, /brandSquare\('JS'/)
+  assert.match(icon, /brandSquare\('TS'/)
+  assert.match(icon, /java:[\s\S]{0,800}M3\.4 5\.6h7\.2/)
+  assert.match(icon, /python:[\s\S]{0,500}M63\.391/)
+  assert.match(icon, /swift:[\s\S]{0,600}M85 96\.5/)
+  assert.doesNotMatch(icon, /file-icon__tile/)
+
+  const globalCss = read('src/renderer/src/styles/global.css')
+  assert.match(extractBlock(globalCss, '.file-icon {'), /color:\s*var\(--file-ink\);/)
+  assert.match(extractBlock(globalCss, '.file-icon__mark {'), /font-weight:\s*800;/)
+  assert.doesNotMatch(globalCss, /\.file-icon__tile/)
+  for (const tone of tones) {
+    const expected = tone === 'js' || tone === 'ts' ? `--file-${tone}-ink` : `--file-${tone}`
+    assert.ok(
+      globalCss.includes(`.file-icon[data-tone='${tone}'] { --file-ink: var(${expected}); }`),
+      `the ${tone} mark is not bound to its ink`
+    )
+  }
+})
+
 test('the reader\'s message is Codex\'s compact neutral bubble', () => {
   const tokens = read('src/renderer/src/styles/tokens.css')
   // Two themes, one neutral fixed gray each — never the accent wash.

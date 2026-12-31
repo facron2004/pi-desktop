@@ -4103,11 +4103,16 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
       .map((node) => Math.round(node.querySelector('.tree__name').getBoundingClientRect().left))
   )
   check(nameColumns.size === 1, `File names sit on ${nameColumns.size} columns: ${[...nameColumns].join(', ')}`)
-  for (const [name, mark] of [
-    ['index.html', '<>'], ['main.py', 'PY'], ['main.rs', 'RS'], ['build.mjs', 'JS'], ['types.gql', '</>']
+  for (const [name, tone] of [
+    ['index.html', 'html'], ['main.py', 'python'], ['main.rs', 'rust'], ['build.mjs', 'js'], ['types.gql', 'code']
   ]) {
     const row = treeRows.find((node) => node.querySelector('.tree__name')?.textContent === name)
-    check(row?.querySelector('.file-icon__mark')?.textContent === mark, `${name} did not show its code icon`)
+    const icon = row?.querySelector('.file-icon')
+    check(icon?.getAttribute('data-tone') === tone, `${name} did not show its language mark`)
+    check(
+      Boolean(icon?.querySelector('.file-icon__glyph path, .file-icon__glyph text')),
+      `${name} drew no language glyph`
+    )
   }
   // The tree toggle lives in the panel header (a folder button), not in the
   // tree's own filter row: it stays in the same corner either way.
@@ -4164,7 +4169,10 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     .find((node) => node.querySelector('.tree__name')?.textContent === 'main.py')
   pythonRow.click()
   await until(
-    () => document.querySelector('.viewer__crumb-path .file-icon__mark')?.textContent === 'PY',
+    () =>
+      document.querySelector(
+        '.viewer__crumb-path .file-icon[data-tone="python"] .file-icon__glyph path'
+      ),
     'The file preview did not show the same Python icon as the tree'
   )
   passed.push('the project tree and file preview share language icons, with evenly spaced tree rows')

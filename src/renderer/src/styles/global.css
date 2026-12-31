@@ -10111,43 +10111,44 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 /* The same mark inside a list row, where the line has to keep its height. */
 .file-icon {
   flex: 0 0 auto;
+  --file-ink: var(--file-code);
+  color: var(--file-ink);
 }
 
-/* The monogram keeps the code face, so TS and JS read as abbreviations
-   rather than two arbitrary capitals. */
+/* A modeless glyph reads straight on the chrome, so the monogram keeps the
+   code face and each tone simply picks its own ink. */
 .file-icon__mark {
   font-family: var(--font-mono);
-  font-weight: 700;
+  font-weight: 800;
 }
 
-/* Theme-aware file colors shared by the tree, lists and preview. */
-.file-icon:is([data-tone='ts'], [data-tone='python'], [data-tone='go'], [data-tone='c'], [data-tone='cpp'], [data-tone='code']) {
-  color: var(--project-icon-blue);
-}
-
-.file-icon[data-tone='js'] {
-  color: var(--status-warning);
-}
-
-.file-icon:is([data-tone='html'], [data-tone='svelte'], [data-tone='rust'], [data-tone='swift']) {
-  color: var(--project-icon-orange);
-}
-
-.file-icon:is([data-tone='json'], [data-tone='shell'], [data-tone='vue']) {
-  color: var(--status-success);
-}
-
-.file-icon:is([data-tone='style'], [data-tone='xml'], [data-tone='csharp'], [data-tone='kotlin'], [data-tone='php'], [data-tone='sql']) {
-  color: var(--violet);
-}
-
-.file-icon:is([data-tone='image'], [data-tone='java'], [data-tone='ruby']) {
-  color: var(--status-danger);
-}
-
-.file-icon:is([data-tone='markdown'], [data-tone='plain']) {
-  color: var(--text-secondary);
-}
+/* Every tone names its ink once; pictographic marks read the same tokens
+   directly for their second colour. */
+.file-icon[data-tone='ts'] { --file-ink: var(--file-ts-ink); }
+.file-icon[data-tone='js'] { --file-ink: var(--file-js-ink); }
+.file-icon[data-tone='json'] { --file-ink: var(--file-json); }
+.file-icon[data-tone='style'] { --file-ink: var(--file-style); }
+.file-icon[data-tone='html'] { --file-ink: var(--file-html); }
+.file-icon[data-tone='xml'] { --file-ink: var(--file-xml); }
+.file-icon[data-tone='vue'] { --file-ink: var(--file-vue); }
+.file-icon[data-tone='svelte'] { --file-ink: var(--file-svelte); }
+.file-icon[data-tone='python'] { --file-ink: var(--file-python); }
+.file-icon[data-tone='rust'] { --file-ink: var(--file-rust); }
+.file-icon[data-tone='go'] { --file-ink: var(--file-go); }
+.file-icon[data-tone='c'] { --file-ink: var(--file-c); }
+.file-icon[data-tone='cpp'] { --file-ink: var(--file-cpp); }
+.file-icon[data-tone='csharp'] { --file-ink: var(--file-csharp); }
+.file-icon[data-tone='java'] { --file-ink: var(--file-java); }
+.file-icon[data-tone='kotlin'] { --file-ink: var(--file-kotlin); }
+.file-icon[data-tone='swift'] { --file-ink: var(--file-swift); }
+.file-icon[data-tone='ruby'] { --file-ink: var(--file-ruby); }
+.file-icon[data-tone='php'] { --file-ink: var(--file-php); }
+.file-icon[data-tone='sql'] { --file-ink: var(--file-sql); }
+.file-icon[data-tone='code'] { --file-ink: var(--file-code); }
+.file-icon[data-tone='markdown'] { --file-ink: var(--file-markdown); }
+.file-icon[data-tone='shell'] { --file-ink: var(--file-shell); }
+.file-icon[data-tone='image'] { --file-ink: var(--file-image); }
+.file-icon[data-tone='plain'] { --file-ink: var(--file-plain); }
 
 .spin {
   animation: spin 0.8s linear infinite;
