@@ -28,7 +28,7 @@ import { relativePath, resolveAgainst } from '../lib/path'
 import { PROJECT_GIT_FRESH_MS, useAppStore } from '../store/useAppStore'
 import { useT } from '../lib/i18n'
 import { errorText } from '../lib/ipc-error'
-import { rowIndexAfterKey } from '../lib/row-nav'
+import { hunkIndexAfterJump, rowIndexAfterKey } from '../lib/row-nav'
 import { ConfirmDialog } from './ConfirmDialog'
 import { DiffView } from './DiffView'
 import { FileIcon } from './FileIcon'
@@ -486,8 +486,67 @@ export function ReviewView({
         ? 'Copying…'
         : null
 
+  const openFilter = () => {
+    narrowAutoClosedRef.current = false
+    setFilesOpen(true)
+    setFilterOpen(true)
+  }
+
   return (
-    <div ref={reviewRef} className="review">
+    <div
+      ref={reviewRef}
+      className="review"
+      onKeyDown={(event) => {
+        // ] and [ jump to the next and previous changed hunk of the open file.
+        // Plain keys only, and never while typing, composing, or recording a chord.
+        if (
+          (event.key === ']' || event.key === '[') &&
+          !event.ctrlKey &&
+          !event.metaKey &&
+          !event.altKey &&
+          !event.shiftKey &&
+          !event.defaultPrevented &&
+          !event.nativeEvent.isComposing &&
+          event.nativeEvent.keyCode !== 229
+        ) {
+          const target = event.target
+          const typing =
+            target instanceof HTMLElement &&
+            (target.tagName === 'INPUT' ||
+              target.tagName === 'TEXTAREA' ||
+              target.tagName === 'SELECT' ||
+              target.isContentEditable)
+          if (!typing) {
+            const scroller = reviewRef.current?.querySelector<HTMLElement>('.change-preview__body')
+            const blocks = scroller ? Array.from(scroller.querySelectorAll<HTMLElement>('.diff__block')) : []
+            if (scroller && blocks.length > 0) {
+              event.preventDefault()
+              const top = scroller.getBoundingClientRect().top
+              const tops = blocks.map((block) => block.getBoundingClientRect().top - top)
+              const index = hunkIndexAfterJump(tops, event.key === ']' ? 1 : -1)
+              if (index !== undefined) {
+                const block = blocks[index]
+                scroller.scrollTop += block.getBoundingClientRect().top - top
+              }
+            }
+            return
+          }
+        }
+        if (event.key !== '/' || event.ctrlKey || event.metaKey || event.altKey) return
+        if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+        if (!git?.isRepo || git.clean) return
+        const target = event.target
+        if (
+          target instanceof HTMLElement &&
+          (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)
+        ) {
+          return
+        }
+        event.preventDefault()
+        openFilter()
+        requestAnimationFrame(() => filterInputRef.current?.focus())
+      }}
+    >
       {git?.isRepo ? (
         <>
           <div className="review__bar">
@@ -524,9 +583,7 @@ export function ReviewView({
                     setFilter('')
                     setFilterOpen(false)
                   } else {
-                    narrowAutoClosedRef.current = false
-                    setFilesOpen(true)
-                    setFilterOpen(true)
+                    openFilter()
                   }
                 }}
                 aria-label={t('Filter the working tree')}
@@ -715,6 +772,24 @@ export function ReviewView({
                         if (first) {
                           event.preventDefault()
                           first.focus()
+                        }
+                        return
+                      }
+                      if (event.key === 'ArrowUp') {
+                        const rows = listRef.current?.querySelectorAll<HTMLElement>('[data-change-file]')
+                        const last = rows && rows.length > 0 ? rows[rows.length - 1] : null
+                        if (last) {
+                          event.preventDefault()
+                          last.focus()
+                        }
+                        return
+                      }
+                      if (event.key === 'Enter') {
+                        const first = listRef.current?.querySelector<HTMLElement>('[data-change-file]')
+                        if (first) {
+                          event.preventDefault()
+                          first.focus()
+                          first.click()
                         }
                       }
                     }}

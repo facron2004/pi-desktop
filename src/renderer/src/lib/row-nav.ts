@@ -33,3 +33,27 @@ export function rowIndexAfterKey(key: string, index: number, count: number): num
       return undefined
   }
 }
+
+/**
+ * Which hunk a jump lands on, from each hunk's top relative to the top of the
+ * diff's scroll area.
+ *
+ * Forward lands on the first hunk that starts below the top edge. Backward
+ * lands on the last hunk that starts above it. Both stop at the ends.
+ * A hunk within slack pixels of the edge counts as aligned with it.
+ */
+export function hunkIndexAfterJump(
+  tops: readonly number[],
+  direction: 1 | -1,
+  slack = 4
+): number | undefined {
+  if (tops.length === 0) return undefined
+  if (direction === 1) {
+    const next = tops.findIndex((top) => top > slack)
+    return next === -1 ? tops.length - 1 : next
+  }
+  for (let index = tops.length - 1; index >= 0; index -= 1) {
+    if (tops[index] < -slack) return index
+  }
+  return 0
+}

@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { rowIndexAfterKey } from '../src/renderer/src/lib/row-nav'
+import { hunkIndexAfterJump, rowIndexAfterKey } from '../src/renderer/src/lib/row-nav'
 
 /**
  * Row lists beyond the ones that already had arrows — the two changed-file
@@ -107,4 +107,26 @@ test('the commit detail filter clears before the dialog closes', () => {
     /event\.key !== 'Escape' \|\| !filter/,
     'the detail filter does not clear itself on Escape'
   )
+})
+
+test('] and [ step between diff hunks and stop at the ends', () => {
+  // Hunks starting above, at, and below the top edge of the scroll area.
+  assert.equal(hunkIndexAfterJump([-800, -200, 150, 600], 1), 2, '] goes to the first hunk below the edge')
+  assert.equal(hunkIndexAfterJump([-800, -200, 150, 600], -1), 1, '[ goes to the last hunk above the edge')
+  assert.equal(hunkIndexAfterJump([0, 300, 700], 1), 1, 'a hunk aligned at the top is the current one')
+  assert.equal(hunkIndexAfterJump([0, 300, 700], -1), 0, '[ at the first hunk stays there')
+  assert.equal(hunkIndexAfterJump([-900, -300, 2], 1), 2, 'the last hunk stays put when nothing follows')
+  assert.equal(hunkIndexAfterJump([-900, -300, 2], -1), 1)
+  assert.equal(hunkIndexAfterJump([], 1), undefined)
+  assert.equal(hunkIndexAfterJump([], -1), undefined)
+})
+
+test('Review binds ] and [ to hunk jumps outside editable controls', () => {
+  const review = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/ReviewView.tsx'), 'utf8')
+  const root = review.slice(review.indexOf('ref={reviewRef}'), review.indexOf('className="review__bar"'))
+  assert.match(root, /event\.key === '\]' \|\| event\.key === '\['/)
+  assert.match(root, /!event\.nativeEvent\.isComposing/)
+  assert.match(root, /target\.isContentEditable/)
+  assert.match(root, /hunkIndexAfterJump\(tops, event\.key === '\]' \? 1 : -1\)/)
+  assert.match(root, /\.change-preview__body/)
 })

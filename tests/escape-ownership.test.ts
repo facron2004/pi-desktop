@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import path from 'node:path'
+import { buildDiff, buildWorkingTreeDiff, diffStats } from '../src/renderer/src/lib/diff-fold'
 
 /**
  * Escape is the stop key while an agent runs.
@@ -196,4 +197,62 @@ test('ArrowUp in the conversation search field moves to the last visible result'
   assert.match(block, /row\.getClientRects\(\)\.length > 0/)
   assert.match(block, /const last = rows\[rows\.length - 1\]/)
   assert.match(block, /event\.preventDefault\(\)\s*last\.focus\(\)/)
+})
+
+test('ReviewView filter supports ArrowUp to the last file, Enter to pick the first, and / to open', () => {
+  const review = read('src/renderer/src/components/ReviewView.tsx')
+  const root = review.slice(review.indexOf('ref={reviewRef}'), review.indexOf('className="review__bar"'))
+  assert.match(root, /if \(event\.key !== '\/' \|\| event\.ctrlKey \|\| event\.metaKey \|\| event\.altKey\) return/)
+  assert.match(root, /openFilter\(\)/)
+  assert.match(root, /filterInputRef\.current\?\.focus\(\)/)
+
+  const input = review.slice(review.indexOf('ref={filterInputRef}'))
+  const handler = input.slice(0, input.indexOf('Clear the filter'))
+  assert.match(handler, /if \(event\.key === 'ArrowUp'\) \{[\s\S]{0,240}?querySelectorAll<HTMLElement>\('\[data-change-file\]'\)/)
+  assert.match(handler, /rows\[rows\.length - 1\]/)
+  assert.match(handler, /if \(event\.key === 'Enter'\) \{[\s\S]{0,240}?first\.focus\(\)[\s\S]{0,40}?first\.click\(\)/)
+})
+
+test('DiffView memoizes unified and split hunk blocks with per-block gap signatures', () => {
+  const diffView = read('src/renderer/src/components/DiffView.tsx')
+  assert.match(diffView, /const UnifiedDiffBlock = memo\(/)
+  assert.match(diffView, /const SplitDiffBlock = memo\(/)
+  assert.match(diffView, /function blockOpenSignature\(/)
+  assert.match(diffView, /openSignature=\{openSignatures\[blockIndex\]\}/)
+})
+
+test('working-tree diff of a converted large file matches the slow path and keeps counted line endings', () => {
+  const lines = Array.from({ length: 3000 }, (_, index) => 'const value' + index + ' = compute(' + index + ')')
+  const lf = lines.join('\n') + '\n'
+  const crlf = lines.join('\r\n') + '\r\n'
+  const edited = lf.replace('compute(10)', 'computeX(10)')
+
+  const ignored = buildWorkingTreeDiff(crlf, lf, 0, 0)
+  assert.deepEqual(diffStats(ignored), { added: 0, removed: 0 })
+  assert.equal(ignored.rows.length, 3000)
+  assert.ok(ignored.rows.every((row) => row.kind === 'ctx' && !row.text.endsWith('\r')))
+
+  const oneEdit = buildWorkingTreeDiff(crlf, edited, 1, 1)
+  assert.deepEqual(diffStats(oneEdit), { added: 1, removed: 1 })
+
+  const counted = buildWorkingTreeDiff(crlf, lf, 3000, 3000)
+  assert.deepEqual(diffStats(counted), { added: 3000, removed: 3000 })
+  assert.equal(counted.rows[0]?.text, lines[0] + '\r')
+
+  const reverse = buildWorkingTreeDiff(lf, crlf, 0, 0)
+  assert.deepEqual(diffStats(reverse), { added: 0, removed: 0 })
+})
+
+test('a new or deleted file diffs to one row per line, keeping carriage returns', () => {
+  const text = Array.from({ length: 2500 }, (_, index) => 'line ' + index).join('\r\n') + '\r\n'
+  const added = buildDiff('', text)
+  assert.equal(added.rows.length, 2500)
+  assert.deepEqual(added.rows[0], { kind: 'add', oldLine: null, newLine: 1, text: 'line 0\r' })
+  assert.deepEqual(added.rows[2499], { kind: 'add', oldLine: null, newLine: 2500, text: 'line 2499\r' })
+  const deleted = buildDiff(text, '')
+  assert.equal(deleted.rows.length, 2500)
+  assert.deepEqual(deleted.rows[1], { kind: 'del', oldLine: 2, newLine: null, text: 'line 1\r' })
+  assert.deepEqual(buildDiff('', 'a\nb').rows.map((row) => row.text), ['a', 'b'])
+  assert.deepEqual(buildDiff('', '\n').rows.map((row) => row.text), [''])
+  assert.deepEqual(buildDiff('', '').rows, [])
 })
