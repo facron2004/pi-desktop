@@ -916,7 +916,7 @@ export interface MarkdownProps {
 const REMARK_PLUGINS: MarkdownPlugins = [remarkGfm]
 const REMARK_PLUGINS_PLAIN: MarkdownPlugins = []
 /** `breaks` on: the reader's own newlines survive the Markdown pass. */
-const REMARK_PLUGINS_BROKEN: MarkdownPlugins = [remarkGfm, remarkSoftBreaks]
+const REMARK_PLUGINS_BROKEN = [...REMARK_PLUGINS, remarkSoftBreaks]
 const REMARK_PLUGINS_BROKEN_PLAIN: MarkdownPlugins = [remarkSoftBreaks]
 
 /** A Markdown tree node, as far as this module needs to see it. */

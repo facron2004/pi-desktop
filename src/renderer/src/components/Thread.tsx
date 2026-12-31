@@ -1679,8 +1679,8 @@ export const Thread = memo(function Thread() {
 
       <ThreadRevealContext.Provider value={revealController}>
       <div
-        ref={innerRef}
         className="thread__inner"
+        ref={innerRef}
         data-restoring={restoreEdge > 0 || undefined}
         data-history-collapsed={historyCollapsed}
         data-history-loading={historyLoading && items.length === 0 ? 'true' : undefined}
