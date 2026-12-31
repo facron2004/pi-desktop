@@ -359,8 +359,98 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
   align-items: center;
   gap: 2px;
   flex: 0 0 auto;
-  margin-left: auto;
 }
+
+.change-graph__filter {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: clamp(190px, 28vw, 290px);
+  height: 28px;
+  padding: 0 var(--sp-2) 0 var(--sp-3);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--r-sm);
+  background: var(--bg-deep);
+  color: var(--text-faint);
+  transition: border-color var(--dur-fast) var(--ease);
+}
+
+.change-graph__filter:focus-within {
+  border-color: var(--border-strong);
+}
+
+.change-graph__filter svg {
+  flex: 0 0 auto;
+}
+
+.change-graph__filter input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: var(--text-assist);
+  color: var(--text);
+}
+
+.change-graph__filter input::placeholder {
+  color: var(--text-faint);
+}
+
+.change-graph__filter-count {
+  flex: 0 0 auto;
+  color: var(--text-faint);
+  font-size: var(--text-assist);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.change-graph__filter .icon-btn {
+  width: 22px;
+  height: 22px;
+}
+
+.change-graph__empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  text-align: center;
+  padding: var(--sp-6) var(--sp-4);
+}
+
+.change-graph__filter-more {
+  display: flex;
+  flex: 0 0 auto;
+  justify-content: center;
+  padding: var(--sp-2) var(--sp-4);
+  border-top: 1px solid var(--border-soft);
+  background: var(--surface-overlay);
+}
+
+.change-graph__load-older-link {
+  padding: var(--sp-1) var(--sp-3);
+  border-radius: var(--r-sm);
+  color: var(--accent-text);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.change-graph__load-older-link:hover:not(:disabled),
+.change-graph__load-older-link:focus-visible {
+  background: var(--bg-hover);
+}
+
+.change-graph__load-older-link:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 
 .modal__body.change-graph {
   flex: 1 1 auto;

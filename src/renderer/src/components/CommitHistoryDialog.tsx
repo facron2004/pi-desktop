@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, Copy, FileDiff, MessageSquarePlus, RefreshCw, X } from 'lucide-react'
+import { Check, Copy, FileDiff, MessageSquarePlus, RefreshCw, Search, X } from 'lucide-react'
 import type { AppLanguage, GitCommit as GitCommitEntry } from '@shared/types'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import { formatClock, formatCommitMoment } from '../lib/format'
@@ -12,6 +12,7 @@ import {
   commitGraphVisibleRange,
   commitGraphWidth,
   detailOpenAfterPick,
+  filterCommitGraph,
   growCommitGraphLimit,
   hasOlderCommits,
   layoutCommitGraph,
@@ -230,10 +231,19 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
   const [detailOpen, setDetailOpen] = useState(false)
   const [copied, setCopied] = useState<string | null>(null)
   const [detailHash, setDetailHash] = useState<string | null>(null)
+  const [filter, setFilter] = useState('')
+  const filterInputRef = useRef<HTMLInputElement>(null)
   const requestId = useRef(0)
   const copyTimer = useRef<number | null>(null)
   const commitsRef = useRef(commits)
   commitsRef.current = commits
+  const isFiltering = filter.trim().length > 0
+  const visibleCommits = useMemo(
+    () => (commits ? filterCommitGraph(commits, filter) : undefined),
+    [commits, filter]
+  )
+  const visibleCommitsRef = useRef(visibleCommits)
+  visibleCommitsRef.current = visibleCommits
   const rowsRef = useRef<HTMLUListElement>(null)
   const pendingFocusHashRef = useRef<string | null>(null)
   const viewportHeightRef = useRef(DEFAULT_VIEWPORT_HEIGHT)
@@ -295,7 +305,7 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
     if (loading) return
     setLimit((current) => growCommitGraphLimit(current))
   }, [loading])
-  const commitCount = commits?.length ?? 0
+  const commitCount = visibleCommits?.length ?? 0
   useLayoutEffect(() => {
     const list = rowsRef.current
     const height = list && list.clientHeight > 0 ? list.clientHeight : viewportHeightRef.current
@@ -310,11 +320,28 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
     if (!list || typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(() => {
       if (list.clientHeight <= 0) return
-      syncWindow(list.scrollTop, list.clientHeight, commitsRef.current?.length ?? 0)
+      syncWindow(list.scrollTop, list.clientHeight, visibleCommitsRef.current?.length ?? 0)
     })
     observer.observe(list)
     return () => observer.disconnect()
   }, [hasCommits, syncWindow])
+
+  useEffect(() => {
+    if (!visibleCommits) return
+    setSelected((current) =>
+      visibleCommits.some((commit) => commit.fullHash === current)
+        ? current
+        : (visibleCommits[0]?.fullHash ?? null)
+    )
+  }, [visibleCommits])
+
+  useLayoutEffect(() => {
+    const list = rowsRef.current
+    if (!list) return
+    list.scrollTop = 0
+    const height = list.clientHeight > 0 ? list.clientHeight : viewportHeightRef.current
+    syncWindow(0, height, visibleCommitsRef.current?.length ?? 0)
+  }, [filter, syncWindow])
 
   useLayoutEffect(() => {
     const hash = pendingFocusHashRef.current
@@ -328,8 +355,8 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
   /** Scrolling updates the mounted row window and loads older pages near the end. */
   const onRowsScroll = (event: React.UIEvent<HTMLUListElement>) => {
     const rows = event.currentTarget
-    syncWindow(rows.scrollTop, rows.clientHeight || viewportHeightRef.current, commits?.length ?? 0)
-    if (!canLoadOlder) return
+    syncWindow(rows.scrollTop, rows.clientHeight || viewportHeightRef.current, visibleCommits?.length ?? 0)
+    if (!canLoadOlder || isFiltering) return
     if (rows.scrollTop + rows.clientHeight < rows.scrollHeight - 160) return
     loadOlder()
   }
@@ -340,12 +367,12 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
     }
   }, [])
 
-  const graphRows = useMemo(() => layoutCommitGraph(commits ?? []), [commits])
+  const graphRows = useMemo(() => layoutCommitGraph(visibleCommits ?? []), [visibleCommits])
   const laneWidth = useMemo(
     () => Math.max(MIN_GRAPH_WIDTH, commitGraphWidth(graphRows)),
     [graphRows]
   )
-  const selectedCommit = commits?.find((commit) => commit.fullHash === selected)
+  const selectedCommit = visibleCommits?.find((commit) => commit.fullHash === selected)
   const parentHash = selectedCommit?.parents[0]
   // Times are read when the dialog opens; the list is a snapshot of the log.
   const now = useMemo(() => new Date(), [])
@@ -401,7 +428,7 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
     const target = event.target
     if (!(target instanceof HTMLElement) || !target.matches('[data-commit-row]')) return
     if (event.key === 'Enter') {
-      const commit = commits?.find((entry) => entry.fullHash === target.dataset.commitRow)
+      const commit = visibleCommits?.find((entry) => entry.fullHash === target.dataset.commitRow)
       if (!commit) return
       event.preventDefault()
       setDetailHash(commit.hash)
@@ -414,9 +441,9 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
       pickCommit(hash)
       return
     }
-    if (!commits || commits.length === 0) return
+    if (!visibleCommits || visibleCommits.length === 0) return
     const currentHash = target.dataset.commitRow
-    const currentIndex = commits.findIndex((entry) => entry.fullHash === currentHash)
+    const currentIndex = visibleCommits.findIndex((entry) => entry.fullHash === currentHash)
     if (currentIndex < 0) return
     // The arrows and page keys move across the full commit list even when rows
     // outside the scrollport are unmounted; the detail strip stays the reader's
@@ -428,20 +455,20 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
       const step = Math.max(1, Math.floor(viewportHeight / COMMIT_GRAPH_ROW_HEIGHT) - 1)
       next =
         event.key === 'PageDown'
-          ? Math.min(commits.length - 1, currentIndex + step)
+          ? Math.min(visibleCommits.length - 1, currentIndex + step)
           : Math.max(0, currentIndex - step)
     } else {
-      next = rowIndexAfterKey(event.key, currentIndex, commits.length)
+      next = rowIndexAfterKey(event.key, currentIndex, visibleCommits.length)
     }
     if (next === undefined) return
     event.preventDefault()
-    const nextCommit = commits[next]
+    const nextCommit = visibleCommits[next]
     if (!nextCommit) return
     setSelected(nextCommit.fullHash)
     const nextScrollTop = commitGraphScrollTopForRow(next, list.scrollTop, viewportHeight)
     if (nextScrollTop !== list.scrollTop) {
       list.scrollTop = nextScrollTop
-      syncWindow(nextScrollTop, viewportHeight, commits.length)
+      syncWindow(nextScrollTop, viewportHeight, visibleCommits.length)
     }
     const mountedRow = list.querySelector<HTMLElement>(`[data-commit-row="${nextCommit.fullHash}"]`)
     if (mountedRow) {
@@ -450,6 +477,30 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
     } else {
       pendingFocusHashRef.current = nextCommit.fullHash
     }
+  }
+
+  const onDialogKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (detailHash) return
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+    if (!commits || commits.length === 0) return
+    const target = event.target
+    if (dialogRef.current && target instanceof Node && !dialogRef.current.contains(target)) return
+    const isFindShortcut =
+      (event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'f'
+    const isSlashShortcut =
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      event.key === '/' &&
+      !(
+        target instanceof HTMLElement &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      )
+    if (!isFindShortcut && !isSlashShortcut) return
+    event.preventDefault()
+    event.stopPropagation()
+    filterInputRef.current?.focus()
+    filterInputRef.current?.select()
   }
 
   const body = !git ? (
@@ -485,60 +536,91 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
           <span>{t('Author')}</span>
           <span>{t('Commit')}</span>
         </div>
-        <ul
-          ref={rowsRef}
-          className="change-graph__rows"
-          role="listbox"
-          aria-label={t('Change graph')}
-          onKeyDown={onListKeyDown}
-          onScroll={onRowsScroll}
-        >
-          {(() => {
-            const start = Math.min(windowRange.start, commits.length)
-            const end = Math.max(start, Math.min(windowRange.end, commits.length))
-            const topPad = start * COMMIT_GRAPH_ROW_HEIGHT
-            const bottomPad = (commits.length - end) * COMMIT_GRAPH_ROW_HEIGHT
-            return (
-              <>
-                {topPad > 0 ? (
-                  <li
-                    className="change-graph__spacer"
-                    role="presentation"
-                    aria-hidden="true"
-                    style={{ height: topPad }}
-                  />
-                ) : null}
-                {commits.slice(start, end).map((commit, offset) => {
-                  const index = start + offset
-                  return (
-                    <CommitGraphListRow
-                      key={commit.fullHash}
-                      commit={commit}
-                      row={graphRows[index]}
-                      width={laneWidth}
-                      active={commit.fullHash === selected}
-                      posInSet={index + 1}
-                      setSize={commits.length}
-                      now={now}
-                      language={language}
-                      onPick={pickCommit}
-                      onOpen={openCommit}
+        {visibleCommits && visibleCommits.length === 0 ? (
+          <div className="change-graph__state change-graph__empty" role="status">
+            <span>{t('No matching commits')}</span>
+            {canLoadOlder ? (
+              <button
+                type="button"
+                className="btn btn--sm change-graph__load-older"
+                disabled={loading}
+                aria-busy={loading || undefined}
+                onClick={loadOlder}
+              >
+                {t(loading ? 'Loading older commits…' : 'Load older commits')}
+              </button>
+            ) : null}
+          </div>
+        ) : (
+          <ul
+            ref={rowsRef}
+            className="change-graph__rows"
+            role="listbox"
+            aria-label={t('Change graph')}
+            onKeyDown={onListKeyDown}
+            onScroll={onRowsScroll}
+          >
+            {(() => {
+              const list = visibleCommits ?? []
+              const start = Math.min(windowRange.start, list.length)
+              const end = Math.max(start, Math.min(windowRange.end, list.length))
+              const topPad = start * COMMIT_GRAPH_ROW_HEIGHT
+              const bottomPad = (list.length - end) * COMMIT_GRAPH_ROW_HEIGHT
+              return (
+                <>
+                  {topPad > 0 ? (
+                    <li
+                      className="change-graph__spacer"
+                      role="presentation"
+                      aria-hidden="true"
+                      style={{ height: topPad }}
                     />
-                  )
-                })}
-                {bottomPad > 0 ? (
-                  <li
-                    className="change-graph__spacer"
-                    role="presentation"
-                    aria-hidden="true"
-                    style={{ height: bottomPad }}
-                  />
-                ) : null}
-              </>
-            )
-          })()}
-        </ul>
-        {loading && canLoadOlder ? (
+                  ) : null}
+                  {list.slice(start, end).map((commit, offset) => {
+                    const index = start + offset
+                    return (
+                      <CommitGraphListRow
+                        key={commit.fullHash}
+                        commit={commit}
+                        row={graphRows[index]}
+                        width={laneWidth}
+                        active={commit.fullHash === selected}
+                        posInSet={index + 1}
+                        setSize={list.length}
+                        now={now}
+                        language={language}
+                        onPick={pickCommit}
+                        onOpen={openCommit}
+                      />
+                    )
+                  })}
+                  {bottomPad > 0 ? (
+                    <li
+                      className="change-graph__spacer"
+                      role="presentation"
+                      aria-hidden="true"
+                      style={{ height: bottomPad }}
+                    />
+                  ) : null}
+                </>
+              )
+            })()}
+          </ul>
+        )}
+        {isFiltering && canLoadOlder && visibleCommits && visibleCommits.length > 0 ? (
+          <div className="change-graph__filter-more">
+            <button
+              type="button"
+              className="change-graph__load-older-link"
+              disabled={loading}
+              aria-busy={loading || undefined}
+              onClick={loadOlder}
+            >
+              {t(loading ? 'Loading older commits…' : 'Load older commits')}
+            </button>
+          </div>
+        ) : null}
+        {!isFiltering && loading && canLoadOlder ? (
           <div className="change-graph__state" role="status">
             {t('Reading recent commits…')}
           </div>
@@ -618,11 +700,68 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
           aria-labelledby="change-graph-title"
           tabIndex={-1}
           onMouseDown={(event) => event.stopPropagation()}
+          onKeyDown={onDialogKeyDown}
         >
           <div className="modal__head">
             <h2 id="change-graph-title" className="modal__title">
               {t('Change graph')}
             </h2>
+            {commits && commits.length > 0 ? (
+              <div className="change-graph__filter">
+                <Search size={12} aria-hidden="true" />
+                <input
+                  ref={filterInputRef}
+                  value={filter}
+                  placeholder={t('Filter commits')}
+                  aria-label={t('Filter commits')}
+                  data-escape-clears=""
+                  onChange={(event) => setFilter(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+                    // The dialog hook lets this field own Escape while it has
+                    // text; the first Escape clears the filter, the next one
+                    // closes the dialog.
+                    if (event.key === 'Escape' && filter.trim()) {
+                      event.preventDefault()
+                      event.stopPropagation()
+                      setFilter('')
+                      return
+                    }
+                    if (event.key !== 'ArrowDown' || event.altKey || event.ctrlKey || event.metaKey) return
+                    const first = visibleCommits?.[0]
+                    if (!first) return
+                    event.preventDefault()
+                    setSelected(first.fullHash)
+                    const row = rowsRef.current?.querySelector<HTMLElement>(`[data-commit-row="${first.fullHash}"]`)
+                    if (row) {
+                      pendingFocusHashRef.current = null
+                      row.focus({ preventScroll: true })
+                    } else {
+                      pendingFocusHashRef.current = first.fullHash
+                    }
+                  }}
+                />
+                {isFiltering ? (
+                  <span className="change-graph__filter-count" aria-live="polite">
+                    {visibleCommits?.length ?? 0} / {commits.length}
+                  </span>
+                ) : null}
+                {filter ? (
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => {
+                      setFilter('')
+                      requestAnimationFrame(() => filterInputRef.current?.focus())
+                    }}
+                    title={t('Clear the filter')}
+                    aria-label={t('Clear the filter')}
+                  >
+                    <X size={11} />
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
             <div className="change-graph__actions">
               <button
                 type="button"

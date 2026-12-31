@@ -395,3 +395,43 @@ export function commitGraphScrollTopForRow(
   if (rowBottom > scrollTop + viewportHeight) return Math.max(0, rowBottom - viewportHeight)
   return scrollTop
 }
+
+/**
+ * Whether one commit matches every whitespace-separated term in a normalized
+ * (trimmed, lowercased) filter query against its subject, author, ref names,
+ * or hash prefix.
+ */
+export function matchesCommitFilter(commit: GitCommit, terms: readonly string[]): boolean {
+  if (terms.length === 0) return true
+  const subject = commit.subject.toLowerCase()
+  const author = commit.author.toLowerCase()
+  const fullHash = commit.fullHash.toLowerCase()
+  const hash = commit.hash.toLowerCase()
+  const refs = commit.refs.map((ref) => ref.name.toLowerCase())
+  for (const term of terms) {
+    if (
+      subject.includes(term) ||
+      author.includes(term) ||
+      fullHash.startsWith(term) ||
+      hash.startsWith(term) ||
+      refs.some((name) => name.includes(term))
+    ) {
+      continue
+    }
+    return false
+  }
+  return true
+}
+
+/**
+ * Filter loaded commits by subject, author, ref/branch name, or hash prefix.
+ *
+ * Returns the original array reference when the query is blank so callers do
+ * not re-layout or re-render the unfiltered graph.
+ */
+export function filterCommitGraph(commits: readonly GitCommit[], query: string): readonly GitCommit[] {
+  const normalized = query.trim().toLowerCase()
+  if (!normalized) return commits
+  const terms = normalized.split(/\s+/)
+  return commits.filter((commit) => matchesCommitFilter(commit, terms))
+}

@@ -21,6 +21,7 @@ import {
   commitGraphLaneX,
   commitGraphWidth,
   detailOpenAfterPick,
+  filterCommitGraph,
   growCommitGraphLimit,
   hasOlderCommits,
   layoutCommitGraph,
@@ -395,7 +396,90 @@ test('CommitHistoryDialog windows mounted rows and keeps keyboard navigation acr
   assert.match(dialog, /commitGraphVisibleRange\(/)
   assert.match(dialog, /commitGraphScrollTopForRow\(/)
   assert.match(dialog, /event\.key === 'PageDown' \|\| event\.key === 'PageUp'/)
-  assert.match(dialog, /commits\.slice\(start, end\)\.map/)
+  assert.match(dialog, /list\.slice\(start, end\)\.map/)
   assert.match(dialog, /aria-posinset=\{posInSet\}/)
   assert.match(dialog, /aria-setsize=\{setSize\}/)
+})
+
+test('filterCommitGraph matches subject, author, ref names, and hash prefixes without copying on blank query', () => {
+  const sample: GitCommit[] = [
+    {
+      hash: '52130cd',
+      fullHash: '52130cd89abcdef0123456789abcdef012345678',
+      parents: ['81a6f7e000000000000000000000000000000000'],
+      subject: 'perf(commit-graph): faster lane layout and virtualized rows',
+      author: 'Kelong Feng',
+      date: 1_700_000_300_000,
+      refs: [{ name: 'main', kind: 'head' }, { name: 'origin/main', kind: 'remote' }]
+    },
+    {
+      hash: '81a6f7e',
+      fullHash: '81a6f7e99887766554433221100ffeeddccbbaa9',
+      parents: ['0363248000000000000000000000000000000000'],
+      subject: 'feat(sidebar): ArrowUp moves to last visible result',
+      author: 'Alice Chen',
+      date: 1_700_000_200_000,
+      refs: [{ name: 'v0.18.1', kind: 'tag' }]
+    },
+    {
+      hash: '0363248',
+      fullHash: '0363248112233445566778899aabbccddeeff001',
+      parents: [],
+      subject: 'perf(search): reuse lowercased transcript chunks',
+      author: 'Bob Lin',
+      date: 1_700_000_100_000,
+      refs: []
+    }
+  ]
+
+  // Blank / whitespace query returns the exact same array reference.
+  assert.equal(filterCommitGraph(sample, ''), sample)
+  assert.equal(filterCommitGraph(sample, '   '), sample)
+
+  // Subject (case-insensitive)
+  assert.deepEqual(filterCommitGraph(sample, 'ARROWUP').map((c) => c.hash), ['81a6f7e'])
+
+  // Author
+  assert.deepEqual(filterCommitGraph(sample, 'kelong').map((c) => c.hash), ['52130cd'])
+
+  // Ref / branch / tag name
+  assert.deepEqual(filterCommitGraph(sample, 'v0.18').map((c) => c.hash), ['81a6f7e'])
+  assert.deepEqual(filterCommitGraph(sample, 'origin/main').map((c) => c.hash), ['52130cd'])
+
+  // Hash prefix (short & full), while mid-hash substrings do not falsely match
+  assert.deepEqual(filterCommitGraph(sample, '52130').map((c) => c.hash), ['52130cd'])
+  assert.deepEqual(filterCommitGraph(sample, '03632481122').map((c) => c.hash), ['0363248'])
+  assert.deepEqual(filterCommitGraph(sample, '998877'), [])
+
+  // Multi-term query across fields
+  assert.deepEqual(filterCommitGraph(sample, 'perf bob').map((c) => c.hash), ['0363248'])
+  assert.deepEqual(filterCommitGraph(sample, 'main virtualized').map((c) => c.hash), ['52130cd'])
+
+  // Non-matching query
+  assert.deepEqual(filterCommitGraph(sample, 'does-not-exist'), [])
+
+  // Filtered subset still lays out and windows cleanly
+  const filtered = filterCommitGraph(sample, 'perf')
+  const rows = layoutCommitGraph(filtered)
+  assert.equal(rows.length, 2)
+  assert.deepEqual(commitGraphVisibleRange(0, 420, filtered.length), {
+    start: 0,
+    end: 2,
+    topPad: 0,
+    bottomPad: 0
+  })
+})
+
+test('CommitHistoryDialog wires quick filter shortcuts, Escape clearing, and empty state', () => {
+  const dialog = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/CommitHistoryDialog.tsx'), 'utf8')
+  assert.ok(dialog.includes('filterCommitGraph(commits, filter)'))
+  assert.ok(dialog.includes('data-escape-clears=""'))
+  assert.ok(dialog.includes("event.key === '/'"))
+  assert.ok(dialog.includes("event.key.toLowerCase() === 'f'"))
+  assert.ok(dialog.includes("t('Filter commits')"))
+  assert.ok(dialog.includes("t('No matching commits')"))
+  assert.ok(dialog.includes('if (!canLoadOlder || isFiltering) return'))
+  assert.ok(dialog.includes("t(loading ? 'Loading older commits…' : 'Load older commits')"))
+  assert.ok(dialog.includes('change-graph__filter-more'))
+  assert.ok(dialog.includes('onClick={loadOlder}'))
 })
