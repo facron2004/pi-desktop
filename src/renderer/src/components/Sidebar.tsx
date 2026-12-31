@@ -2698,6 +2698,18 @@ export const Sidebar = memo(function Sidebar({
                   }
                   return
                 }
+                if (event.key === 'ArrowUp') {
+                  // Up from the field goes to the last result, the way Down goes
+                  // to the first; ArrowUp on the first result comes back here.
+                  const rows = [...(searchDialogRef.current?.querySelectorAll<HTMLElement>('[data-search-result]') ?? [])]
+                    .filter((row) => row.getClientRects().length > 0)
+                  const last = rows[rows.length - 1]
+                  if (last) {
+                    event.preventDefault()
+                    last.focus()
+                  }
+                  return
+                }
                 const firstResult = () =>
                   searchDialogRef.current?.querySelector<HTMLElement>('[data-search-result]')
                 if (event.key === 'ArrowDown') {

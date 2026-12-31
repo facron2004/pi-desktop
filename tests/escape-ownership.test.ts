@@ -181,3 +181,19 @@ test('Escape handlers respect IME composition, editable controls, defaultPrevent
     assert.match(read(file), pattern, `${file} is missing an IME guard on Escape`)
   }
 })
+
+
+test('ArrowUp in the conversation search field moves to the last visible result', () => {
+  const sidebar = read('src/renderer/src/components/Sidebar.tsx')
+  const input = sidebar.slice(sidebar.indexOf('ref={searchInputRef}'))
+  const handler = input.slice(0, input.indexOf('const firstResult = () =>'))
+  // The recent-search popup keeps its own ArrowUp (it walks the recents).
+  const recents = handler.indexOf('if (recentsVisible) {')
+  const up = handler.indexOf("if (event.key === 'ArrowUp') {", recents)
+  assert.ok(recents >= 0 && up > handler.indexOf('return', recents), 'ArrowUp is handled after the recents popup')
+  const block = handler.slice(up)
+  assert.match(block, /querySelectorAll<HTMLElement>\('\[data-search-result\]'\)/)
+  assert.match(block, /row\.getClientRects\(\)\.length > 0/)
+  assert.match(block, /const last = rows\[rows\.length - 1\]/)
+  assert.match(block, /event\.preventDefault\(\)\s*last\.focus\(\)/)
+})
