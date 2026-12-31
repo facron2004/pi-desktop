@@ -691,12 +691,6 @@
   padding: 0;
 }
 
-/* The brain icon sat between the caret and the label, so a thought row
-   never shared a left edge with the activity row beside it. */
-.assistant__body .thinking__head > svg:not(.caret) {
-  display: none;
-}
-
 .process,
 .process--live {
   display: flex;

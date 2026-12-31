@@ -1,5 +1,6 @@
 import { Fragment, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import {
+  Brain,
   Check,
   ChevronDown,
   ChevronRight,
@@ -29,7 +30,6 @@ import {
   createThinkingSplitter,
   joinedThinkingLength,
   parseThinkingInline,
-  thinkingPreview,
   type ThinkingInlineToken,
   type ThinkingSplitter
 } from '../lib/thinking-format'
@@ -531,12 +531,6 @@ export const ThinkingBlock = memo(
       const splitter = (splitterRef.current ??= createThinkingSplitter())
       return splitter.advance(parts, revealLength)
     }, [bodyMounted, parts, revealLength])
-    // A collapsed row still says what the agent is thinking right now: one
-    // quiet line holding the newest thought's tail. It lives beside the head
-    // button (not inside it) and stays out of the accessibility tree, because
-    // the disclosure button itself already names the row.
-    const preview = useMemo(() => (open ? '' : thinkingPreview(parts)), [open, parts])
-
     // Inside the body's scroll cap, keep following the newest words while the
     // reader is at the bottom — and stop following the moment they scroll up
     // to read an earlier step. A settled row opens at its top so it reads from
@@ -571,14 +565,10 @@ export const ThinkingBlock = memo(
             aria-controls={open ? bodyId : undefined}
             onClick={toggle}
           >
-            <ChevronRight size={13} className="caret" data-open={open} aria-hidden="true" />
+            <Brain size={14} className="thinking__icon" aria-hidden="true" />
             <span className="thinking__title">{t('Thinking content')}</span>
+            <ChevronRight size={13} className="caret" data-open={open} aria-hidden="true" />
           </button>
-          {preview ? (
-            <span className="thinking__preview" aria-hidden="true">
-              {preview}
-            </span>
-          ) : null}
         </div>
         {bodyMounted ? (
           <div

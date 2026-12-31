@@ -1021,11 +1021,15 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     const thinkingSteps = (row) =>
       [...row.querySelectorAll('.thinking__body .thinking__text')].map((node) => node.textContent)
     const liveThinking = await until(thinkingHead, 'Readable streamed thinking has no disclosure')
-    check(liveThinking.textContent.trim() === 'Thinking content' && liveThinking.querySelectorAll('svg').length === 1,
-      'The thinking header has extra text or icons')
-    // A live row carries no glyph of its own: the words and their ellipsis say
-    // the work is going, and the breathing dot that used to sit here was
-    // retired. A settled thinking row carries none either.
+    check(
+      liveThinking.textContent.trim() === 'Thinking content' &&
+        liveThinking.firstElementChild?.classList.contains('thinking__icon') &&
+        liveThinking.lastElementChild?.classList.contains('caret'),
+      'The thinking header does not lead with its brain glyph and end with its caret'
+    )
+    // The leading glyph is the brain, not a bare disclosure arrow; the caret
+    // stays after the label for the open state. The breathing dot that used to
+    // sit here was retired.
     check(!liveThinking.querySelector('.live-dot'), 'The streaming thinking row grew a live dot back')
     check(liveThinking.getAttribute('aria-expanded') === 'false' && !document.querySelector('.thinking__body'),
       'The thinking body was visible by default')

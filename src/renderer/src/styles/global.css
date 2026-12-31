@@ -3136,7 +3136,6 @@ transition: background var(--dur-fast) var(--ease);
 .thinking__bar {
   display: flex;
   align-items: center;
-  gap: var(--sp-4);
   width: 100%;
   min-width: 0;
   min-height: var(--ctl-xs);
@@ -3160,6 +3159,20 @@ transition: background var(--dur-fast) var(--ease);
   color: var(--text);
 }
 
+.thinking__icon,
+.thinking__head .caret {
+  flex: 0 0 auto;
+}
+
+.thinking__head .caret {
+  color: var(--text-faint);
+}
+
+.thinking__head:hover .caret,
+.thinking__head:focus-visible .caret {
+  color: currentColor;
+}
+
 .thinking__head:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
@@ -3169,20 +3182,6 @@ transition: background var(--dur-fast) var(--ease);
 .thinking__title {
   font-weight: var(--weight-ui);
   white-space: nowrap;
-}
-
-/* Collapsed context: the newest thought's tail on one quiet line beside the
-   label, never a second row and never squeezing the label itself. */
-.thinking__preview {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--text-2xs);
-  line-height: var(--leading-small);
-  color: var(--text-tertiary);
-  user-select: none;
 }
 
 .thinking__body {

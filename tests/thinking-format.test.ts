@@ -9,7 +9,6 @@ import {
   parseThinkingInline,
   splitThinkingParagraphs,
   thinkingInlinePlainText,
-  thinkingPreview,
   wrapLongThinkingParagraph
 } from '../src/renderer/src/lib/thinking-format'
 
@@ -118,28 +117,6 @@ test('inline parsing never mangles identifiers, globs, multiplication or half-ar
   }
 })
 
-test('thinkingPreview shows the newest tail on one line and stays O(1) on huge earlier parts', () => {
-  const parts = [
-    'Earlier context that should not dominate the preview line.',
-    '正在分析 **StringDecoder** 与 `\\n` 分帧\n  确认 U+2028 不会被当成换行。'
-  ]
-  const preview = thinkingPreview(parts)
-  assert.equal(preview, '正在分析 StringDecoder 与 \\n 分帧 确认 U+2028 不会被当成换行。')
-
-  assert.equal(thinkingPreview([]), '')
-  assert.equal(thinkingPreview(['   ', '\n\n']), '')
-  assert.equal(thinkingPreview(['第一句完整内容', '   \n']), '第一句完整内容')
-
-  const hugeHead = 'old '.repeat(50_000)
-  const longTail = 'abcdefghij '.repeat(40)
-  const tailed = thinkingPreview([hugeHead, longTail], 80)
-  assert.ok(tailed.length <= 80)
-  assert.ok(tailed.startsWith('…'))
-  assert.ok(longTail.trim().endsWith(tailed.slice(1)), 'the preview ends at the newest words')
-  const alpha = tailed.slice(1)
-  assert.ok(!alpha.startsWith(' '), 'latin preview does not open with a dangling space')
-})
-
 test('the incremental splitter draws exactly what a fresh split of the revealed prefix draws, at every budget', () => {
   const softWrapSentence = '软折行的长段落由这一句话反复构成，中间没有任何空行，用来确认软折行在流式推进时不会回卷，已画出的步骤也永远不变化。'
   const parts = [
@@ -242,26 +219,30 @@ test('the reveal cut never bisects a surrogate pair and advancing twice answers 
   assert.deepEqual(splitter.advance([text], text.length), final, 'advancing again with nothing new changes nothing')
 })
 
-test('ThinkingBlock wires the reveal cursor, incremental splitter, scroll-follow and preview outside its head', () => {
+test('ThinkingBlock wires the reveal cursor, incremental splitter, scroll-follow and keeps the collapsed row label-only', () => {
   const item = read('src/renderer/src/components/MessageItem.tsx')
   assert.match(item, /useThinkingReveal\(joinedThinkingLength\(parts\), open, Boolean\(streaming\)\)/)
   assert.match(item, /splitterRef\.current \?\?= createThinkingSplitter\(\)/)
   assert.match(item, /splitter\.advance\(parts, revealLength\)/)
   assert.match(item, /if \(!bodyMounted\) return \[\]/)
-  assert.match(item, /open \? '' : thinkingPreview\(parts\)/)
+  assert.doesNotMatch(item, /thinkingPreview/)
   assert.match(item, /const disclosureKey = `thinking-\$\{rowId\}`/)
   assert.match(item, /className="thinking__text"/)
   assert.match(item, /stickToBottomRef\.current = body\.scrollHeight - body\.scrollTop - body\.clientHeight < 48/)
 
-  // The disclosure button's own text stays exactly the label and its one caret:
-  // the preview is a sibling after the button, not a child of it.
+  // The disclosure button leads with the thinking glyph, keeps its one label
+  // and ends with the state caret. Collapsed, there is no preview text beside
+  // it; the thoughts only appear in the body after opening.
   const headStart = item.indexOf('className="thinking__head"')
   const headEnd = item.indexOf('</button>', headStart)
-  const previewAt = item.indexOf('className="thinking__preview"')
-  assert.ok(headStart !== -1 && headEnd !== -1 && previewAt > headEnd, 'preview lives outside the head button')
+  assert.ok(headStart !== -1 && headEnd !== -1, 'the thinking head button exists')
   const headMarkup = item.slice(headStart, headEnd)
+  assert.match(headMarkup, /<Brain[\s\S]*className="thinking__icon"/)
+  assert.match(headMarkup, /<ChevronRight[\s\S]*className="caret"/)
   assert.match(headMarkup, /thinking__title/)
-  assert.doesNotMatch(headMarkup, /thinking__preview/)
+  assert.doesNotMatch(item, /thinking__preview/)
+  assert.ok(headMarkup.indexOf('<Brain') < headMarkup.indexOf('thinking__title'))
+  assert.ok(headMarkup.indexOf('thinking__title') < headMarkup.indexOf('<ChevronRight'))
 
   const hook = read('src/renderer/src/hooks/useThinkingReveal.ts')
   assert.match(hook, /advanceReveal\(/)
@@ -270,7 +251,7 @@ test('ThinkingBlock wires the reveal cursor, incremental splitter, scroll-follow
   assert.match(hook, /return Math\.max\(0, Math\.min\(cursor, length\)\)/)
 })
 
-test('thinking styles keep the compact paragraph rhythm, gutter rule and ellipsis preview', () => {
+test('thinking styles keep the compact paragraph rhythm and gutter rule without a collapsed preview', () => {
   const css = read('src/renderer/src/styles/global.css')
   const blockOf = (selector: string) => {
     const start = css.indexOf(`${selector} {`)
@@ -284,12 +265,16 @@ test('thinking styles keep the compact paragraph rhythm, gutter rule and ellipsi
   const text = blockOf('.thinking__text')
   assert.match(text, /margin: 0;/)
   assert.match(text, /white-space: pre-wrap;/)
-  const preview = blockOf('.thinking__preview')
-  assert.match(preview, /text-overflow: ellipsis;/)
-  assert.match(preview, /white-space: nowrap;/)
-  assert.match(preview, /min-width: 0;/)
+  assert.doesNotMatch(css, /\.thinking__preview/)
   assert.match(blockOf('.thinking__code'), /font-family: var\(--font-mono\);/)
   assert.match(blockOf('.thinking__strong'), /color: var\(--text-secondary\);/)
+  assert.match(css, /\.thinking__head \.caret \{\s*color: var\(--text-faint\);/)
+  const streamCss = read('src/renderer/src/styles/conversation-stream.css')
+  assert.doesNotMatch(
+    streamCss,
+    /\.assistant__body \.thinking__head > svg:not\(\.caret\)/,
+    'the shared stream stylesheet hides the thinking glyph again'
+  )
 })
 
 test('createThinkingSplitter matches splitThinkingParagraphs when punctuation lands right at wrapStart + THINKING_WRAP_MAX_CHARS', () => {

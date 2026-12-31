@@ -219,11 +219,12 @@ What that buys, and what it costs:
   characters have all already arrived — so a step that was drawn never re-wraps
   when more deltas come. Inline marks are only `` `code` ``, `**bold**` and
   `~~strike~~` (never `*italic*`, which mangles globs and `snake_case`), and
-  plain segments keep their exact characters. Collapsed, one quiet
-  `.thinking__preview` line beside — never inside — `.thinking__head` carries
-  the newest thought's tail (the head keeps its one label and one caret). Open,
-  the capped `.thinking__body` follows the bottom only while the reader stays
-  near it and never fights an upward scroll; a settled row opens at its top.
+  plain segments keep their exact characters. Collapsed, the row is only its
+  head: a `Brain` glyph rather than a bare disclosure arrow, one label, and the
+  state caret at the end. There is no preview text beside it; the thoughts
+  appear in the `.thinking__body` only after opening. Open, the capped body
+  follows the bottom only while the reader stays near it and never fights an
+  upward scroll; a settled row opens at its top.
   `tests/thinking-format.test.ts` holds the helpers, the prefix-stability rule,
   the splitter's equivalence to a fresh split at every cut and the wiring.
 - `tool_execution_update.partialResult` is the tool's **newest** partial

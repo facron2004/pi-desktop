@@ -349,37 +349,6 @@ export function createThinkingSplitter(): ThinkingSplitter {
   return { advance, reset }
 }
 
-/**
- * One quiet line of context for a collapsed thinking row: the newest thought's
- * tail, with whitespace flattened and the noisiest inline markers (`**`, `` ` ``)
- * removed. Only the tail window is scanned, so a 50 KB stretch costs O(1) per
- * streamed frame.
- */
-export function thinkingPreview(parts: readonly string[], maxChars = 110): string {
-  if (maxChars < 8) return ''
-  const windowSize = maxChars * 4
-  for (let index = parts.length - 1; index >= 0; index -= 1) {
-    const part = parts[index]
-    if (!part || !part.trim()) continue
-    const flat = part
-      .slice(-windowSize)
-      .replace(/\s+/g, ' ')
-      .replace(/\*\*|`/g, '')
-      .trim()
-    if (!flat) continue
-    if (flat.length <= maxChars) return flat
-    const slice = flat.slice(flat.length - (maxChars - 1))
-    // For Latin prose, avoid opening mid-word when a space is near the front.
-    const firstSpace = slice.indexOf(' ')
-    const body =
-      firstSpace > 0 && firstSpace < Math.floor(maxChars * 0.25)
-        ? slice.slice(firstSpace + 1)
-        : slice
-    return `…${body}`
-  }
-  return ''
-}
-
 export type ThinkingInlineToken =
   | { type: 'text'; text: string }
   | { type: 'code'; text: string }
