@@ -108,3 +108,11 @@ test('the code surfaces share lifted sheet tokens, wrapping and a glass floating
   const body = extractBlock(sessionCss, '.context-row__body {')
   assert.match(body, /background:\s*transparent;/)
 })
+
+test('off-screen code blocks defer Shiki highlighting until near the viewport', () => {
+  const markdown = read('src/renderer/src/components/Markdown.tsx')
+  assert.match(markdown, /function observeCodeBlockNearViewport/)
+  assert.match(markdown, /new IntersectionObserver/)
+  assert.ok(markdown.includes('const shouldHighlight = isLiveAnswer || nearViewport'))
+  assert.ok(markdown.includes('if (isStreaming || !shouldHighlight || readHighlightedCodeSync(code, langKey, isDark) !== null) return'))
+})

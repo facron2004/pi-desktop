@@ -2,7 +2,7 @@ import { createContext, Fragment, useContext, isValidElement, memo, Suspense, us
 import { lazyDoor } from '../lib/lazy-door'
 import type { Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { renderMarkdown } from '../lib/markdown-render'
+import { needsGfmParser, renderMarkdown } from '../lib/markdown-render'
 import { Check, Code, Copy, Eye, WrapText } from 'lucide-react'
 import { FileIcon } from './FileIcon'
 import type { InspectorRequest } from '@shared/types'
@@ -433,6 +433,85 @@ const markdownComponents: Components = {
 }
 
 /**
+ * Search-free Markdown component map used whenever in-thread search does not
+ * match this block (100% of initial renders and history loads).
+ *
+ * Omitting the `p`, `li`, heading, emphasis, and table-cell wrappers lets
+ * `toJsxRuntime` emit native host elements directly instead of mounting a
+ * React component and `<Marked>` context consumer for every text block.
+ */
+const markdownComponentsPlain: Components = {
+  pre: PreBlock,
+  code({ className, children, node: _node, ...rest }) {
+    const raw = String(children ?? '')
+    if (!className && !raw.includes('\n')) {
+      if (looksLikeUrl(raw)) {
+        return (
+          <a
+            className="md-link md-link--url"
+            href={raw.trim()}
+            title={raw.trim()}
+            onClick={(event) => {
+              event.preventDefault()
+              openResolvedUrl(raw)
+            }}
+          >
+            {raw}
+          </a>
+        )
+      }
+      const ref = parseFileReference(raw)
+      if (ref) {
+        const fileName = ref.path.split(/[\\/]/).pop() ?? ref.path
+        const label = ref.line ? `${fileName} (line ${ref.line})` : raw
+        return (
+          <button
+            type="button"
+            className="md-file-link"
+            title={raw}
+            onClick={(event) => {
+              const root = useAppStore.getState().workspace?.path
+              const resolved = resolveAgainst(root, ref.path)
+              window.dispatchEvent(
+                new CustomEvent<InspectorRequest>('pi:open-inspector', {
+                  detail: { tab: event.altKey ? 'changes' : 'files', file: resolved, line: ref.line }
+                })
+              )
+            }}
+          >
+            <FileIcon name={ref.path} size={14} className="md-file-link__badge" />
+            <span className="md-file-link__label">{label}</span>
+          </button>
+        )
+      }
+    }
+    return (
+      <code className={className} {...rest}>
+        {children}
+      </code>
+    )
+  },
+  a({ children, href, node: _node, ...rest }) {
+    const external = Boolean(href && looksLikeUrl(href))
+    return (
+      <a
+        href={href}
+        onClick={(event) => {
+          if (external && href) {
+            event.preventDefault()
+            openResolvedUrl(href)
+          }
+        }}
+        {...rest}
+      >
+        {children}
+      </a>
+    )
+  },
+  img: markdownComponents.img
+}
+
+/**
  * Resolves an image src the page cannot load by itself — a project-relative
  * path in a document read from disk — into a data URL.
  */
@@ -534,12 +613,49 @@ function highlightDomMatches(root: HTMLElement, query: string, hadMarks = true):
   return marked
 }
 
+// Shared viewport observer so expanding a long transcript does not trigger
+// Shiki tokenization and thousands of token <span> nodes for off-screen fences.
+// Plain <pre><code> stays immediately mounted for Ctrl+F search and copying,
+// and upgrades to Shiki ~800px before entering the viewport.
+const CODE_BLOCK_OBSERVER_MARGIN = '800px 0px'
+let codeBlockObserver: IntersectionObserver | null = null
+const codeBlockRevealCallbacks = new WeakMap<Element, () => void>()
+
+function observeCodeBlockNearViewport(element: Element, onReveal: () => void): () => void {
+  if (typeof IntersectionObserver === 'undefined') {
+    onReveal()
+    return () => {}
+  }
+  if (!codeBlockObserver) {
+    codeBlockObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue
+          const reveal = codeBlockRevealCallbacks.get(entry.target)
+          codeBlockObserver?.unobserve(entry.target)
+          codeBlockRevealCallbacks.delete(entry.target)
+          reveal?.()
+        }
+      },
+      { rootMargin: CODE_BLOCK_OBSERVER_MARGIN }
+    )
+  }
+  codeBlockRevealCallbacks.set(element, onReveal)
+  codeBlockObserver.observe(element)
+  return () => {
+    codeBlockObserver?.unobserve(element)
+    codeBlockRevealCallbacks.delete(element)
+  }
+}
+
 const CodeBlock = memo(function CodeBlock({ code, language }: CodeBlockProps) {
   const isStreaming = useContext(StreamingContext)
   const isLiveAnswer = useContext(LiveAnswerContext)
   const searchQuery = useSearchQuery()
   const showToast = useAppStore((state) => state.showToast)
+  const blockRef = useRef<HTMLDivElement>(null)
   const shikiHostRef = useRef<HTMLDivElement>(null)
+  const [nearViewport, setNearViewport] = useState(() => typeof IntersectionObserver === 'undefined')
   const hasSearchMarksRef = useRef(false)
   const lastHighlightedHtmlRef = useRef<string | null>(null)
   const [rendered, setRendered] = useState<{
@@ -580,11 +696,20 @@ const CodeBlock = memo(function CodeBlock({ code, language }: CodeBlockProps) {
 
   const langKey = language ?? 'text'
   const syncHtml = readHighlightedCodeSync(code, langKey, isDark)
+  const needsHighlight = !isStreaming && syncHtml === null
+  const shouldHighlight = isLiveAnswer || nearViewport
+
+  useEffect(() => {
+    if (!needsHighlight || shouldHighlight) return
+    const element = blockRef.current
+    if (!element) return
+    return observeCodeBlockNearViewport(element, () => setNearViewport(true))
+  }, [needsHighlight, shouldHighlight])
 
   useEffect(() => {
     // Keep transient streaming partials out of the Shiki LRU; finalized chunks
-    // and settled blocks render with `isStreaming === false` and highlight once.
-    if (isStreaming || readHighlightedCodeSync(code, langKey, isDark) !== null) return
+    // and settled blocks highlight once they approach the viewport.
+    if (isStreaming || !shouldHighlight || readHighlightedCodeSync(code, langKey, isDark) !== null) return
     const controller = new AbortController()
 
     highlightCode(code, langKey, isDark, { signal: controller.signal })
@@ -597,7 +722,7 @@ const CodeBlock = memo(function CodeBlock({ code, language }: CodeBlockProps) {
     return () => {
       controller.abort()
     }
-  }, [code, langKey, isDark, isStreaming])
+  }, [code, langKey, isDark, isStreaming, shouldHighlight])
   const html =
     syncHtml ??
     (rendered?.code === code &&
@@ -639,6 +764,7 @@ const CodeBlock = memo(function CodeBlock({ code, language }: CodeBlockProps) {
 
   return (
     <div
+      ref={blockRef}
       className="code-block"
       data-folded={folded ? 'true' : undefined}
       data-wrap={wrapLines ? 'true' : undefined}
@@ -787,9 +913,11 @@ export interface MarkdownProps {
   breaks?: boolean
 }
 
-const REMARK_PLUGINS = [remarkGfm]
+const REMARK_PLUGINS: MarkdownPlugins = [remarkGfm]
+const REMARK_PLUGINS_PLAIN: MarkdownPlugins = []
 /** `breaks` on: the reader's own newlines survive the Markdown pass. */
-const REMARK_PLUGINS_BROKEN = [...REMARK_PLUGINS, remarkSoftBreaks]
+const REMARK_PLUGINS_BROKEN: MarkdownPlugins = [remarkGfm, remarkSoftBreaks]
+const REMARK_PLUGINS_BROKEN_PLAIN: MarkdownPlugins = [remarkSoftBreaks]
 
 /** A Markdown tree node, as far as this module needs to see it. */
 interface MarkdownNode {
@@ -818,7 +946,8 @@ function remarkStripHtml(): (tree: MarkdownNode) => void {
   return strip
 }
 
-const REMARK_PLUGINS_STRIPPED = [remarkStripHtml, remarkGfm]
+const REMARK_PLUGINS_STRIPPED: MarkdownPlugins = [remarkStripHtml, remarkGfm]
+const REMARK_PLUGINS_STRIPPED_PLAIN: MarkdownPlugins = [remarkStripHtml]
 
 type MarkdownPlugins = Parameters<typeof renderMarkdown>[1]
 
@@ -839,18 +968,20 @@ type MarkdownPlugins = Parameters<typeof renderMarkdown>[1]
 const MarkdownDocument = memo(function MarkdownDocument({
   text,
   plugins,
-  keep
+  keep,
+  searching
 }: {
   text: string
   plugins: MarkdownPlugins
   keep: boolean
+  searching: boolean
 }) {
   // A long pasted prompt can otherwise hold the renderer through the first
   // model response while thousands of individual break nodes are mounted.
-  if (plugins === REMARK_PLUGINS_BROKEN && isLongPlainPrompt(text)) {
-    return <p style={{ whiteSpace: 'pre-line' }}><Marked>{text}</Marked></p>
+  if ((plugins === REMARK_PLUGINS_BROKEN || plugins === REMARK_PLUGINS_BROKEN_PLAIN) && isLongPlainPrompt(text)) {
+    return <p style={{ whiteSpace: 'pre-line' }}>{searching ? <Marked>{text}</Marked> : text}</p>
   }
-  return renderMarkdown(text, plugins, markdownComponents, keep)
+  return renderMarkdown(text, plugins, searching ? markdownComponents : markdownComponentsPlain, keep)
 })
 
 export const Markdown = memo(function Markdown({
@@ -871,25 +1002,36 @@ export const Markdown = memo(function Markdown({
   // The plugin combinations are constants, and `renderMarkdown` keys its parsed
   // tree on the set's identity: one parse per answer, however often the row
   // renders again.
+  const gfm = needsGfmParser(children)
   const plugins = breaks
-    ? REMARK_PLUGINS_BROKEN
+    ? (gfm ? REMARK_PLUGINS_BROKEN : REMARK_PLUGINS_BROKEN_PLAIN)
     : stripHtml
-      ? REMARK_PLUGINS_STRIPPED
-      : REMARK_PLUGINS
-  const body = (
-    <SearchContext.Provider value={activeSearchQuery}>
-      <ImageResolverContext.Provider value={resolveImage ?? null}>
-        <MarkdownDocument text={children} plugins={plugins} keep={!streaming} />
-      </ImageResolverContext.Provider>
-    </SearchContext.Provider>
+      ? (gfm ? REMARK_PLUGINS_STRIPPED : REMARK_PLUGINS_STRIPPED_PLAIN)
+      : (gfm ? REMARK_PLUGINS : REMARK_PLUGINS_PLAIN)
+  let body: ReactNode = (
+    <MarkdownDocument
+      text={children}
+      plugins={plugins}
+      keep={!streaming}
+      searching={Boolean(activeSearchQuery)}
+    />
   )
+  if (resolveImage) {
+    body = <ImageResolverContext.Provider value={resolveImage}>{body}</ImageResolverContext.Provider>
+  }
+  if (rawSearchQuery !== activeSearchQuery) {
+    body = <SearchContext.Provider value={activeSearchQuery}>{body}</SearchContext.Provider>
+  }
+  let content: ReactNode = bare ? body : <div className="md">{body}</div>
+  if (live) {
+    content = <LiveAnswerContext.Provider value={true}>{content}</LiveAnswerContext.Provider>
+  }
+  if (streaming) {
+    content = <StreamingContext.Provider value={true}>{content}</StreamingContext.Provider>
+  }
   return (
     <ErrorBoundary inline scope="Markdown" resetKey={children}>
-      <StreamingContext.Provider value={streaming}>
-        <LiveAnswerContext.Provider value={live}>
-          {bare ? body : <div className="md">{body}</div>}
-        </LiveAnswerContext.Provider>
-      </StreamingContext.Provider>
+      {content}
     </ErrorBoundary>
   )
 })

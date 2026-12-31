@@ -5,6 +5,7 @@ import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import {
   getMarkdownRenderStats,
+  needsGfmParser,
   renderMarkdown,
   resetMarkdownRenderCache
 } from '../src/renderer/src/lib/markdown-render'
@@ -204,4 +205,30 @@ test('a document too large to keep is drawn correctly and parsed again', () => {
   assert.equal(second, first)
   assert.equal(getMarkdownRenderStats().parses, 2)
   assert.equal(getMarkdownRenderStats().entries, 0)
+})
+
+test('needsGfmParser detects all five GFM constructs and skips plain CommonMark', () => {
+  assert.equal(needsGfmParser('| a | b |\n| - | - |'), true, 'table')
+  assert.equal(needsGfmParser('~~deleted~~'), true, 'strikethrough')
+  assert.equal(needsGfmParser('- [ ] todo'), true, 'unchecked task list')
+  assert.equal(needsGfmParser('- [x] done'), true, 'checked task list')
+  assert.equal(needsGfmParser('- [X] done'), true, 'uppercase checked task list')
+  assert.equal(needsGfmParser('note[^1]'), true, 'footnote')
+  assert.equal(needsGfmParser('visit www.example.com'), true, 'www autolink')
+  assert.equal(needsGfmParser('see https://example.com'), true, 'https autolink')
+  assert.equal(needsGfmParser('see http://example.com'), true, 'http autolink')
+  assert.equal(needsGfmParser('mail me@example.com'), true, 'email autolink')
+  assert.equal(needsGfmParser('mailto:me@example.com'), true, 'mailto autolink')
+  assert.equal(needsGfmParser('xmpp:foo@bar'), true, 'xmpp autolink')
+  assert.equal(needsGfmParser('# Title\n\nParagraph with **bold**, *italic*, `src/a.ts`, and [link](/path).\n\n```ts\nconst x = 1\n```'), false)
+})
+
+test('plain CommonMark pipeline matches remarkGfm identically whenever needsGfmParser is false', () => {
+  for (const [name, source] of Object.entries(corpus)) {
+    if (needsGfmParser(source)) continue
+    resetMarkdownRenderCache()
+    const withGfm = paint(renderMarkdown(source, plugins, components, true))
+    const withoutGfm = paint(renderMarkdown(source, [], components, true))
+    assert.equal(withoutGfm, withGfm, `plain pipeline diverged from remarkGfm on ${name}`)
+  }
 })

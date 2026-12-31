@@ -57,6 +57,10 @@ export function readInitialRevealOffset(
   return remembered === undefined ? 0 : Math.min(remembered, textLength)
 }
 
+export function hasRevealedOffset(key: string | undefined): boolean {
+  return Boolean(key && revealedOffsetCache.has(key))
+}
+
 export function clearRevealedOffset(key: string): void {
   revealedOffsetCache.delete(key)
 }
@@ -308,7 +312,7 @@ function useRevealedText(text: string, streaming: boolean, revealKey?: string): 
  * instead of the whole reply. The finished blocks are wrapped in one `.md`
  * container, which keeps block spacing identical to a single document.
  */
-export const StreamingText = memo(function StreamingText({
+const LiveStreamingText = memo(function LiveStreamingText({
   text,
   revealKey,
   streaming,
@@ -396,5 +400,38 @@ export const StreamingText = memo(function StreamingText({
         ) : null}
       </div>
     </div>
+  )
+})
+
+/**
+ * Settled historical replies skip the live typewriter, reduced-motion
+ * subscription, incremental Markdown splitter, and tail-cache effects.
+ * A block that starts streaming stays on `LiveStreamingText` through settle so
+ * its reveal tail finishes without remounting.
+ */
+export const StreamingText = memo(function StreamingText({
+  text,
+  revealKey,
+  streaming,
+  commentary = false
+}: StreamingTextProps) {
+  const everLiveRef = useRef(Boolean(streaming) || hasRevealedOffset(revealKey))
+  if (streaming) everLiveRef.current = true
+  if (!everLiveRef.current) {
+    return (
+      <div className="assistant__text" data-search-chunk={revealKey} data-commentary={commentary || undefined}>
+        <div className="md">
+          <Markdown bare>{text}</Markdown>
+        </div>
+      </div>
+    )
+  }
+  return (
+    <LiveStreamingText
+      text={text}
+      revealKey={revealKey}
+      streaming={streaming}
+      commentary={commentary}
+    />
   )
 })
