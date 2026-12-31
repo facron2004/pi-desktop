@@ -503,6 +503,15 @@ export function buildDiff(
   newText: string,
   budgetMs = DIFF_TIME_BUDGET_MS
 ): DiffBlock {
+  // One side empty (a new or deleted file): every line of the other side is an
+  // addition or a removal, which one linear pass produces exactly. jsdiff still
+  // runs its full line diff there, which costs tens of milliseconds on a large
+  // file. A caller that passes a smaller budget keeps the timed path, so a
+  // budget too small for even this shape still reports it as degraded.
+  if (budgetMs >= DIFF_TIME_BUDGET_MS) {
+    if (oldText === '' && newText !== '') return { rows: oneSideRows(newText, 'add') }
+    if (newText === '' && oldText !== '') return { rows: oneSideRows(oldText, 'del') }
+  }
   const budget = Math.max(1, budgetMs)
   const started = Date.now()
   // Myers first, on a short leash. The common shape — a large file with a few
@@ -520,6 +529,32 @@ export function buildDiff(
   const parts = diffLines(oldText, newText, { timeout: remaining })
   if (!parts) return { rows: [], degraded: true }
   return { rows: rowsFromParts(parts) }
+}
+
+/**
+ * Every line of the text as an addition or a removal.
+ *
+ * Split exactly as diffLines splits one changed part: each line keeps its
+ * carriage return, and a final newline ends the last line rather than starting
+ * an empty one.
+ */
+function oneSideRows(text: string, kind: 'add' | 'del'): DiffRow[] {
+  const rows: DiffRow[] = []
+  let start = 0
+  let line = 1
+  while (start < text.length) {
+    const newline = text.indexOf('\n', start)
+    const end = newline < 0 ? text.length : newline
+    rows.push(
+      kind === 'add'
+        ? { kind: 'add', oldLine: null, newLine: line, text: text.slice(start, end) }
+        : { kind: 'del', oldLine: line, newLine: null, text: text.slice(start, end) }
+    )
+    line += 1
+    if (newline < 0) break
+    start = newline + 1
+  }
+  return rows
 }
 
 /** Myers' parts as rows. The line break is part of the part, not the row. */
@@ -549,6 +584,53 @@ function rowsFromParts(parts: ReadonlyArray<{ value: string; added?: boolean; re
   return rows
 }
 
+/**
+ * Whether one side writes CRLF while the other writes a bare LF.
+ *
+ * Only then can the two sides disagree about line endings on lines whose
+ * content is otherwise the same, which is the shape that makes the raw Myers
+ * attempt run out its quick budget.
+ */
+function lineEndingsDisagree(oldText: string, newText: string): boolean {
+  const scan = (text: string): number => {
+    let flags = 0
+    let at = text.indexOf('\n')
+    while (at >= 0 && flags !== 3) {
+      flags |= at > 0 && text.charCodeAt(at - 1) === 13 ? 1 : 2
+      at = text.indexOf('\n', at + 1)
+    }
+    return flags
+  }
+  const oldFlags = scan(oldText)
+  const newFlags = scan(newText)
+  return ((oldFlags & 1) !== 0 && (newFlags & 2) !== 0) || ((newFlags & 1) !== 0 && (oldFlags & 2) !== 0)
+}
+
+/**
+ * The raw diff of two large sides that share no line at all, when the large
+ * path answers it with the linear replacement.
+ *
+ * Returns null when that is not certain: a side too small for the replacement,
+ * or a shared line, which Myers or the anchor walk could align differently.
+ */
+function disjointReplacement(oldText: string, newText: string): DiffBlock | null {
+  if (oldText === newText) return null
+  if (oldText.length < 4_000 || newText.length < 4_000) return null
+  const oldTokens = lineTokens(oldText)
+  const newTokens = lineTokens(newText)
+  if (Math.min(oldTokens.length, newTokens.length) < LINEAR_REPLACE_MIN_LINES) return null
+  const oldCount = lineFrequencies(oldTokens)
+  const newCount = lineFrequencies(newTokens)
+  const replace = oldTokens.length <= newTokens.length
+    ? isWholesaleReplacement(oldCount, newCount)
+    : isWholesaleReplacement(newCount, oldCount)
+  if (!replace) return null
+  for (const token of oldCount.keys()) {
+    if (newCount.has(token)) return null
+  }
+  return { rows: replacementRows(oldTokens, newTokens) }
+}
+
 /** Match Git's normalized working-tree counts without hiding real line-ending changes. */
 export function buildWorkingTreeDiff(
   oldText: string,
@@ -557,6 +639,31 @@ export function buildWorkingTreeDiff(
   removed: number | undefined,
   budgetMs = DIFF_TIME_BUDGET_MS
 ): DiffBlock {
+  // A file whose line endings were converted shares no raw line with its other
+  // side, so the raw attempt spends its whole quick Myers budget before the
+  // counts show Git ignored the conversion. When the endings disagree and Git's
+  // counts match the normalized diff, and the raw sides share no line and are
+  // large enough that the raw attempt is the linear replacement, that
+  // replacement is known without running it: its counts are every old line
+  // removed and every new line added.
+  if (
+    added !== undefined &&
+    removed !== undefined &&
+    oldText !== newText &&
+    lineEndingsDisagree(oldText, newText)
+  ) {
+    const replacement = disjointReplacement(oldText, newText)
+    if (replacement) {
+      const counts = diffStats(replacement)
+      // Git counted the line endings themselves: the raw replacement is the answer.
+      if (counts.added === added && counts.removed === removed) return replacement
+      const normalized = buildDiff(oldText.replace(/\r\n/g, '\n'), newText.replace(/\r\n/g, '\n'), budgetMs)
+      const normalizedCounts = diffStats(normalized)
+      if (!normalized.degraded && normalizedCounts.added === added && normalizedCounts.removed === removed) {
+        return normalized
+      }
+    }
+  }
   const direct = buildDiff(oldText, newText, budgetMs)
   if (direct.degraded || added === undefined || removed === undefined) return direct
   const matches = (block: DiffBlock) => {
