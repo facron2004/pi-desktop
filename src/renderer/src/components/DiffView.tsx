@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useMemo, useState, type KeyboardEvent } from 'react'
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { ClipboardCopy, RotateCcw } from 'lucide-react'
 import {
   CONTEXT_LINES,
@@ -6,7 +6,7 @@ import {
   type DiffBlock,
   type DiffRow
 } from '../lib/diff-fold'
-import { splitDiffPage } from '../lib/diff-split'
+import { splitDiffPage, type SplitRow } from '../lib/diff-split'
 import { rowIndexAfterKey } from '../lib/row-nav'
 import { useAppStore } from '../store/useAppStore'
 import { useT } from '../lib/i18n'
@@ -23,8 +23,31 @@ export type DiffMode = 'unified' | 'split'
  * The gap stays in place as a toggle, so a long run can be opened and closed
  * again without reloading the diff.
  */
+function blockOpenSignature(rows: DiffRow[], opened: ReadonlySet<string>): string {
+  if (opened.size === 0) return ''
+  let sig = ''
+  for (const row of rows) {
+    if (row.kind === 'gap' && opened.has(row.key)) {
+      sig += sig ? row.key + '|' : '|' + row.key + '|'
+    }
+  }
+  return sig
+}
+
+function isGapOpen(openSignature: string, key: string): boolean {
+  return openSignature.length > 0 && openSignature.includes('|' + key + '|')
+}
+
 function displayRows(rows: DiffRow[], opened: ReadonlySet<string>): DiffRow[] {
   if (opened.size === 0) return rows
+  let hasOpen = false
+  for (const row of rows) {
+    if (row.kind === 'gap' && opened.has(row.key)) {
+      hasOpen = true
+      break
+    }
+  }
+  if (!hasOpen) return rows
   const out: DiffRow[] = []
   for (const row of rows) {
     out.push(row)
@@ -175,6 +198,225 @@ function walkDiffGutters(event: KeyboardEvent<HTMLButtonElement>): void {
   target.focus()
 }
 
+function renderGutter(
+  line: number | null | undefined,
+  stops: { first: boolean } | null | undefined,
+  onOpenLine: ((line: number) => void) | undefined,
+  openLineLabel: string
+) {
+  if (!onOpenLine || line === null || line === undefined) {
+    return <span className="diff__gutter">{line ?? ''}</span>
+  }
+  const keyboard = stops !== null
+  const first = stops?.first ?? false
+  if (stops) stops.first = false
+  return (
+    <button
+      type="button"
+      className="diff__gutter diff__gutter--link"
+      data-diff-line={keyboard ? '' : undefined}
+      tabIndex={keyboard && first ? 0 : -1}
+      onClick={() => onOpenLine(line)}
+      onKeyDown={keyboard ? walkDiffGutters : undefined}
+      title={`${openLineLabel} ${line}`}
+      aria-label={`${openLineLabel} ${line}`}
+    >
+      {line}
+    </button>
+  )
+}
+
+interface HunkActionProps {
+  blockIndex: number
+  canCopy: boolean
+  canRevert: boolean
+  reverting: boolean
+  onCopyHunk: (blockIndex: number) => void
+  onAskRevert: (blockIndex: number) => void
+}
+
+function HunkActions({
+  blockIndex,
+  canCopy,
+  canRevert,
+  reverting,
+  onCopyHunk,
+  onAskRevert
+}: HunkActionProps) {
+  const t = useT()
+  if (!canCopy && !canRevert) return null
+  return (
+    <div className="diff__hunk-actions">
+      {canCopy ? (
+        <button
+          type="button"
+          className="diff__hunk-copy"
+          title={t('Copy this hunk as a patch')}
+          aria-label={t('Copy this hunk as a patch')}
+          onClick={() => onCopyHunk(blockIndex)}
+        >
+          <ClipboardCopy size={11} />
+          <span>{t('Copy this hunk')}</span>
+        </button>
+      ) : null}
+      {canRevert ? (
+        <button
+          type="button"
+          className="diff__hunk-copy diff__hunk-revert"
+          disabled={reverting}
+          title={t('Revert this hunk')}
+          aria-label={t('Revert this hunk')}
+          onClick={() => onAskRevert(blockIndex)}
+        >
+          <RotateCcw size={11} />
+          <span>{t('Revert this hunk')}</span>
+        </button>
+      ) : null}
+    </div>
+  )
+}
+
+const UnifiedDiffBlock = memo(function UnifiedDiffBlock({
+  rows,
+  blockIndex,
+  className,
+  openSignature,
+  canCopy,
+  canRevert,
+  reverting,
+  onToggleGap,
+  onOpenLine,
+  onCopyHunk,
+  onAskRevert
+}: {
+  rows: DiffRow[]
+  blockIndex: number
+  className: string
+  openSignature: string
+  canCopy: boolean
+  canRevert: boolean
+  reverting: boolean
+  onToggleGap: (key: string) => void
+  onOpenLine: ((line: number) => void) | undefined
+  onCopyHunk: (blockIndex: number) => void
+  onAskRevert: (blockIndex: number) => void
+}) {
+  const t = useT()
+  const openLineLabel = t('Open the file at line')
+  const gutter = (line: number | null | undefined, stops?: { first: boolean } | null) =>
+    renderGutter(line, stops, onOpenLine, openLineLabel)
+  const stops = { first: true }
+  return (
+    <div className={className}>
+      <HunkActions
+        blockIndex={blockIndex}
+        canCopy={canCopy}
+        canRevert={canRevert}
+        reverting={reverting}
+        onCopyHunk={onCopyHunk}
+        onAskRevert={onAskRevert}
+      />
+      {rows.map((row) =>
+        row.kind === 'gap' ? (
+          <div className="diff__row diff__row--gap" key={`gap-${row.key}`}>
+            <GapButton
+              count={row.hidden.length}
+              open={isGapOpen(openSignature, row.key)}
+              onToggle={() => onToggleGap(row.key)}
+            />
+          </div>
+        ) : (
+          <div
+            className="diff__row"
+            data-kind={row.kind}
+            key={`${row.oldLine}-${row.newLine}`}
+          >
+            {gutter(row.oldLine, row.newLine === null ? stops : null)}
+            {gutter(row.newLine, stops)}
+            <span className="diff__code">
+              {row.kind === 'add' ? '+' : row.kind === 'del' ? '-' : ' '}
+              {row.text}
+            </span>
+          </div>
+        )
+      )}
+    </div>
+  )
+})
+
+const SplitDiffBlock = memo(function SplitDiffBlock({
+  rows,
+  blockIndex,
+  className,
+  openSignature,
+  canCopy,
+  canRevert,
+  reverting,
+  onToggleGap,
+  onOpenLine,
+  onCopyHunk,
+  onAskRevert
+}: {
+  rows: SplitRow[]
+  blockIndex: number
+  className: string
+  openSignature: string
+  canCopy: boolean
+  canRevert: boolean
+  reverting: boolean
+  onToggleGap: (key: string) => void
+  onOpenLine: ((line: number) => void) | undefined
+  onCopyHunk: (blockIndex: number) => void
+  onAskRevert: (blockIndex: number) => void
+}) {
+  const t = useT()
+  const openLineLabel = t('Open the file at line')
+  const gutter = (line: number | null | undefined, stops?: { first: boolean } | null) =>
+    renderGutter(line, stops, onOpenLine, openLineLabel)
+  const stops = { first: true }
+  return (
+    <div className={className}>
+      <HunkActions
+        blockIndex={blockIndex}
+        canCopy={canCopy}
+        canRevert={canRevert}
+        reverting={reverting}
+        onCopyHunk={onCopyHunk}
+        onAskRevert={onAskRevert}
+      />
+      {rows.map((row) =>
+        row.gap ? (
+          <div className="diff__split" data-gap="true" key={`gap-${row.gap.key}`}>
+            <GapButton
+              count={row.gap.count}
+              open={isGapOpen(openSignature, row.gap.key)}
+              onToggle={() => onToggleGap(row.gap?.key ?? '')}
+            />
+          </div>
+        ) : (
+          <div className="diff__split" key={`${row.left?.line}-${row.right?.line}`}>
+            <div className="diff__side" data-kind={row.left?.kind ?? 'empty'}>
+              {gutter(
+                row.left?.line,
+                row.right?.line === null || row.right?.line === undefined ? stops : null
+              )}
+              <span className="diff__code">
+                {row.left ? (row.left.kind === 'del' ? '- ' : '  ') + row.left.text : ''}
+              </span>
+            </div>
+            <div className="diff__side" data-kind={row.right?.kind ?? 'empty'}>
+              {gutter(row.right?.line, stops)}
+              <span className="diff__code">
+                {row.right ? (row.right.kind === 'add' ? '+ ' : '  ') + row.right.text : ''}
+              </span>
+            </div>
+          </div>
+        )
+      )}
+    </div>
+  )
+})
+
 export const DiffView = memo(function DiffView({
   diffs,
   mode = 'unified',
@@ -271,14 +513,67 @@ export const DiffView = memo(function DiffView({
     return next
   }, [expandAll, opened, gapKeys])
 
-  const displayedBlocks = useMemo(
-    () => folded.map((rows) => displayRows(rows, effective)),
+  const openSignatures = useMemo(
+    () => folded.map((rows) => blockOpenSignature(rows, effective)),
     [folded, effective]
   )
-  const splitPage = useMemo(
-    () => effectiveMode === 'split' ? splitDiffPage(displayedBlocks, rowLimit) : null,
-    [effectiveMode, displayedBlocks, rowLimit]
-  )
+
+  // Reuse each block's expanded row array while its own gap signature is unchanged
+  // so toggling one fold in a multi-hunk file only re-renders that hunk.
+  const blockCacheRef = useRef<{ folded: DiffRow[][]; sigs: string[]; blocks: DiffRow[][] } | null>(null)
+  const displayedBlocks = useMemo(() => {
+    const prev = blockCacheRef.current
+    const next = folded.map((rows, index) => {
+      const sig = openSignatures[index]
+      if (sig === '') return rows
+      if (prev && prev.folded === folded && prev.sigs[index] === sig) {
+        return prev.blocks[index]
+      }
+      return displayRows(rows, effective)
+    })
+    blockCacheRef.current = { folded, sigs: openSignatures, blocks: next }
+    return next
+  }, [folded, openSignatures, effective])
+
+  const splitCacheRef = useRef<{ blocks: DiffRow[][]; rows: SplitRow[][]; clippedIndex: number } | null>(null)
+  const splitPage = useMemo(() => {
+    if (effectiveMode !== 'split') return null
+    const page = splitDiffPage(displayedBlocks, rowLimit)
+    const prev = splitCacheRef.current
+    const clippedIndex = page.hiddenRows > 0 ? page.visible.length - 1 : -1
+    if (prev) {
+      for (let i = 0; i < page.visible.length; i += 1) {
+        if (i !== clippedIndex && i !== prev.clippedIndex && prev.blocks[i] === displayedBlocks[i] && prev.rows[i]) {
+          page.visible[i] = prev.rows[i]
+        }
+      }
+    }
+    splitCacheRef.current = { blocks: displayedBlocks, rows: page.visible, clippedIndex }
+    return page
+  }, [effectiveMode, displayedBlocks, rowLimit])
+
+  const unifiedPage = useMemo(() => {
+    if (effectiveMode === 'split') return null
+    let remaining = rowLimit
+    let hiddenRows = 0
+    const visible: { rows: DiffRow[]; blockIndex: number; sourceRows: DiffRow[] }[] = []
+    for (let i = 0; i < displayedBlocks.length; i += 1) {
+      const rows = displayedBlocks[i]
+      if (remaining <= 0) {
+        hiddenRows += rows.length
+        continue
+      }
+      if (rows.length > remaining) {
+        visible.push({ rows: rows.slice(0, remaining), blockIndex: i, sourceRows: folded[i] })
+        hiddenRows += rows.length - remaining
+        remaining = 0
+      } else {
+        visible.push({ rows, blockIndex: i, sourceRows: folded[i] })
+        remaining -= rows.length
+      }
+    }
+    return { visible, hiddenRows }
+  }, [effectiveMode, displayedBlocks, folded, rowLimit])
 
   const hasContent = useMemo(() => folded.some((rows) => rows.length > 0), [folded])
   // A block is degraded when aligning the two sides would have cost more than
@@ -290,9 +585,36 @@ export const DiffView = memo(function DiffView({
       {t('This file has too many changed lines to compare line by line.')}
     </div>
   ) : null
-  if (!hasContent) return degradedNote
 
-  const toggle = (key: string) => {
+  // Keep hunk callbacks stable across gap toggles so untouched memoized blocks
+  // skip React reconciliation.
+  const actionStateRef = useRef({
+    expandAll,
+    gapKeys,
+    onExpandAllChange,
+    folded,
+    effective,
+    patchPath,
+    revertPath,
+    revertRoot,
+    showToast,
+    t
+  })
+  actionStateRef.current = {
+    expandAll,
+    gapKeys,
+    onExpandAllChange,
+    folded,
+    effective,
+    patchPath,
+    revertPath,
+    revertRoot,
+    showToast,
+    t
+  }
+
+  const onToggleGap = useCallback((key: string) => {
+    const { expandAll, gapKeys, onExpandAllChange } = actionStateRef.current
     if (expandAll !== undefined) {
       // The panel is forcing a state; a click on one run takes over from it.
       const next = new Set<string>(expandAll ? gapKeys : [])
@@ -313,64 +635,40 @@ export const DiffView = memo(function DiffView({
       else next.add(key)
       return next
     })
-  }
+  }, [])
 
-  // A line number becomes a link to the file itself, so a diff can be
-  // followed into the code around it. `stops` is the block's roving Tab stop:
-  // only the first line whose gutter belongs to the column takes it. `null`
-  // marks a gutter the column does not visit — the old side of a split row is
-  // click-only, because the new side is the line that still exists.
-  const gutter = (line: number | null | undefined, stops?: { first: boolean } | null) => {
-    if (!onOpenLine || line === null || line === undefined) {
-      return <span className="diff__gutter">{line ?? ''}</span>
-    }
-    const keyboard = stops !== null
-    const first = stops?.first ?? false
-    if (stops) stops.first = false
-    return (
-      <button
-        type="button"
-        className="diff__gutter diff__gutter--link"
-        data-diff-line={keyboard ? '' : undefined}
-        tabIndex={keyboard && first ? 0 : -1}
-        onClick={() => onOpenLine(line)}
-        onKeyDown={keyboard ? walkDiffGutters : undefined}
-        title={`${t('Open the file at line')} ${line}`}
-        aria-label={`${t('Open the file at line')} ${line}`}
-      >
-        {line}
-      </button>
-    )
-  }
-
-  /** The same patch the copy action writes, built from the block as displayed. */
-  const patchFor = (blockIndex: number, path: string) =>
-    hunkPatch(path, patchRows(folded[blockIndex] ?? [], effective))
-
-  const copyHunk = async (blockIndex: number) => {
-    if (!patchPath) return
-    const patch = patchFor(blockIndex, patchPath)
+  const onCopyHunk = useCallback((blockIndex: number) => {
+    const { folded: blocks, effective: openSet, patchPath: targetPath, showToast: toast, t: tr } = actionStateRef.current
+    if (!targetPath) return
+    const patch = hunkPatch(targetPath, patchRows(blocks[blockIndex] ?? [], openSet))
     if (!patch) {
-      showToast(t('This block has no changes to copy'), 'warning')
+      toast(tr('This block has no changes to copy'), 'warning')
       return
     }
-    try {
-      await navigator.clipboard.writeText(patch)
-      showToast(t('The hunk was copied'))
-    } catch {
-      showToast(t('The clipboard is not available'), 'error')
-    }
-  }
+    void navigator.clipboard.writeText(patch)
+      .then(() => toast(tr('The hunk was copied')))
+      .catch(() => toast(tr('The clipboard is not available'), 'error'))
+  }, [])
 
-  const askRevert = (blockIndex: number) => {
-    if (!revertPath || !revertRoot) return
-    const patch = patchFor(blockIndex, revertPath)
+  const onAskRevert = useCallback((blockIndex: number) => {
+    const { folded: blocks, effective: openSet, revertPath: targetPath, revertRoot: root, showToast: toast, t: tr } = actionStateRef.current
+    if (!targetPath || !root) return
+    const patch = hunkPatch(targetPath, patchRows(blocks[blockIndex] ?? [], openSet))
     if (!patch) {
-      showToast(t('This block has no changes to revert'), 'warning')
+      toast(tr('This block has no changes to revert'), 'warning')
       return
     }
-    setPendingRevert({ patch, root: revertRoot })
-  }
+    setPendingRevert({ patch, root })
+  }, [])
+
+  const onOpenLineRef = useRef(onOpenLine)
+  onOpenLineRef.current = onOpenLine
+  const stableOpenLine = useCallback((line: number) => {
+    onOpenLineRef.current?.(line)
+  }, [])
+  const blockOpenLine = onOpenLine ? stableOpenLine : undefined
+
+  if (!hasContent) return degradedNote
 
   const confirmRevert = async () => {
     const target = pendingRevert
@@ -390,43 +688,6 @@ export const DiffView = memo(function DiffView({
     } finally {
       setReverting(false)
     }
-  }
-
-  // The actions belong to the block, so they sit outside the row grid and
-  // work the same in both layouts.
-  const hunkActions = (blockIndex: number) => {
-    const copy = Boolean(patchPath) && patchable[blockIndex]
-    const revert = Boolean(revertPath && revertRoot) && patchable[blockIndex]
-    if (!copy && !revert) return null
-    return (
-      <div className="diff__hunk-actions">
-        {copy ? (
-          <button
-            type="button"
-            className="diff__hunk-copy"
-            title={t('Copy this hunk as a patch')}
-            aria-label={t('Copy this hunk as a patch')}
-            onClick={() => void copyHunk(blockIndex)}
-          >
-            <ClipboardCopy size={11} />
-            <span>{t('Copy this hunk')}</span>
-          </button>
-        ) : null}
-        {revert ? (
-          <button
-            type="button"
-            className="diff__hunk-copy diff__hunk-revert"
-            disabled={reverting}
-            title={t('Revert this hunk')}
-            aria-label={t('Revert this hunk')}
-            onClick={() => askRevert(blockIndex)}
-          >
-            <RotateCcw size={11} />
-            <span>{t('Revert this hunk')}</span>
-          </button>
-        ) : null}
-      </div>
-    )
   }
 
   const blockClassName = (blockIndex: number) =>
@@ -455,41 +716,22 @@ export const DiffView = memo(function DiffView({
       <>
         {degradedNote}
         <div ref={setDiffNode} className="diff diff--split">
-          {visible.map((rows, blockIndex) => {
-            const sourceRows = folded[blockIndex]
-            const stops = { first: true }
-            return (
-              <div className={blockClassName(blockIndex)} key={blockKey(sourceRows, blockIndex)}>
-                {hunkActions(blockIndex)}
-                {rows.map((row) =>
-                  row.gap ? (
-                    <div className="diff__split" data-gap="true" key={`gap-${row.gap.key}`}>
-                      <GapButton
-                        count={row.gap.count}
-                        open={effective.has(row.gap.key)}
-                        onToggle={() => toggle(row.gap?.key ?? '')}
-                      />
-                    </div>
-                  ) : (
-                    <div className="diff__split" key={`${row.left?.line}-${row.right?.line}`}>
-                      <div className="diff__side" data-kind={row.left?.kind ?? 'empty'}>
-                        {gutter(row.left?.line, row.right?.line === null || row.right?.line === undefined ? stops : null)}
-                        <span className="diff__code">
-                          {row.left ? (row.left.kind === 'del' ? '- ' : '  ') + row.left.text : ''}
-                        </span>
-                      </div>
-                      <div className="diff__side" data-kind={row.right?.kind ?? 'empty'}>
-                        {gutter(row.right?.line, stops)}
-                        <span className="diff__code">
-                          {row.right ? (row.right.kind === 'add' ? '+ ' : '  ') + row.right.text : ''}
-                        </span>
-                      </div>
-                    </div>
-                  )
-                )}
-              </div>
-            )
-          })}
+          {visible.map((rows, blockIndex) => (
+            <SplitDiffBlock
+              key={blockKey(folded[blockIndex], blockIndex)}
+              rows={rows}
+              blockIndex={blockIndex}
+              className={blockClassName(blockIndex)}
+              openSignature={openSignatures[blockIndex]}
+              canCopy={Boolean(patchPath) && patchable[blockIndex]}
+              canRevert={Boolean(revertPath && revertRoot) && patchable[blockIndex]}
+              reverting={reverting}
+              onToggleGap={onToggleGap}
+              onOpenLine={blockOpenLine}
+              onCopyHunk={onCopyHunk}
+              onAskRevert={onAskRevert}
+            />
+          ))}
           {hiddenRows > 0 ? (
             <button
               type="button"
@@ -507,61 +749,28 @@ export const DiffView = memo(function DiffView({
     )
   }
 
-  let remaining = rowLimit
-  let hiddenRows = 0
-  const visibleUnified: { rows: DiffRow[]; blockIndex: number; sourceRows: DiffRow[] }[] = []
-  for (let i = 0; i < displayedBlocks.length; i += 1) {
-    const rows = displayedBlocks[i]
-    if (remaining <= 0) {
-      hiddenRows += rows.length
-      continue
-    }
-    if (rows.length > remaining) {
-      visibleUnified.push({ rows: rows.slice(0, remaining), blockIndex: i, sourceRows: folded[i] })
-      hiddenRows += rows.length - remaining
-      remaining = 0
-    } else {
-      visibleUnified.push({ rows, blockIndex: i, sourceRows: folded[i] })
-      remaining -= rows.length
-    }
-  }
+  const { visible: visibleUnified, hiddenRows } = unifiedPage ?? { visible: [], hiddenRows: 0 }
 
   return (
     <>
       {degradedNote}
       <div ref={setDiffNode} className="diff">
-        {visibleUnified.map(({ rows, blockIndex, sourceRows }) => {
-          const stops = { first: true }
-          return (
-            <div className={blockClassName(blockIndex)} key={blockKey(sourceRows, blockIndex)}>
-              {hunkActions(blockIndex)}
-              {rows.map((row) =>
-                row.kind === 'gap' ? (
-                  <div className="diff__row diff__row--gap" key={`gap-${row.key}`}>
-                    <GapButton
-                      count={row.hidden.length}
-                      open={effective.has(row.key)}
-                      onToggle={() => toggle(row.key)}
-                    />
-                  </div>
-                ) : (
-                  <div
-                    className="diff__row"
-                    data-kind={row.kind}
-                    key={`${row.oldLine}-${row.newLine}`}
-                  >
-                    {gutter(row.oldLine, row.newLine === null ? stops : null)}
-                    {gutter(row.newLine, stops)}
-                    <span className="diff__code">
-                      {row.kind === 'add' ? '+' : row.kind === 'del' ? '-' : ' '}
-                      {row.text}
-                    </span>
-                  </div>
-                )
-              )}
-            </div>
-          )
-        })}
+        {visibleUnified.map(({ rows, blockIndex, sourceRows }) => (
+          <UnifiedDiffBlock
+            key={blockKey(sourceRows, blockIndex)}
+            rows={rows}
+            blockIndex={blockIndex}
+            className={blockClassName(blockIndex)}
+            openSignature={openSignatures[blockIndex]}
+            canCopy={Boolean(patchPath) && patchable[blockIndex]}
+            canRevert={Boolean(revertPath && revertRoot) && patchable[blockIndex]}
+            reverting={reverting}
+            onToggleGap={onToggleGap}
+            onOpenLine={blockOpenLine}
+            onCopyHunk={onCopyHunk}
+            onAskRevert={onAskRevert}
+          />
+        ))}
         {hiddenRows > 0 ? (
           <button
             type="button"
