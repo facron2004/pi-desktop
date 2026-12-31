@@ -2039,3 +2039,31 @@ export function transcriptOf(items: ThreadItem[]): string {
   }
   return parts.join('\n\n')
 }
+
+/**
+ * Whether fresh reply or tool output arrived while the reader is scrolled up.
+ *
+ * Sending a new user or bash prompt snaps the viewport back to the bottom on
+ * its own, so only assistant, tool, or other non-user additions — or a live
+ * update to the tail item — count as unread output below the fold.
+ */
+export function hasNewOutputBelowFold(
+  previousItems: readonly ThreadItem[],
+  nextItems: readonly ThreadItem[],
+  runOpen: boolean
+): boolean {
+  if (previousItems === nextItems || previousItems.length === 0 || nextItems.length === 0) {
+    return false
+  }
+  const nextLast = nextItems[nextItems.length - 1]
+  if (nextItems.length > previousItems.length) {
+    return nextLast.kind !== 'user' && nextLast.kind !== 'bash'
+  }
+  if (nextItems.length === previousItems.length) {
+    const prevLast = previousItems[previousItems.length - 1]
+    if (nextLast !== prevLast) {
+      return runOpen || nextLast.kind === 'assistant' || nextLast.kind === 'tool'
+    }
+  }
+  return false
+}

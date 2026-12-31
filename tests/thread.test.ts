@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createElement } from 'react'
@@ -9,6 +11,7 @@ import {
   applyEvents,
   applyStreamEvent,
   changedThreadItemsFrom,
+  hasNewOutputBelowFold,
   indexedToolPosition,
   itemsFromMessages,
   lastAssistantText,
@@ -1459,4 +1462,26 @@ test('removing a superseded tool placeholder breaks threadItemsChanges lineage i
     }
   }
   resetStreamState()
+})
+
+test('hasNewOutputBelowFold flags live streaming deltas and new assistant/tool items while ignoring user sends and idle state', () => {
+  const u1 = { kind: 'user' as const, id: 'u1', text: 'hi', timestamp: 1 }
+  const a1 = { kind: 'assistant' as const, id: 'a1', blocks: [{ type: 'text' as const, text: 'he' }], streaming: true, timestamp: 2 }
+  const a1Delta = { ...a1, blocks: [{ type: 'text' as const, text: 'hello' }] }
+  const t1 = { kind: 'tool' as const, id: 't1', toolCallId: 'c1', name: 'bash', args: {}, status: 'running' as const, timestamp: 3 }
+  const u2 = { kind: 'user' as const, id: 'u2', text: 'next', timestamp: 4 }
+
+  assert.equal(hasNewOutputBelowFold([], [u1], false), false, 'initial hydration is not unread output')
+  assert.equal(hasNewOutputBelowFold([u1, a1], [u1, a1], true), false, 'same array reference has no new output')
+  assert.equal(hasNewOutputBelowFold([u1, a1], [u1, a1Delta], true), true, 'streaming delta on tail assistant triggers cue')
+  assert.equal(hasNewOutputBelowFold([u1, a1], [u1, a1, t1], true), true, 'new tool item below fold triggers cue')
+  assert.equal(hasNewOutputBelowFold([u1, a1], [u1, a1, u2], false), false, 'user prompt snaps to bottom instead of showing cue')
+})
+
+test('Thread.tsx surfaces a localized new-output cue on the jump-to-latest control', () => {
+  const src = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/Thread.tsx'), 'utf8')
+  assert.match(src, /hasNewOutputBelowFold\(previousItems, items, runOpen\)/)
+  assert.match(src, /data-new-output=\{hasNewOutput \|\| undefined\}/)
+  assert.match(src, /t\('New output'\)/)
+  assert.match(src, /t\('Scroll to new output'\)/)
 })

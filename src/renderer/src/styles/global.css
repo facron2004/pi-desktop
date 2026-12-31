@@ -2977,9 +2977,36 @@ transition: background var(--dur-fast) var(--ease);
   transform: translateY(-2px);
 }
 
-.scroll-jump[data-running='true']:not(:hover, :focus-visible) .scroll-jump__arrow,
+.scroll-jump[data-running='true']:not([data-new-output='true']):not(:hover, :focus-visible) .scroll-jump__arrow,
 .scroll-jump:is(:hover, :focus-visible) .scroll-jump__activity {
   display: none;
+}
+
+.scroll-jump[data-new-output='true'] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-1);
+  width: auto;
+  padding: 0 var(--sp-3);
+  border-radius: var(--r-full);
+  border-color: var(--accent-line);
+  color: var(--text);
+}
+
+.scroll-jump__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: 0 0 auto;
+}
+
+.scroll-jump__label {
+  font-size: var(--text-xs);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
 }
 
 /* A picture the reader sent is shown as the picture, not as a mark: the bubble

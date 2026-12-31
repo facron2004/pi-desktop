@@ -2,7 +2,7 @@ import { memo, useCallback, useContext, useDeferredValue, useEffect, useId, useL
 import { ArrowDown, ArrowUp, Check, ChevronDown, ChevronRight, ChevronUp, Copy, Database, Ellipsis, GitFork, List, Search, X } from 'lucide-react'
 import { useAppStore } from '../store/useAppStore'
 import { useConversationScope, useSessionViewSlice } from '../lib/conversation-scope'
-import type { AssistantItem, UserItem } from '../lib/thread'
+import { hasNewOutputBelowFold, type AssistantItem, type UserItem } from '../lib/thread'
 import type { Turn } from '../lib/turns'
 import { buildTurns, changedTurnsFrom, forkPrompts, hasReplyText, isGoalTurn, orphanToolsForTurn, replyMarkdownOf, roundMetadataForTurns, runWorksInTurn, usageForTurn, userMetadataForTurns } from '../lib/turns'
 import { MAX_SEARCH_QUERY_LENGTH } from '@shared/types'
@@ -405,6 +405,7 @@ export const Thread = memo(function Thread() {
     previousErrorRef.current = error
   }
   const [atBottom, setAtBottom] = useState(true)
+  const [hasNewOutput, setHasNewOutput] = useState(false)
   const [atTop, setAtTop] = useState(true)
   /**
    * The prompt the in-place editor is open on, if any.
@@ -878,6 +879,14 @@ export const Thread = memo(function Thread() {
       return
     }
 
+    if (
+      !stickRef.current &&
+      itemsChanged &&
+      hasNewOutputBelowFold(previousItems, items, runOpen)
+    ) {
+      setHasNewOutput(true)
+    }
+
     const shouldFollow =
       stickRef.current &&
       (itemsChanged || submitChanged || runOpenChanged || settledChanged || errorChanged) &&
@@ -1239,10 +1248,19 @@ export const Thread = memo(function Thread() {
     return () => window.removeEventListener(JUMP_MAIN_TURN_EVENT, onJumpMainTurn)
   }, [jumpToTurn, isMainSurface])
 
+  useEffect(() => {
+    if (atBottom) setHasNewOutput(false)
+  }, [atBottom])
+
+  useEffect(() => {
+    setHasNewOutput(false)
+  }, [sessionKey])
+
   const scrollToBottom = () => {
     const node = scrollRef.current
     if (!node) return
     stickRef.current = true
+    setHasNewOutput(false)
     const live = isStreamingRef.current || activeRevealsRef.current.size > 0
     node.scrollTo({ top: node.scrollHeight, behavior: live ? 'instant' : scrollBehavior() })
     previousScrollTopRef.current = node.scrollTop
@@ -1750,12 +1768,23 @@ export const Thread = memo(function Thread() {
               type="button"
               className="scroll-jump"
               data-running={runOpen || undefined}
+              data-new-output={hasNewOutput || undefined}
               onClick={scrollToBottom}
-              title={t('Scroll to the latest')}
-              aria-label={t('Scroll to the latest')}
+              title={hasNewOutput ? t('Scroll to new output') : t('Scroll to the latest')}
+              aria-label={hasNewOutput ? t('Scroll to new output') : t('Scroll to the latest')}
             >
-              {runOpen ? <Ellipsis className="scroll-jump__activity" size={15} aria-hidden="true" /> : null}
-              <ArrowDown className="scroll-jump__arrow" size={15} aria-hidden="true" />
+              {hasNewOutput ? (
+                <>
+                  <span className="scroll-jump__dot" aria-hidden="true" />
+                  <span className="scroll-jump__label">{t('New output')}</span>
+                  <ArrowDown className="scroll-jump__arrow" size={14} aria-hidden="true" />
+                </>
+              ) : (
+                <>
+                  {runOpen ? <Ellipsis className="scroll-jump__activity" size={15} aria-hidden="true" /> : null}
+                  <ArrowDown className="scroll-jump__arrow" size={15} aria-hidden="true" />
+                </>
+              )}
             </button>
           ) : null}
         </div>
