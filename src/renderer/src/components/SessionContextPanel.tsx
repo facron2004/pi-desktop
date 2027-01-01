@@ -226,7 +226,6 @@ export function ContextList({ snapshot, breakdown, used }: {
                   event.preventDefault()
                   event.stopPropagation()
                   setQuery('')
-                  return
                 }
                 if (event.key === 'ArrowDown' || event.key === 'Enter' || event.key === 'ArrowUp') {
                   const rows = messagesRef.current?.querySelectorAll<HTMLElement>('.context-row__actions > button:first-child')

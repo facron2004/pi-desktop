@@ -200,9 +200,7 @@ export function ModelsSettings() {
       </header>
       <div className="provider-workbench">
         <div
-          className="provider-rail"
-          role="group"
-          aria-label={t('Providers')}
+          className="provider-rail" role="group" aria-label={t('Providers')}
           onKeyDown={(event: KeyboardEvent<HTMLDivElement>) => {
             if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
             const target =
