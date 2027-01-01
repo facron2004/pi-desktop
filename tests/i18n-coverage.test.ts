@@ -77,6 +77,31 @@ test('every literal UI string has a Chinese translation', () => {
   assert.equal(missing.size, 0, `UI strings with no Chinese translation:\n${report}`)
 })
 
+test('a raw JSX text node is a label the reader can read', () => {
+  // A text node that never goes through t() has no key, so the literal scan
+  // above cannot see it — the Feishu credentials and the provider editor's
+  // Base URL shipped that way, English labels beside translated siblings.
+  // A raw node that is a sentence (uppercase start, spaces, lowercase
+  // letters) is always wrong: it renders English whatever the map holds, so
+  // the fix is t() around it, not a map entry beside it. Code words, paths
+  // and single terms stay out of this scan by shape (`true` and `sk-…` have
+  // no space-separated words). A name that must stay raw in both languages
+  // joins the allowlist with a reason.
+  const RAW_TEXT_ALLOWLIST = new Set<string>([])
+  const raw: string[] = []
+  const node = />([A-Z][A-Za-z0-9' ,.:;!?()&/…-]{2,})</g
+  for (const file of sourceFiles(renderer)) {
+    if (!file.endsWith('.tsx')) continue
+    for (const match of readFileSync(file, 'utf8').matchAll(node)) {
+      const text = match[1]!.trim()
+      if (!/[a-z]{2}/.test(text) || !text.includes(' ')) continue
+      if (RAW_TEXT_ALLOWLIST.has(text)) continue
+      raw.push(`${path.relative(renderer, file)}: ${text}`)
+    }
+  }
+  assert.deepEqual(raw, [], `JSX text nodes that never reach the translator:\n  ${raw.join('\n  ')}`)
+})
+
 /**
  * The shortcuts table renders as `t(entry.label)` and `t(entry.group)`, so the
  * literal scan above cannot see a row: a label renamed without its map entry

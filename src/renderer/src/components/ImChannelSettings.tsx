@@ -1166,11 +1166,11 @@ function ConnectionDetails({
       {status.kind === 'feishu' ? (
         <>
           <label className="im-bot-field">
-            <span className="im-bot-row__title">App ID</span>
+            <span className="im-bot-row__title">{t('App ID')}</span>
             <input className="input" value={appId} onChange={(event) => setAppId(event.target.value)} />
           </label>
           <label className="im-bot-field">
-            <span className="im-bot-row__title">App Secret</span>
+            <span className="im-bot-row__title">{t('App Secret')}</span>
             <input
               className="input"
               type="password"

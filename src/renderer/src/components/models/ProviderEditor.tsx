@@ -150,7 +150,7 @@ export function ProviderEditor({ controller, onCancel }: {
                   />
                 </div>
               </div>
-              <label className="field"><span className="field__label">Base URL</span>
+              <label className="field"><span className="field__label">{t('Base URL')}</span>
                 <input className="input" type="url" required={!draft.external} value={draft.baseUrl} disabled={locked}
                   placeholder="https://api.example.com/v1" spellCheck={false}
                   onChange={event => change({ baseUrl: event.target.value })} />
@@ -211,7 +211,7 @@ export function ProviderEditor({ controller, onCancel }: {
                     onChange={value => change({ api: value as ProviderApi })}
                   />
                 </div>
-                <label className="field"><span className="field__label">Base URL</span>
+                <label className="field"><span className="field__label">{t('Base URL')}</span>
                   <input className="input" value={draft.baseUrl} disabled={locked}
                     placeholder="https://api.example.com/v1" spellCheck={false}
                     onChange={event => change({ baseUrl: event.target.value })} />
