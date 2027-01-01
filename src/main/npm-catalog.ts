@@ -210,46 +210,97 @@ function inKind(entry: MarketplaceEntry, kind: MarketplaceKind): boolean {
   return entry.tags.includes('extension') || entry.tags.includes('package')
 }
 
-function matchesQuery(entry: MarketplaceEntry, tokens: string[]): boolean {
-  if (tokens.length === 0) return true
-  const haystack = [
-    entry.name,
-    entry.description,
-    entry.repo,
-    entry.author ?? '',
-    entry.category,
-    ...entry.topics,
-    ...entry.tags
-  ]
-    .join('\n')
-    .toLowerCase()
-  return tokens.every((token) => haystack.includes(token))
+interface PreparedCatalog {
+  length: number
+  byKind: Partial<Record<MarketplaceKind, MarketplaceEntry[]>>
+  sorted: Map<string, MarketplaceEntry[]>
+  updatedAtMs: WeakMap<MarketplaceEntry, number>
+  haystacks: WeakMap<MarketplaceEntry, string>
 }
 
-function sortEntries(entries: MarketplaceEntry[], sort: MarketplaceSort): MarketplaceEntry[] {
-  const sorted = [...entries]
+const preparedCatalogs = new WeakMap<MarketplaceEntry[], PreparedCatalog>()
+
+function getPreparedCatalog(entries: MarketplaceEntry[]): PreparedCatalog {
+  const cached = preparedCatalogs.get(entries)
+  if (cached && cached.length === entries.length) return cached
+  const prepared: PreparedCatalog = {
+    length: entries.length,
+    byKind: {},
+    sorted: new Map(),
+    updatedAtMs: new WeakMap(),
+    haystacks: new WeakMap()
+  }
+  preparedCatalogs.set(entries, prepared)
+  return prepared
+}
+
+function getUpdatedAtMs(prepared: PreparedCatalog, entry: MarketplaceEntry): number {
+  let ms = prepared.updatedAtMs.get(entry)
+  if (ms === undefined) {
+    ms = Date.parse(entry.updatedAt) || 0
+    prepared.updatedAtMs.set(entry, ms)
+  }
+  return ms
+}
+
+function getHaystack(prepared: PreparedCatalog, entry: MarketplaceEntry): string {
+  let haystack = prepared.haystacks.get(entry)
+  if (haystack === undefined) {
+    haystack = [
+      entry.name,
+      entry.description,
+      entry.repo,
+      entry.author ?? '',
+      entry.category,
+      ...entry.topics,
+      ...entry.tags
+    ]
+      .join('\n')
+      .toLowerCase()
+    prepared.haystacks.set(entry, haystack)
+  }
+  return haystack
+}
+
+function getSortedKindEntries(
+  prepared: PreparedCatalog,
+  entries: MarketplaceEntry[],
+  kind: MarketplaceKind,
+  sort: MarketplaceSort
+): MarketplaceEntry[] {
+  const cacheKey = `${kind}:${sort}`
+  const cached = prepared.sorted.get(cacheKey)
+  if (cached) return cached
+
+  let kindEntries = prepared.byKind[kind]
+  if (!kindEntries) {
+    kindEntries = entries.filter((entry) => inKind(entry, kind))
+    prepared.byKind[kind] = kindEntries
+  }
+
+  const sorted = [...kindEntries]
   if (sort === 'name') {
     sorted.sort((left, right) => collator.compare(left.name, right.name))
-    return sorted
-  }
-  if (sort === 'updated') {
+  } else if (sort === 'updated') {
+    // Parse each entry's timestamp once in O(n) instead of calling Date.parse
+    // O(n log n) times inside Array.prototype.sort.
+    for (const entry of sorted) getUpdatedAtMs(prepared, entry)
     sorted.sort(
       (left, right) =>
-        (Date.parse(right.updatedAt) || 0) - (Date.parse(left.updatedAt) || 0) ||
+        (prepared.updatedAtMs.get(right) ?? 0) - (prepared.updatedAtMs.get(left) ?? 0) ||
         collator.compare(left.name, right.name)
     )
-    return sorted
-  }
-  if (sort === 'stars') {
+  } else if (sort === 'stars') {
     sorted.sort(
       (left, right) => right.stars - left.stars || collator.compare(left.name, right.name)
     )
-    return sorted
+  } else {
+    sorted.sort(
+      (left, right) =>
+        (right.downloads ?? 0) - (left.downloads ?? 0) || collator.compare(left.name, right.name)
+    )
   }
-  sorted.sort(
-    (left, right) =>
-      (right.downloads ?? 0) - (left.downloads ?? 0) || collator.compare(left.name, right.name)
-  )
+  prepared.sorted.set(cacheKey, sorted)
   return sorted
 }
 
@@ -259,25 +310,33 @@ export function queryCatalog(
   query: PiCatalogQuery = {}
 ): PiCatalogPage {
   const kind = query.kind ?? 'plugin'
+  const sort = query.sort ?? 'downloads'
   const page = Math.max(1, Math.floor(query.page ?? 1))
   const tokens = (query.query ?? '')
     .trim()
     .toLowerCase()
     .split(/\s+/)
     .filter(Boolean)
-  const filtered = entries.filter(
-    (entry) => inKind(entry, kind) && matchesQuery(entry, tokens)
-  )
-  const sorted = sortEntries(filtered, query.sort ?? 'downloads')
+  const prepared = getPreparedCatalog(entries)
+  const sortedKind = getSortedKindEntries(prepared, entries, kind, sort)
+  // Filtering an already-sorted array preserves the exact sort order without
+  // re-sorting or invoking Intl.Collator on every search keystroke.
+  const matched =
+    tokens.length === 0
+      ? sortedKind
+      : sortedKind.filter((entry) => {
+          const haystack = getHaystack(prepared, entry)
+          return tokens.every((token) => haystack.includes(token))
+        })
   const start = (page - 1) * PAGE_SIZE
   // A package that declares both an extension and a skill is listed on both
   // tabs; on the Skills tab the card is a skill, and its Use action should say
   // so. The page's copy carries the kind the reader is looking at.
   return {
-    entries: sorted.slice(start, start + PAGE_SIZE).map((entry) =>
+    entries: matched.slice(start, start + PAGE_SIZE).map((entry) =>
       entry.kind === kind ? entry : { ...entry, kind }
     ),
-    total: sorted.length,
+    total: matched.length,
     page,
     pageSize: PAGE_SIZE
   }

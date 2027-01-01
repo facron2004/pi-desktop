@@ -11,7 +11,7 @@ import {
 import { readdir, readFile, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { MemoryEntry, MemoryKind, MemoryScope, MemoryState } from '@shared/types'
-import { canonicalSessionFile } from '../pi/session-file'
+import { canonicalChildPath, canonicalSessionFile } from '../pi/session-file'
 import { properLockfile } from '../proper-lockfile'
 import { redactSecrets } from './redact'
 
@@ -686,7 +686,19 @@ export class MemoryStore {
       // Update the projections first so a blocked file leaves the entry
       // available to retry.
       writeTextAtomic(this.summaryFile, renderMemorySummary(remaining))
-      for (const source of rolloutSources) await this.updateRolloutAfterRemoval(source, remaining)
+      if (rolloutSources.length > 0) {
+        const bySource = new Map<string, MemoryEntry[]>()
+        for (const entry of remaining) {
+          if (!entry.source) continue
+          const key = canonicalSessionFile(entry.source)
+          const list = bySource.get(key)
+          if (list) list.push(entry)
+          else bySource.set(key, [entry])
+        }
+        for (const source of rolloutSources) {
+          await this.updateRolloutAfterRemoval(source, bySource.get(canonicalSessionFile(source)) ?? [])
+        }
+      }
       // A removal deletes notes behind the counter's back; the next write lists
       // the folder once to re-seed it.
       this.rolloutBytes = -1
@@ -698,7 +710,6 @@ export class MemoryStore {
 
   private async rolloutSourcesForRemoval(removed: MemoryEntry): Promise<string[]> {
     const sources = removed.source ? [removed.source] : []
-    const latestNote = removed.source && canonicalSessionFile(this.rolloutSummaryPath(removed.source))
     const project = memoryPathKey(removed.projectPath)
     const entryPrefix = `- [${removed.scope}/${removed.kind}] `
     const removedText = normalizeText(removed.text)
@@ -712,23 +723,33 @@ export class MemoryStore {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return sources
       throw error
     }
+    // Resolve the rollout directory once so every regular .md note inside it
+    // can be keyed without per-file synchronous lstat/realpath syscalls.
+    const canonicalRolloutDir = canonicalSessionFile(this.rolloutDir)
+    const latestNote = removed.source
+      ? canonicalChildPath(canonicalRolloutDir, path.basename(this.rolloutSummaryPath(removed.source)))
+      : undefined
+    const candidates: Array<{ file: string; fileKey: string }> = []
     for (const note of dirEntries) {
       if (!note.isFile() || !note.name.endsWith('.md')) continue
       const file = path.join(this.rolloutDir, note.name)
-      const fileKey = canonicalSessionFile(file)
+      const fileKey = canonicalChildPath(canonicalRolloutDir, note.name)
       if (fileKey === latestNote) continue
+      candidates.push({ file, fileKey })
+    }
+    const matches = await mapWithConcurrency(candidates, ROLLOUT_IO_CONCURRENCY, async ({ file, fileKey }): Promise<string | null> => {
       let content: string
       try {
         content = await readFile(file, 'utf8')
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
         throw error
       }
       const header = /^# Session memory\n\n- session: ([^\n]+)\n- cwd: ([^\n]*)\n- learned_at: [^\n]+\n\n/.exec(content)
-      if (!header) continue
+      if (!header) return null
       const [, source, cwd] = header
-      if (!source || canonicalSessionFile(this.rolloutSummaryPath(source)) !== fileKey) continue
-      if (removed.scope === 'project' && memoryPathKey(cwd) !== project) continue
+      if (!source || canonicalChildPath(canonicalRolloutDir, path.basename(this.rolloutSummaryPath(source))) !== fileKey) return null
+      if (removed.scope === 'project' && memoryPathKey(cwd) !== project) return null
 
       const body = content.slice(header[0].length)
       const output = /\n## Model output\n([\s\S]*)$/.exec(body)
@@ -738,16 +759,18 @@ export class MemoryStore {
       )
       const raw = output?.[1]
       if (hasEntry || (raw && removedText && ` ${normalizeText(raw)} `.includes(` ${removedText} `))) {
-        sources.push(source)
+        return source
       }
+      return null
+    })
+    for (const source of matches) {
+      if (source) sources.push(source)
     }
     return sources
   }
 
-  private async updateRolloutAfterRemoval(sessionFile: string, remaining: MemoryEntry[]): Promise<void> {
+  private async updateRolloutAfterRemoval(sessionFile: string, candidates: MemoryEntry[]): Promise<void> {
     const file = this.rolloutSummaryPath(sessionFile)
-    const source = canonicalSessionFile(sessionFile)
-    const candidates = remaining.filter(entry => entry.source && canonicalSessionFile(entry.source) === source)
     if (!candidates.length) {
       await rm(file, { force: true })
       return
@@ -1157,33 +1180,36 @@ export class MemoryStore {
     try {
       const entries = (await readdir(this.rolloutDir, { withFileTypes: true }))
         .filter((entry) => entry.isFile() && entry.name.endsWith('.md'))
-      const notes = await Promise.all(
-        entries.map(async (entry) => {
-          const file = path.join(this.rolloutDir, entry.name)
-          try {
-            const stats = await stat(file)
-            return { file, mtimeMs: stats.mtimeMs, size: stats.size }
-          } catch {
-            // The entry vanished between listing and stat: it is already gone.
-            return { file, mtimeMs: 0, size: 0 }
-          }
-        })
-      )
+      const notes = await mapWithConcurrency(entries, ROLLOUT_IO_CONCURRENCY, async (entry) => {
+        const file = path.join(this.rolloutDir, entry.name)
+        try {
+          const stats = await stat(file)
+          return { file, mtimeMs: stats.mtimeMs, size: stats.size }
+        } catch {
+          // The entry vanished between listing and stat: it is already gone.
+          return { file, mtimeMs: 0, size: 0 }
+        }
+      })
       const doomed = new Set(selectRolloutNotesToPrune(notes))
       let keptBytes = 0
-      let removedAll = true
+      const doomedFiles: string[] = []
       for (const note of notes) {
         if (!doomed.has(note.file)) {
           keptBytes += note.size
-          continue
-        }
-        try {
-          await rm(note.file, { force: true })
-        } catch {
-          /* a note another reader still has open is pruned next time */
-          removedAll = false
+        } else {
+          doomedFiles.push(note.file)
         }
       }
+      const removedFlags = await mapWithConcurrency(doomedFiles, ROLLOUT_IO_CONCURRENCY, async (file): Promise<boolean> => {
+        try {
+          await rm(file, { force: true })
+          return true
+        } catch {
+          /* a note another reader still has open is pruned next time */
+          return false
+        }
+      })
+      const removedAll = removedFlags.every(Boolean)
       // Seeded here rather than only when already known: this is the write that
       // counts the folder, including the one that seeds it. A removal that
       // failed leaves the total unknown, so the next write lists again.
@@ -1270,6 +1296,28 @@ export class MemoryStore {
       lastError
     }
   }
+}
+
+const ROLLOUT_IO_CONCURRENCY = 16
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  if (items.length === 0) return []
+  const results = new Array<R>(items.length)
+  let cursor = 0
+  const count = Math.min(concurrency, items.length)
+  await Promise.all(
+    Array.from({ length: count }, async () => {
+      while (cursor < items.length) {
+        const index = cursor++
+        results[index] = await worker(items[index], index)
+      }
+    })
+  )
+  return results
 }
 
 function statSafe(file: string): MemorySessionRevision | undefined {

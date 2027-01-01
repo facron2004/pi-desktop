@@ -14,7 +14,7 @@ import { searchWorkspaceText } from './text-search'
 import { contextMessageRecords, contextSnapshot } from './session-context'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, type Dirent, type Stats } from 'node:fs'
-import { lstat, mkdtemp, open, opendir, readlink, realpath, rename, rmdir, stat, unlink, writeFile, type FileHandle } from 'node:fs/promises'
+import { lstat, mkdtemp, open, readdir, readlink, realpath, rename, rmdir, stat, unlink, writeFile, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
 import type {
   AgentMessage,
@@ -231,14 +231,13 @@ import {
   contextFileStamp,
   readSavedContext,
   readSavedContextSnapshot,
-  readSessionConversation,
+  readHydratedSessionConversation,
   readToolOutputs,
   resolveSessionRoot,
   resolveSessionRoots,
   resolveSessionFilePath,
   type SessionListDelta,
   searchSessions,
-  truncateHydratedToolOutputs,
   warmRemainingSessionSearchIndexes,
   warmSessionSearchIndexes
 } from './sessions'
@@ -3037,7 +3036,7 @@ export function registerIpc(context: IpcContext): void {
             if (current.target !== opened.target || await contextFileStamp(current.handle) !== stamp) {
               throw new Error('Session changed')
             }
-            const saved = await readSavedContext(current.target, current.handle)
+            const saved = await readSavedContext(current.target, current.handle, { stripImageData: true })
             if (await contextFileStamp(current.handle) !== stamp) throw new Error('Session changed')
             return contextMessageRecords(snapshot, saved.messages)
           } finally {
@@ -3113,7 +3112,10 @@ export function registerIpc(context: IpcContext): void {
     }
     entry.promise = (async () => {
       try {
-        const result = await readSessionConversation(opened.target, opened.handle, {
+        // The transcript shows a tool's output only when the reader opens the
+        // row, and it is most of the bytes: the bridge carries a preview and the
+        // row fetches the rest (`sessions:toolOutputs`).
+        return await readHydratedSessionConversation(opened.target, opened.handle, {
           shouldStop: () => {
             if (entry.aborted) return true
             for (const check of entry.supersededChecks) {
@@ -3126,17 +3128,6 @@ export function registerIpc(context: IpcContext): void {
             return true
           }
         })
-        // The transcript shows a tool's output only when the reader opens the
-        // row, and it is most of the bytes: the bridge carries a preview and the
-        // row fetches the rest (`sessions:toolOutput`).
-        const hydrated = truncateHydratedToolOutputs(result.messages)
-        return {
-          messages: hydrated.messages,
-          ...(result.originalSession ? { originalSession: true as const } : {}),
-          historyTruncated: result.historyTruncated,
-          ...(result.taskMode ? { taskMode: result.taskMode } : {}),
-          ...(hydrated.truncated.length > 0 ? { toolOutputsTruncated: hydrated.truncated } : {})
-        }
       } finally {
         if (inflightHydrations.get(cacheKey) === entry) {
           inflightHydrations.delete(cacheKey)
@@ -3469,8 +3460,11 @@ export function registerIpc(context: IpcContext): void {
     let scannedEntries = 0
     let truncated = false
     try {
-      const directory = await opendir(target)
-      for await (const entry of directory) {
+      // One readdir reads the whole directory in a single request, where
+      // opendir asks again for every entry. The scan bound is applied to the
+      // same leading entries opendir would have stopped after.
+      const entries = await readdir(target, { withFileTypes: true })
+      for (const entry of entries) {
         if (scannedEntries >= MAX_DIRECTORY_SCAN_ENTRIES) {
           truncated = true
           break

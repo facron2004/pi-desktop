@@ -132,7 +132,7 @@ export async function extractFromSession(
     } else if (deps.readMessages) {
       messages = await deps.readMessages(sessionFile)
     } else if (opened) {
-      const conversation = await readSessionConversation(opened.target, opened.handle)
+      const conversation = await readSessionConversation(opened.target, opened.handle, { stripImageData: true })
       messages = conversation.messages
       externalContext = conversation.externalContext
       contextChecked = conversation.contextChecked

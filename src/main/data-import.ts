@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto'
-import { mkdir, lstat, open, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, lstat, open, readFile, readdir, rename, rm, stat, writeFile, type FileHandle } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type {
@@ -328,94 +328,130 @@ async function isDirectory(target: string): Promise<boolean> {
 // Discovery
 // ---------------------------------------------------------------------------
 
-async function listClaudeSessions(root: string): Promise<ScanFile[]> {
+const SCAN_CONCURRENCY = 16
+const STAT_BATCH_SIZE = 512
+
+interface CandidateScanFile {
+  id: string
+  file: string
+}
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  if (items.length === 0) return []
+  const results = new Array<R>(items.length)
+  let cursor = 0
+  const count = Math.min(concurrency, items.length)
+  await Promise.all(
+    Array.from({ length: count }, async () => {
+      while (cursor < items.length) {
+        const index = cursor++
+        results[index] = await worker(items[index], index)
+      }
+    })
+  )
+  return results
+}
+
+async function statScanCandidates(candidates: readonly CandidateScanFile[]): Promise<ScanFile[]> {
   const files: ScanFile[] = []
+  for (let offset = 0; offset < candidates.length && files.length < MAX_SCANNED_SESSIONS; offset += STAT_BATCH_SIZE) {
+    const batch = candidates.slice(offset, offset + STAT_BATCH_SIZE)
+    const results = await mapWithConcurrency(batch, SCAN_CONCURRENCY, async (candidate): Promise<ScanFile | null> => {
+      try {
+        const stats = await lstat(candidate.file)
+        if (!stats.isFile() || stats.size === 0) return null
+        return {
+          id: candidate.id,
+          file: candidate.file,
+          bytes: stats.size,
+          modifiedAt: stats.mtimeMs
+        }
+      } catch {
+        return null
+      }
+    })
+    for (const item of results) {
+      if (!item) continue
+      files.push(item)
+      if (files.length >= MAX_SCANNED_SESSIONS) break
+    }
+  }
+  return files
+}
+
+async function listClaudeSessions(root: string): Promise<ScanFile[]> {
   let projects
   try {
     projects = await readdir(root, { withFileTypes: true })
   } catch {
-    return files
+    return []
   }
-  for (const project of projects) {
-    if (files.length >= MAX_SCANNED_SESSIONS) break
-    if (!project.isDirectory() || project.isSymbolicLink()) continue
-    const projectDir = path.join(root, project.name)
+  const projectDirs = projects
+    .filter((project) => project.isDirectory() && !project.isSymbolicLink())
+    .map((project) => path.join(root, project.name))
+
+  const perProject = await mapWithConcurrency(projectDirs, SCAN_CONCURRENCY, async (projectDir): Promise<CandidateScanFile[]> => {
     let entries
     try {
       entries = await readdir(projectDir, { withFileTypes: true })
     } catch {
-      continue
+      return []
     }
+    const found: CandidateScanFile[] = []
     for (const entry of entries) {
-      if (files.length >= MAX_SCANNED_SESSIONS) break
       if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue
       // Subagent traffic is a separate transcript, not part of the conversation.
       if (entry.name.startsWith('agent-')) continue
-      const file = path.join(projectDir, entry.name)
-      try {
-        const stats = await lstat(file)
-        if (!stats.isFile() || stats.size === 0) continue
-        files.push({
-          id: entry.name.slice(0, -'.jsonl'.length),
-          file,
-          bytes: stats.size,
-          modifiedAt: stats.mtimeMs
-        })
-      } catch {
-        /* vanished */
-      }
+      found.push({
+        id: entry.name.slice(0, -'.jsonl'.length),
+        file: path.join(projectDir, entry.name)
+      })
     }
+    return found
+  })
+
+  const candidates: CandidateScanFile[] = []
+  for (const list of perProject) {
+    for (const item of list) candidates.push(item)
   }
-  return files
+  return statScanCandidates(candidates)
 }
 
 async function listCodexSessions(root: string): Promise<ScanFile[]> {
-  const files: ScanFile[] = []
-  const walk = async (directory: string, depth: number): Promise<void> => {
-    if (depth > 5 || files.length >= MAX_SCANNED_SESSIONS) return
+  const walk = async (directory: string, depth: number): Promise<CandidateScanFile[]> => {
+    if (depth > 5) return []
     let entries
     try {
       entries = await readdir(directory, { withFileTypes: true })
     } catch {
-      return
+      return []
     }
-    for (const entry of entries) {
-      if (files.length >= MAX_SCANNED_SESSIONS) return
-      if (entry.isSymbolicLink()) continue
+    const chunks = await mapWithConcurrency(entries, SCAN_CONCURRENCY, async (entry): Promise<CandidateScanFile[]> => {
+      if (entry.isSymbolicLink()) return []
       const full = path.join(directory, entry.name)
-      if (entry.isDirectory()) {
-        await walk(full, depth + 1)
-        continue
-      }
+      if (entry.isDirectory()) return walk(full, depth + 1)
       if (!entry.isFile() || !entry.name.startsWith('rollout-') || !entry.name.endsWith('.jsonl')) {
-        continue
+        return []
       }
-      try {
-        const stats = await lstat(full)
-        if (!stats.isFile() || stats.size === 0) continue
-        files.push({
-          id: entry.name.slice(0, -'.jsonl'.length),
-          file: full,
-          bytes: stats.size,
-          modifiedAt: stats.mtimeMs
-        })
-      } catch {
-        /* vanished */
-      }
+      return [{ id: entry.name.slice(0, -'.jsonl'.length), file: full }]
+    })
+    const candidates: CandidateScanFile[] = []
+    for (const chunk of chunks) {
+      for (const item of chunk) candidates.push(item)
     }
+    return candidates
   }
-  await walk(root, 0)
-  return files
+  const candidates = await walk(root, 0)
+  return statScanCandidates(candidates)
 }
 
-/** Read a bounded byte window without loading the rest of a 100 MB file. */
-async function readTextWindow(file: string, start: number, length: number): Promise<string> {
-  let handle
-  try {
-    handle = await open(file, 'r')
-  } catch {
-    return ''
-  }
+/** Read a bounded byte window from an open handle without loading the rest of a 100 MB file. */
+async function readHandleWindow(handle: FileHandle, start: number, length: number): Promise<string> {
+  if (length <= 0) return ''
   try {
     // A file read may answer fewer bytes than were asked for (a network drive, a
     // filter driver); the window is a range, so keep reading until it is filled
@@ -430,8 +466,6 @@ async function readTextWindow(file: string, start: number, length: number): Prom
     return buffer.subarray(0, filled).toString('utf8')
   } catch {
     return ''
-  } finally {
-    await handle.close().catch(() => {})
   }
 }
 
@@ -500,53 +534,68 @@ async function readTitleHint(
   let metadataTitle = ''
   let firstPrompt = ''
   let firstAssistant = ''
-  for (const window of windows) {
-    const text = await readTextWindow(file, window.start, window.length)
-    for (const line of text.split('\n')) {
-      if (!line.trim()) continue
-      const record = parseRecord(line)
-      if (!record) continue
-      if (source === 'claude-code') {
-        const type = typeof record.type === 'string' ? record.type : ''
-        if (type === 'custom-title' && typeof record.customTitle === 'string') {
-          metadataTitle = record.customTitle
-        } else if (type === 'ai-title' && typeof record.aiTitle === 'string') {
-          metadataTitle = record.aiTitle
-        } else if (type === 'summary' && typeof record.summary === 'string' && !metadataTitle) {
-          metadataTitle = record.summary
-        }
-        if (window.first && !firstPrompt && type === 'user' && record.isMeta !== true) {
-          firstPrompt = claudePromptText(record)
-        }
-      } else {
-        const payload = asRecord(record.payload)
-        if (!payload) continue
-        if (record.type === 'event_msg') {
-          if (payload.type === 'item_completed') {
-            const item = asRecord(payload.item)
-            if (item?.type === 'UserMessage' && !firstPrompt) {
-              firstPrompt = codexJoinText(item.content, ['text', 'input_text'])
+  let handle: FileHandle | undefined
+  try {
+    handle = await open(file, 'r')
+  } catch {
+    handle = undefined
+  }
+  if (handle) {
+    try {
+      for (const window of windows) {
+        // Codex titles never use metadataTitle; once the head window yielded a
+        // prompt, the tail window cannot change the chosen title.
+        if (!window.first && source === 'codex' && firstPrompt) break
+        const text = await readHandleWindow(handle, window.start, window.length)
+        for (const line of text.split('\n')) {
+          if (!line.trim()) continue
+          const record = parseRecord(line)
+          if (!record) continue
+          if (source === 'claude-code') {
+            const type = typeof record.type === 'string' ? record.type : ''
+            if (type === 'custom-title' && typeof record.customTitle === 'string') {
+              metadataTitle = record.customTitle
+            } else if (type === 'ai-title' && typeof record.aiTitle === 'string') {
+              metadataTitle = record.aiTitle
+            } else if (type === 'summary' && typeof record.summary === 'string' && !metadataTitle) {
+              metadataTitle = record.summary
             }
-          } else if (payload.type === 'user_message' && typeof payload.message === 'string' && !firstPrompt) {
-            firstPrompt = payload.message
+            if (window.first && !firstPrompt && type === 'user' && record.isMeta !== true) {
+              firstPrompt = claudePromptText(record)
+            }
+          } else {
+            const payload = asRecord(record.payload)
+            if (!payload) continue
+            if (record.type === 'event_msg') {
+              if (payload.type === 'item_completed') {
+                const item = asRecord(payload.item)
+                if (item?.type === 'UserMessage' && !firstPrompt) {
+                  firstPrompt = codexJoinText(item.content, ['text', 'input_text'])
+                }
+              } else if (payload.type === 'user_message' && typeof payload.message === 'string' && !firstPrompt) {
+                firstPrompt = payload.message
+              }
+            } else if (
+              record.type === 'response_item' &&
+              payload.type === 'message' &&
+              payload.role === 'user' &&
+              !firstPrompt
+            ) {
+              const text = codexJoinText(payload.content, ['input_text'])
+              if (text && !hasContextMarker(text)) firstPrompt = text
+            } else if (
+              record.type === 'response_item' &&
+              payload.type === 'message' &&
+              payload.role === 'assistant' &&
+              !firstAssistant
+            ) {
+              firstAssistant = codexJoinText(payload.content, ['output_text'])
+            }
           }
-        } else if (
-          record.type === 'response_item' &&
-          payload.type === 'message' &&
-          payload.role === 'user' &&
-          !firstPrompt
-        ) {
-          const text = codexJoinText(payload.content, ['input_text'])
-          if (text && !hasContextMarker(text)) firstPrompt = text
-        } else if (
-          record.type === 'response_item' &&
-          payload.type === 'message' &&
-          payload.role === 'assistant' &&
-          !firstAssistant
-        ) {
-          firstAssistant = codexJoinText(payload.content, ['output_text'])
         }
       }
+    } finally {
+      await handle.close().catch(() => {})
     }
   }
   const title = cleanTitle(metadataTitle || firstPrompt || firstAssistant) || fallback
@@ -1324,35 +1373,41 @@ export async function scanImportSources(paths: DataImportPaths): Promise<ImportS
   const sessions: ImportSessionInfo[] = []
   let truncated = false
 
-  for (const source of SOURCES) {
-    const root = importSourceRoot(source, paths)
-    const exists = await isDirectory(root)
-    const files = exists
-      ? source === 'claude-code'
-        ? await listClaudeSessions(root)
-        : await listCodexSessions(root)
-      : []
-    files.sort((left, right) => right.modifiedAt - left.modifiedAt)
+  const perSource = await Promise.all(
+    SOURCES.map(async (source) => {
+      const root = importSourceRoot(source, paths)
+      const exists = await isDirectory(root)
+      const files = exists
+        ? source === 'claude-code'
+          ? await listClaudeSessions(root)
+          : await listCodexSessions(root)
+        : []
+      files.sort((left, right) => right.modifiedAt - left.modifiedAt)
+      const scanned = await mapWithConcurrency(files, SCAN_CONCURRENCY, async (file, index): Promise<ScannedSession> => {
+        const key = scanKey(source, file.id)
+        const record = ledger.entries[key]
+        const isImported = Boolean(record && (await fileExists(record.target)))
+        // The title costs bounded reads; the list is capped, and the older
+        // tail only needs a stable label.
+        const title =
+          index < MAX_TITLE_HINTS
+            ? await readTitleHint(file.file, source, file.modifiedAt, file.bytes)
+            : fallbackTitle(source === 'claude-code' ? 'Claude Code' : 'Codex', file.modifiedAt)
+        return { ...file, source, title, imported: isImported }
+      })
+      return { source, root, exists, scanned }
+    })
+  )
+
+  for (const { source, root, exists, scanned } of perSource) {
     let bytes = 0
     let imported = 0
     let latestAt: number | null = null
-    const scanned: ScannedSession[] = []
-    for (const [index, file] of files.entries()) {
-      const key = scanKey(source, file.id)
-      const record = ledger.entries[key]
-      const isImported = Boolean(record && (await fileExists(record.target)))
-      // The title costs two bounded reads; the list is capped, and the older
-      // tail only needs a stable label.
-      const title =
-        index < MAX_TITLE_HINTS
-          ? await readTitleHint(file.file, source, file.modifiedAt, file.bytes)
-          : fallbackTitle(source === 'claude-code' ? 'Claude Code' : 'Codex', file.modifiedAt)
-      const entry: ScannedSession = { ...file, source, title, imported: isImported }
-      nextScan.set(key, entry)
-      scanned.push(entry)
-      bytes += file.bytes
-      latestAt = latestAt === null ? file.modifiedAt : Math.max(latestAt, file.modifiedAt)
-      if (isImported) imported += 1
+    for (const entry of scanned) {
+      nextScan.set(scanKey(source, entry.id), entry)
+      bytes += entry.bytes
+      latestAt = latestAt === null ? entry.modifiedAt : Math.max(latestAt, entry.modifiedAt)
+      if (entry.imported) imported += 1
     }
     if (scanned.length > MAX_KNOWN_SESSIONS) truncated = true
     for (const entry of scanned.slice(0, MAX_KNOWN_SESSIONS)) {

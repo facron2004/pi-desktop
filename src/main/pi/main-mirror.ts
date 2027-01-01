@@ -843,7 +843,7 @@ export class MainConversationMirror {
             coldMode = cached.mode
             coldGoal = cached.goal
           } else {
-            const read = await readSessionConversation(opened.target, opened.handle)
+            const read = await readSessionConversation(opened.target, opened.handle, { stripImageData: true })
             const parsed = parseColdMessages(read.messages)
             coldTurns = parsed.turns
             coldTools = parsed.toolById

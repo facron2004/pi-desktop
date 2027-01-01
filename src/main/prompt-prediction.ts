@@ -197,7 +197,7 @@ async function defaultReader(
   const opened = await openSessionFile(file, sessionRoots)
   if (!opened) return null
   try {
-    return await readSessionMessages(opened.target, opened.handle)
+    return await readSessionMessages(opened.target, opened.handle, { stripImageData: true })
   } finally {
     await opened.handle.close().catch(() => {})
   }

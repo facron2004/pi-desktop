@@ -149,15 +149,23 @@ async function expandSkillEntries(dir: string, entries: string[]): Promise<strin
         continue
       }
       if (!info.isDirectory()) continue
-      const children = await readdir(resolved, { withFileTypes: true })
-      for (const child of children) {
-        if (!child.isDirectory() || child.isSymbolicLink()) continue
-        try {
-          const skill = await lstat(path.join(resolved, child.name, 'SKILL.md'))
-          if (skill.isFile()) names.push(child.name)
-        } catch {
-          /* not a skill folder */
-        }
+      const children = (await readdir(resolved, { withFileTypes: true })).filter(
+        (child) => child.isDirectory() && !child.isSymbolicLink()
+      )
+      const matched = await Promise.all(
+        children.map(async (child) => {
+          try {
+            const skill = await lstat(path.join(resolved, child.name, 'SKILL.md'))
+            return skill.isFile() ? child.name : null
+          } catch {
+            /* not a skill folder */
+            return null
+          }
+        })
+      )
+      for (const name of matched) {
+        if (!name) continue
+        names.push(name)
         if (names.length >= MAX_DECLARED_SKILLS) return names
       }
     } catch {
@@ -266,16 +274,104 @@ function readCli(pi: Record<string, unknown> | null): MarketplaceLocalCli | unde
   return cli
 }
 
-async function readManifest(dir: string): Promise<Record<string, unknown> | null> {
+interface LoadedManifest {
+  manifest: Record<string, unknown>
+  mtimeMs: number
+}
+
+async function readManifest(dir: string): Promise<LoadedManifest | null> {
   const file = path.join(dir, 'package.json')
   try {
     const info = await lstat(file)
     if (!info.isFile() || info.size <= 0 || info.size > MAX_MANIFEST_BYTES) return null
     const parsed: unknown = JSON.parse(await readFile(file, 'utf8'))
-    return isRecord(parsed) ? parsed : null
+    return isRecord(parsed) ? { manifest: parsed, mtimeMs: info.mtimeMs } : null
   } catch {
     return null
   }
+}
+
+async function loadLocalPackage(root: string, folder: string): Promise<LocalPackage | null> {
+  const dir = path.join(root, folder)
+  const loaded = await readManifest(dir)
+  if (!loaded) return null
+  const { manifest, mtimeMs } = loaded
+  const name = text(manifest.name)
+  if (!name) return null
+  const pi = isRecord(manifest.pi) ? manifest.pi : null
+  const extensions = Array.isArray(pi?.extensions)
+    ? pi.extensions.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    : []
+  const skills = Array.isArray(pi?.skills)
+    ? pi.skills.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    : []
+  // A package without a `pi` manifest is not something Pi can load.
+  if (extensions.length === 0 && skills.length === 0) return null
+  const keywords = Array.isArray(manifest.keywords)
+    ? manifest.keywords.filter((item): item is string => typeof item === 'string').slice(0, 12)
+    : []
+  const updatedAt = new Date(mtimeMs).toISOString()
+  const displayName = text(manifest.displayName) || text(pi?.displayName) || name
+  const annotation = text(pi?.annotation).slice(0, 400)
+  const categoryValue = text(pi?.category).toLowerCase()
+  // No category is a card without a chip, not a shelf called "Local".
+  const category = CATEGORY_PATTERN.test(categoryValue) ? categoryValue : ''
+  // Status/requirements the package itself declares (CLI, API key, Python
+  // library…). They are badges in the details sheet, not search words.
+  const tags = Array.isArray(pi?.tags)
+    ? pi.tags
+        .filter((item): item is string => typeof item === 'string')
+        .map((item) => item.trim())
+        .filter((item) => item.length > 0 && item.length <= MAX_PACKAGE_TAG_LENGTH)
+        .slice(0, MAX_PACKAGE_TAGS)
+    : []
+  const [declaredSkills, icon, readme] = await Promise.all([
+    expandSkillEntries(dir, skills),
+    readIcon(dir, manifest),
+    readReadme(dir)
+  ])
+  const setup = readSetup(pi)
+  const cli = readCli(pi)
+  const resolvedDir = path.resolve(dir)
+  const entry: MarketplaceEntry = {
+    id: `local:${name}`,
+    // An extension, a finish step or a CLI makes a package an integration;
+    // a plain folder of skills stays on the Skills tab.
+    kind: extensions.length > 0 || setup || cli ? 'plugin' : 'skill',
+    name: displayName,
+    repo: repositoryName(manifest.repository),
+    url: '',
+    description: text(manifest.description),
+    ...(annotation ? { annotation } : {}),
+    stars: 0,
+    forks: 0,
+    language: null,
+    topics: keywords,
+    license: text(manifest.license) || null,
+    updatedAt,
+    // The package is published to npm under its own name, and that is the
+    // command the shelf prints and `pi install` runs. The folder this build
+    // ships stays the offline fallback (see `installMarketplaceEntry`), so a
+    // reader without registry access still gets the same package.
+    install: `npm:${name}`,
+    npmPackage: name,
+    localPath: resolvedDir,
+    official: true,
+    category,
+    tags,
+    source: 'local',
+    author: authorName(manifest.author),
+    version: text(manifest.version) || undefined,
+    icon,
+    packageType: 'package',
+    // The sheet's "what's inside" and README preview have no npm document to
+    // read for a local package; they come from the folder itself.
+    declares: { extensions, skills: declaredSkills },
+    readme,
+    setup,
+    cli
+  }
+  return { id: entry.id, dir: resolvedDir, entry }
 }
 
 /**
@@ -298,89 +394,8 @@ export async function listLocalPackages(root: string = localPluginsRoot()): Prom
     .sort()
     .slice(0, MAX_PACKAGES)
 
-  const packages: LocalPackage[] = []
-  for (const folder of folders) {
-    const dir = path.join(root, folder)
-    const manifest = await readManifest(dir)
-    if (!manifest) continue
-    const name = text(manifest.name)
-    if (!name) continue
-    const pi = isRecord(manifest.pi) ? manifest.pi : null
-    const extensions = Array.isArray(pi?.extensions)
-      ? pi.extensions.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
-      : []
-    const skills = Array.isArray(pi?.skills)
-      ? pi.skills.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
-      : []
-    // A package without a `pi` manifest is not something Pi can load.
-    if (extensions.length === 0 && skills.length === 0) continue
-    const keywords = Array.isArray(manifest.keywords)
-      ? manifest.keywords.filter((item): item is string => typeof item === 'string').slice(0, 12)
-      : []
-    let updatedAt = new Date().toISOString()
-    try {
-      updatedAt = new Date((await lstat(path.join(dir, 'package.json'))).mtimeMs).toISOString()
-    } catch {
-      /* keep the fallback stamp */
-    }
-    const displayName = text(manifest.displayName) || text(pi?.displayName) || name
-    const annotation = text(pi?.annotation).slice(0, 400)
-    const categoryValue = text(pi?.category).toLowerCase()
-    // No category is a card without a chip, not a shelf called "Local".
-    const category = CATEGORY_PATTERN.test(categoryValue) ? categoryValue : ''
-    // Status/requirements the package itself declares (CLI, API key, Python
-    // library…). They are badges in the details sheet, not search words.
-    const tags = Array.isArray(pi?.tags)
-      ? pi.tags
-          .filter((item): item is string => typeof item === 'string')
-          .map((item) => item.trim())
-          .filter((item) => item.length > 0 && item.length <= MAX_PACKAGE_TAG_LENGTH)
-          .slice(0, MAX_PACKAGE_TAGS)
-      : []
-    const declaredSkills = await expandSkillEntries(dir, skills)
-    const setup = readSetup(pi)
-    const cli = readCli(pi)
-    const entry: MarketplaceEntry = {
-      id: `local:${name}`,
-      // An extension, a finish step or a CLI makes a package an integration;
-      // a plain folder of skills stays on the Skills tab.
-      kind: extensions.length > 0 || setup || cli ? 'plugin' : 'skill',
-      name: displayName,
-      repo: repositoryName(manifest.repository),
-      url: '',
-      description: text(manifest.description),
-      ...(annotation ? { annotation } : {}),
-      stars: 0,
-      forks: 0,
-      language: null,
-      topics: keywords,
-      license: text(manifest.license) || null,
-      updatedAt,
-      // The package is published to npm under its own name, and that is the
-      // command the shelf prints and `pi install` runs. The folder this build
-      // ships stays the offline fallback (see `installMarketplaceEntry`), so a
-      // reader without registry access still gets the same package.
-      install: `npm:${name}`,
-      npmPackage: name,
-      localPath: path.resolve(dir),
-      official: true,
-      category,
-      tags,
-      source: 'local',
-      author: authorName(manifest.author),
-      version: text(manifest.version) || undefined,
-      icon: await readIcon(dir, manifest),
-      packageType: 'package',
-      // The sheet's "what's inside" and README preview have no npm document to
-      // read for a local package; they come from the folder itself.
-      declares: { extensions, skills: declaredSkills },
-      readme: await readReadme(dir),
-      setup,
-      cli
-    }
-    packages.push({ id: entry.id, dir: path.resolve(dir), entry })
-  }
-  return packages
+  const loaded = await Promise.all(folders.map((folder) => loadLocalPackage(root, folder)))
+  return loaded.filter((pkg): pkg is LocalPackage => pkg !== null)
 }
 
 /** The marketplace cards for the local packages, ready for the shop grid. */

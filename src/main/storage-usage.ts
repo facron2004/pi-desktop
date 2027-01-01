@@ -61,6 +61,7 @@ const FILE_STAT_CONCURRENCY = 64
 /** A tiny semaphore: run `task` now, or as soon as a slot frees up. */
 function createLimiter(size: number): <T>(task: () => Promise<T>) => Promise<T> {
   let active = 0
+  let head = 0
   const waiters: Array<() => void> = []
   return async function limited<T>(task: () => Promise<T>): Promise<T> {
     if (active < size) active += 1
@@ -76,7 +77,17 @@ function createLimiter(size: number): <T>(task: () => Promise<T>) => Promise<T> 
       return await task()
     } finally {
       active -= 1
-      waiters.shift()?.()
+      if (head < waiters.length) {
+        const next = waiters[head++]!
+        if (head === waiters.length) {
+          waiters.length = 0
+          head = 0
+        } else if (head >= 1024 && head * 2 >= waiters.length) {
+          waiters.splice(0, head)
+          head = 0
+        }
+        next()
+      }
     }
   }
 }
@@ -234,16 +245,22 @@ async function measureSessionRoot(
         continue
       }
       if (!entry.isDirectory() || entry.name === SIDE_CHAT_DIR_NAME) continue
-      let children: Dirent[]
-      try {
-        children = await readdir(full, { withFileTypes: true })
-      } catch {
-        continue
-      }
-      for (const child of children) {
-        if (child.isSymbolicLink() || !child.isFile() || !child.name.endsWith('.jsonl')) continue
-        pending.push(limitFileStat(() => addFile(path.join(full, child.name), totals, seen)))
-      }
+      pending.push(
+        (async () => {
+          let children: Dirent[]
+          try {
+            children = await readdir(full, { withFileTypes: true })
+          } catch {
+            return
+          }
+          const childPending: Promise<void>[] = []
+          for (const child of children) {
+            if (child.isSymbolicLink() || !child.isFile() || !child.name.endsWith('.jsonl')) continue
+            childPending.push(limitFileStat(() => addFile(path.join(full, child.name), totals, seen)))
+          }
+          await Promise.all(childPending)
+        })()
+      )
     }
     await Promise.all(pending)
     return
@@ -349,26 +366,27 @@ async function cliSignature(directory: string): Promise<string> {
   try {
     const root = await readdir(directory, { withFileTypes: true })
     const names = root.map((entry) => entry.name).sort()
-    const versions: string[] = []
     const installed = await readdir(path.join(directory, 'installed'), {
       withFileTypes: true
     }).catch(() => [])
-    for (const entry of installed) {
-      if (!entry.isDirectory()) continue
-      try {
-        const stats = await lstat(path.join(directory, 'installed', entry.name))
-        versions.push(`${entry.name}@${stats.mtimeMs}`)
-      } catch {
-        /* vanished between the listing and the stat */
-      }
-    }
-    let current = ''
-    try {
-      const stats = await lstat(path.join(directory, 'current.json'))
-      current = `${stats.size}@${stats.mtimeMs}`
-    } catch {
-      /* no active-version record */
-    }
+    const [versions, current] = await Promise.all([
+      Promise.all(
+        installed
+          .filter((entry) => entry.isDirectory())
+          .map(async (entry) => {
+            try {
+              const stats = await lstat(path.join(directory, 'installed', entry.name))
+              return `${entry.name}@${stats.mtimeMs}`
+            } catch {
+              /* vanished between the listing and the stat */
+              return null
+            }
+          })
+      ).then((items) => items.filter((item): item is string => item !== null)),
+      lstat(path.join(directory, 'current.json'))
+        .then((stats) => `${stats.size}@${stats.mtimeMs}`)
+        .catch(() => '')
+    ])
     // The path is part of the key: two folders can share a listing, and a test
     // profile's timestamps must not answer for the reader's own overlay.
     return JSON.stringify({ directory: path.resolve(directory), names, versions: versions.sort(), current })
@@ -412,14 +430,16 @@ export async function readStorageUsage(input: StorageUsagePaths): Promise<Storag
   // flat custom session directory) can reach the same file twice; one file is
   // one conversation on the page as it is in the sidebar.
   const seenFiles = new Set<string>()
-  for (const root of roots) {
-    const part = emptyTotals()
-    await measureSessionRoot(root, false, part, seenFiles)
-    addTotals(conversationTotals, part)
-    conversationParts.push({ path: root, bytes: part.bytes, files: part.files })
-    const side = emptyTotals()
-    await measureSessionRoot(root, true, side, seenFiles)
-    addTotals(sideTotals, side)
+  const measureSessions = async (): Promise<void> => {
+    for (const root of roots) {
+      const part = emptyTotals()
+      await measureSessionRoot(root, false, part, seenFiles)
+      addTotals(conversationTotals, part)
+      conversationParts.push({ path: root, bytes: part.bytes, files: part.files })
+      const side = emptyTotals()
+      await measureSessionRoot(root, true, side, seenFiles)
+      addTotals(sideTotals, side)
+    }
   }
 
   // The areas do not overlap and share nothing, so they are measured together:
@@ -436,33 +456,40 @@ export async function readStorageUsage(input: StorageUsagePaths): Promise<Storag
   // The CLI overlay is the long walk; reuse its last reading while the tree's
   // own signature is unchanged — in memory, then on disk for the first open
   // after a restart. Everything else is cheap enough to measure.
-  const cliKey = await cliSignature(piCliDir)
-  const cliCacheFile = path.join(userData, CLI_CACHE_FILE)
-  let cachedCli = cliKey && cliCache?.signature === cliKey ? cliCache.totals : null
-  if (!cachedCli && cliKey) {
-    cachedCli = await readPersistedCli(cliCacheFile, cliKey)
-    if (cachedCli) cliCache = { signature: cliKey, totals: cachedCli }
+  const measureCli = async (): Promise<void> => {
+    const cliKey = await cliSignature(piCliDir)
+    const cliCacheFile = path.join(userData, CLI_CACHE_FILE)
+    let cachedCli = cliKey && cliCache?.signature === cliKey ? cliCache.totals : null
+    if (!cachedCli && cliKey) {
+      cachedCli = await readPersistedCli(cliCacheFile, cliKey)
+      if (cachedCli) cliCache = { signature: cliKey, totals: cachedCli }
+    }
+    if (cachedCli) {
+      Object.assign(cli, cachedCli)
+      return
+    }
+    await walkDirectory(piCliDir, cli)
+    if (!cliKey) return
+    const totals = { ...cli }
+    cliCache = { signature: cliKey, totals }
+    await writePersistedCli(cliCacheFile, cliKey, totals)
   }
-  if (cachedCli) Object.assign(cli, cachedCli)
+
   await Promise.all([
+    measureSessions(),
     walkDirectory(path.join(userData, 'chats'), chats),
     walkDirectory(path.join(userData, 'memories'), memories),
-    walkDirectory(path.join(userData, 'session-search-index'), indexes).then(async () => {
-      for (const name of SIDECAR_FILES) await addFile(path.join(userData, name), indexes)
-    }),
+    Promise.all([
+      walkDirectory(path.join(userData, 'session-search-index'), indexes),
+      ...SIDECAR_FILES.map((name) => limitFileStat(() => addFile(path.join(userData, name), indexes)))
+    ]),
     walkDirectory(updatesDir, updates),
-    cachedCli
-      ? Promise.resolve()
-      : walkDirectory(piCliDir, cli).then(async () => {
-          if (!cliKey) return
-          const totals = { ...cli }
-          cliCache = { signature: cliKey, totals }
-          await writePersistedCli(cliCacheFile, cliKey, totals)
-        }),
+    measureCli(),
     walkDirectory(path.resolve(input.logsDir), logs),
-    walkDirectory(path.join(userData, 'cwd-gate'), state).then(async () => {
-      for (const name of STATE_FILES) await addFile(path.join(userData, name), state)
-    })
+    Promise.all([
+      walkDirectory(path.join(userData, 'cwd-gate'), state),
+      ...STATE_FILES.map((name) => limitFileStat(() => addFile(path.join(userData, name), state)))
+    ])
   ])
 
   const areas: StorageAreaReport[] = [

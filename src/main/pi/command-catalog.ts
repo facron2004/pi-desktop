@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, promises as fsp, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import type { PiCommand } from '@shared/types'
@@ -95,13 +95,6 @@ function normalizePathKey(target: string): string {
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved
 }
 
-function realPathKey(target: string): string {
-  try {
-    return normalizePathKey(realpathSync(target))
-  } catch {
-    return normalizePathKey(target)
-  }
-}
 
 function cacheKeyFor(cwd: string, customPiPath: string | undefined, trustProject: boolean): string {
   return [
@@ -120,6 +113,35 @@ function statToken(target: string): string {
   } catch {
     return '-'
   }
+}
+
+async function statTokenAsync(target: string): Promise<string> {
+  try {
+    const st = await fsp.stat(target, { bigint: true })
+    return `${st.dev}:${st.ino}:${st.mtimeNs}:${st.size}`
+  } catch {
+    return '-'
+  }
+}
+
+async function realPathAsync(target: string): Promise<string> {
+  try {
+    return await fsp.realpath(target)
+  } catch {
+    return path.resolve(target)
+  }
+}
+
+async function buildWatchedFromPathsAsync(paths: Iterable<string>): Promise<WatchedPath[]> {
+  const unique: string[] = []
+  const seen = new Set<string>()
+  for (const target of paths) {
+    const key = normalizePathKey(target)
+    if (seen.has(key)) continue
+    seen.add(key)
+    unique.push(target)
+  }
+  return Promise.all(unique.map(async (target) => ({ path: target, token: await statTokenAsync(target) })))
 }
 
 function findGitRepoRoot(startDir: string): string | null {
@@ -437,7 +459,7 @@ function compileIgnoreRule(rawLine: string, prefixPosix: string): IgnoreRule | n
 class SkillIgnoreMatcher {
   private readonly rules: IgnoreRule[] = []
 
-  addFromDir(dir: string, rootDir: string, entryNames: Set<string>, watched: Set<string>): void {
+  async addFromDirAsync(dir: string, rootDir: string, entryNames: Set<string>, watched: Set<string>): Promise<void> {
     let prefix: string | undefined
     for (const name of IGNORE_FILE_NAMES) {
       if (!entryNames.has(name)) continue
@@ -448,7 +470,7 @@ class SkillIgnoreMatcher {
         prefix = rel ? `${rel}/` : ''
       }
       try {
-        const content = readFileSync(full, 'utf8')
+        const content = await fsp.readFile(full, 'utf8')
         for (const rawLine of content.split(/\r?\n/)) {
           const rule = compileIgnoreRule(rawLine, prefix)
           if (rule) this.rules.push(rule)
@@ -495,10 +517,17 @@ function parseNpmPackageName(spec: string): string | null {
   return name || null
 }
 
-function readSettingsJson(filePath: string): { ok: true; data: Record<string, unknown> } | { ok: false } {
-  if (!existsSync(filePath)) return { ok: true, data: {} }
+async function readSettingsJsonAsync(filePath: string): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false }> {
+  let raw: string
   try {
-    const parsed = JSON.parse(readFileSync(filePath, 'utf8'))
+    raw = await fsp.readFile(filePath, 'utf8')
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code
+    if (code === 'ENOENT' || code === 'ENOTDIR') return { ok: true, data: {} }
+    return { ok: false }
+  }
+  try {
+    const parsed = JSON.parse(raw)
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { ok: false }
     return { ok: true, data: parsed as Record<string, unknown> }
   } catch {
@@ -506,80 +535,125 @@ function readSettingsJson(filePath: string): { ok: true; data: Record<string, un
   }
 }
 
+interface SkillScanEntry {
+  filePath: string
+  realKey?: string
+}
+
 interface SkillScanCandidate {
   filePath: string
+  realKey?: string
   source: string
   scope: 'project' | 'user'
   origin: 'top-level' | 'package'
   baseDir: string
 }
 
-function collectSkillEntriesFromDir(
+async function collectSkillEntriesFromDir(
   dir: string,
   mode: 'pi' | 'agents',
   watched: Set<string>,
   ignoreMatcher?: SkillIgnoreMatcher,
   rootDir = dir,
-  visitedDirs = new Set<string>()
-): { ok: true; files: string[] } | { ok: false } {
+  visitedDirs = new Set<string>(),
+  knownRealDir?: string
+): Promise<{ ok: true; files: SkillScanEntry[] } | { ok: false }> {
   watched.add(dir)
-  const dirRealKey = realPathKey(dir)
-  if (visitedDirs.has(dirRealKey)) return { ok: true, files: [] }
-  visitedDirs.add(dirRealKey)
   let dirEntries
   try {
-    dirEntries = readdirSync(dir, { withFileTypes: true })
+    dirEntries = await fsp.readdir(dir, { withFileTypes: true })
   } catch {
     return { ok: true, files: [] }
   }
-  const ig = ignoreMatcher ?? new SkillIgnoreMatcher()
-  const entryNames = new Set(dirEntries.map((entry) => entry.name))
-  if (entryNames.has('.gitignore') || entryNames.has('.ignore') || entryNames.has('.fdignore')) {
-    ig.addFromDir(dir, rootDir, entryNames, watched)
+  const realDir = knownRealDir ?? await realPathAsync(dir)
+  const dirRealKey = normalizePathKey(realDir)
+  if (visitedDirs.has(dirRealKey)) return { ok: true, files: [] }
+  visitedDirs.add(dirRealKey)
+
+  let hasIgnoreFile = false
+  for (const entry of dirEntries) {
+    if (entry.name === '.gitignore' || entry.name === '.ignore' || entry.name === '.fdignore') {
+      hasIgnoreFile = true
+      break
+    }
+  }
+  let ig = ignoreMatcher
+  if (hasIgnoreFile) {
+    const entryNames = new Set(dirEntries.map((entry) => entry.name))
+    ig = ig ?? new SkillIgnoreMatcher()
+    await ig.addFromDirAsync(dir, rootDir, entryNames, watched)
   }
 
   for (const entry of dirEntries) {
     if (entry.name !== 'SKILL.md') continue
     const fullPath = path.join(dir, entry.name)
+    const isSymlink = entry.isSymbolicLink()
     let isFile = entry.isFile()
-    if (entry.isSymbolicLink()) {
+    if (isSymlink) {
       try {
-        isFile = statSync(fullPath).isFile()
+        isFile = (await fsp.stat(fullPath)).isFile()
       } catch {
         continue
       }
     }
-    const relPosix = path.relative(rootDir, fullPath).split(path.sep).join('/')
-    if (isFile && !ig.ignores(relPosix, false)) return { ok: true, files: [fullPath] }
+    const ignored = ig ? ig.ignores(path.relative(rootDir, fullPath).split(path.sep).join('/'), false) : false
+    if (isFile && !ignored) {
+      return {
+        ok: true,
+        files: [{ filePath: fullPath, ...(isSymlink ? {} : { realKey: normalizePathKey(path.join(realDir, entry.name)) }) }]
+      }
+    }
   }
 
-  const files: string[] = []
+  type Slot = { kind: 'file'; entry: SkillScanEntry } | { kind: 'dir'; promise: Promise<{ ok: true; files: SkillScanEntry[] } | { ok: false }> }
+  const slots: Slot[] = []
   for (const entry of dirEntries) {
     if (entry.name.startsWith('.') || entry.name === 'node_modules') continue
     const fullPath = path.join(dir, entry.name)
+    const isSymlink = entry.isSymbolicLink()
     let isDir = entry.isDirectory()
     let isFile = entry.isFile()
-    if (entry.isSymbolicLink()) {
+    if (isSymlink) {
       try {
-        const st = statSync(fullPath)
+        const st = await fsp.stat(fullPath)
         isDir = st.isDirectory()
         isFile = st.isFile()
       } catch {
         continue
       }
     }
-    const relPosix = path.relative(rootDir, fullPath).split(path.sep).join('/')
     if (
       isFile &&
       entry.name.endsWith('.md') &&
-      !ig.ignores(relPosix, false) &&
       ((mode === 'pi' && dir === rootDir) || (mode === 'agents' && dir !== rootDir))
     ) {
-      files.push(fullPath)
+      const ignored = ig ? ig.ignores(path.relative(rootDir, fullPath).split(path.sep).join('/'), false) : false
+      if (!ignored) {
+        slots.push({
+          kind: 'file',
+          entry: { filePath: fullPath, ...(isSymlink ? {} : { realKey: normalizePathKey(path.join(realDir, entry.name)) }) }
+        })
+      }
       continue
     }
-    if (isDir && !ig.ignores(relPosix, true)) {
-      const sub = collectSkillEntriesFromDir(fullPath, mode, watched, ig, rootDir, visitedDirs)
+    if (isDir) {
+      const ignored = ig ? ig.ignores(path.relative(rootDir, fullPath).split(path.sep).join('/'), true) : false
+      if (!ignored) {
+        const childRealDir = isSymlink ? undefined : path.join(realDir, entry.name)
+        slots.push({
+          kind: 'dir',
+          promise: collectSkillEntriesFromDir(fullPath, mode, watched, ig, rootDir, visitedDirs, childRealDir)
+        })
+      }
+    }
+  }
+
+  const files: SkillScanEntry[] = []
+  for (const slot of slots) {
+    if (slot.kind === 'file') {
+      files.push(slot.entry)
+    } else {
+      const sub = await slot.promise
       if (!sub.ok) return sub
       for (const file of sub.files) files.push(file)
     }
@@ -729,10 +803,10 @@ function parseSkillFrontmatter(text: string): ParsedSkillFrontmatter | 'bail' | 
   return { ...(name ? { name } : {}), description }
 }
 
-function readSkillFile(filePath: string): ParsedSkillFrontmatter | 'bail' | null {
+async function readSkillFile(filePath: string): Promise<ParsedSkillFrontmatter | 'bail' | null> {
   let st
   try {
-    st = statSync(filePath, { bigint: true })
+    st = await fsp.stat(filePath, { bigint: true })
   } catch {
     return null
   }
@@ -752,7 +826,7 @@ function readSkillFile(filePath: string): ParsedSkillFrontmatter | 'bail' | null
   }
   let parsed: ParsedSkillFrontmatter | 'bail' | null
   try {
-    parsed = parseSkillFrontmatter(readFileSync(filePath, 'utf8'))
+    parsed = parseSkillFrontmatter(await fsp.readFile(filePath, 'utf8'))
   } catch {
     parsed = null
   }
@@ -771,21 +845,58 @@ function readSkillFile(filePath: string): ParsedSkillFrontmatter | 'bail' | null
   return parsed
 }
 
-function collectPackageSkillCandidates(
+interface ResolvedPackageSpec {
+  sourceStr: string
+  pkgRoot: string
+  isObjectFilter: boolean
+}
+
+async function collectPackageSkillCandidates(
   rawPackages: unknown,
   scope: 'project' | 'user',
   baseDir: string,
   watched: Set<string>,
   out: SkillScanCandidate[]
-): boolean {
+): Promise<boolean> {
   if (rawPackages === undefined) return true
   if (!Array.isArray(rawPackages)) return false
 
+  const specs: ResolvedPackageSpec[] = []
+  const seenPkgRoots = new Set<string>()
+
   for (const pkg of rawPackages) {
-    // Filtered package objects (`{ source, skills, autoload }`) have rich glob/delta
-    // semantics — let Pi's PackageManager resolve them and cache the result.
-    if (typeof pkg !== 'string') return false
-    const sourceStr = pkg.trim()
+    let sourceStr: string
+    let isObjectFilter = false
+    let skipSkills = false
+    if (typeof pkg === 'string') {
+      sourceStr = pkg.trim()
+    } else if (pkg && typeof pkg === 'object' && !Array.isArray(pkg)) {
+      // Support Pi package objects whose skill filter is unambiguous (skills: []
+      // disables package skills; skills: undefined uses default package skills;
+      // autoload: false with empty/undefined skills contributes no skills).
+      // Non-empty glob/delta filters fall back to Pi's PackageManager.
+      const obj = pkg as Record<string, unknown>
+      if (typeof obj.source !== 'string') return false
+      sourceStr = obj.source.trim()
+      if (!sourceStr) continue
+      const skillsFilter = obj.skills
+      if (obj.autoload === false) {
+        if (skillsFilter === undefined || (Array.isArray(skillsFilter) && skillsFilter.length === 0)) {
+          continue
+        }
+        return false
+      }
+      if (skillsFilter !== undefined) {
+        if (Array.isArray(skillsFilter) && skillsFilter.length === 0) {
+          skipSkills = true
+        } else {
+          return false
+        }
+      }
+      isObjectFilter = true
+    } else {
+      return false
+    }
     if (!sourceStr) continue
 
     let pkgRoot: string
@@ -799,82 +910,106 @@ function collectPackageSkillCandidates(
       pkgRoot = resolveUserPath(sourceStr, baseDir)
     }
 
-    watched.add(pkgRoot)
-    if (!existsSync(pkgRoot)) continue
-    let pkgStats
-    try {
-      pkgStats = statSync(pkgRoot)
-    } catch {
+    const rootKey = normalizePathKey(pkgRoot)
+    if (skipSkills) {
+      if (seenPkgRoots.has(rootKey)) return false
       continue
     }
-    if (!pkgStats.isDirectory()) continue
+    seenPkgRoots.add(rootKey)
+    specs.push({ sourceStr, pkgRoot, isObjectFilter })
+  }
 
-    const pkgJsonPath = path.join(pkgRoot, 'package.json')
-    watched.add(pkgJsonPath)
-    let hasManifestResources = false
-    let manifestSkills: unknown
-    if (existsSync(pkgJsonPath)) {
+  const perPkgResults = await Promise.all(
+    specs.map(async ({ sourceStr, pkgRoot, isObjectFilter }): Promise<{ ok: true; candidates: SkillScanCandidate[] } | { ok: false }> => {
+      watched.add(pkgRoot)
+      let pkgStats
       try {
-        const pkgJson = JSON.parse(readFileSync(pkgJsonPath, 'utf8')) as {
-          pi?: Record<string, unknown>
-        }
-        const manifest = pkgJson?.pi
-        if (manifest && typeof manifest === 'object' && !Array.isArray(manifest)) {
-          hasManifestResources =
-            manifest.extensions !== undefined ||
-            manifest.skills !== undefined ||
-            manifest.prompts !== undefined ||
-            manifest.themes !== undefined
-          manifestSkills = manifest.skills
-        }
+        pkgStats = await fsp.stat(pkgRoot)
       } catch {
-        return false
+        return { ok: true, candidates: [] }
       }
-    }
+      if (!pkgStats.isDirectory()) return { ok: true, candidates: [] }
 
-    if (hasManifestResources) {
-      if (manifestSkills === undefined) continue
-      if (!Array.isArray(manifestSkills)) return false
-      for (const entry of manifestSkills) {
-        if (typeof entry !== 'string' || isPattern(entry)) return false
-        const resolved = path.resolve(pkgRoot, entry)
-        watched.add(resolved)
-        if (!existsSync(resolved)) continue
+      const pkgJsonPath = path.join(pkgRoot, 'package.json')
+      watched.add(pkgJsonPath)
+      let hasManifestResources = false
+      let manifestSkills: unknown
+      let pkgJsonRaw: string | null = null
+      try {
+        pkgJsonRaw = await fsp.readFile(pkgJsonPath, 'utf8')
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code
+        if (code !== 'ENOENT' && code !== 'ENOTDIR') return { ok: false }
+      }
+      if (pkgJsonRaw !== null) {
         try {
-          const st = statSync(resolved)
-          if (st.isFile()) {
-            if (resolved.endsWith('.md')) {
-              out.push({ filePath: resolved, source: sourceStr, scope, origin: 'package', baseDir: pkgRoot })
-            }
-          } else if (st.isDirectory()) {
-            const collected = collectSkillEntriesFromDir(resolved, 'pi', watched)
-            if (!collected.ok) return false
-            for (const filePath of collected.files) {
-              out.push({ filePath, source: sourceStr, scope, origin: 'package', baseDir: pkgRoot })
-            }
+          const pkgJson = JSON.parse(pkgJsonRaw) as { pi?: Record<string, unknown> }
+          const manifest = pkgJson?.pi
+          if (manifest && typeof manifest === 'object' && !Array.isArray(manifest)) {
+            hasManifestResources =
+              manifest.extensions !== undefined ||
+              manifest.skills !== undefined ||
+              manifest.prompts !== undefined ||
+              manifest.themes !== undefined
+            manifestSkills = manifest.skills
           }
         } catch {
-          continue
+          return { ok: false }
         }
       }
-    } else {
-      const skillsDir = path.join(pkgRoot, 'skills')
-      watched.add(skillsDir)
-      if (!existsSync(skillsDir)) continue
-      const collected = collectSkillEntriesFromDir(skillsDir, 'pi', watched)
-      if (!collected.ok) return false
-      for (const filePath of collected.files) {
-        out.push({ filePath, source: sourceStr, scope, origin: 'package', baseDir: pkgRoot })
+
+      const pkgOut: SkillScanCandidate[] = []
+      // For filtered package objects with skills: undefined, Pi's collectDefaultResources
+      // falls back to convention skills/ when manifest.skills is absent.
+      if (hasManifestResources && (!isObjectFilter || manifestSkills !== undefined)) {
+        if (manifestSkills === undefined) return { ok: true, candidates: pkgOut }
+        if (!Array.isArray(manifestSkills)) return { ok: false }
+        for (const entry of manifestSkills) {
+          if (typeof entry !== 'string' || isPattern(entry)) return { ok: false }
+          const resolved = path.resolve(pkgRoot, entry)
+          watched.add(resolved)
+          let st
+          try {
+            st = await fsp.stat(resolved)
+          } catch {
+            continue
+          }
+          if (st.isFile()) {
+            if (resolved.endsWith('.md')) {
+              pkgOut.push({ filePath: resolved, source: sourceStr, scope, origin: 'package', baseDir: pkgRoot })
+            }
+          } else if (st.isDirectory()) {
+            const collected = await collectSkillEntriesFromDir(resolved, 'pi', watched)
+            if (!collected.ok) return { ok: false }
+            for (const item of collected.files) {
+              pkgOut.push({ filePath: item.filePath, realKey: item.realKey, source: sourceStr, scope, origin: 'package', baseDir: pkgRoot })
+            }
+          }
+        }
+      } else {
+        const skillsDir = path.join(pkgRoot, 'skills')
+        watched.add(skillsDir)
+        const collected = await collectSkillEntriesFromDir(skillsDir, 'pi', watched)
+        if (!collected.ok) return { ok: false }
+        for (const item of collected.files) {
+          pkgOut.push({ filePath: item.filePath, realKey: item.realKey, source: sourceStr, scope, origin: 'package', baseDir: pkgRoot })
+        }
       }
-    }
+      return { ok: true, candidates: pkgOut }
+    })
+  )
+
+  for (const res of perPkgResults) {
+    if (!res.ok) return false
+    for (const candidate of res.candidates) out.push(candidate)
   }
   return true
 }
 
-function scanSkillsFromDisk(
+async function scanSkillsFromDisk(
   cwd: string,
   trustProject: boolean
-): { ok: true; commands: PiCommand[]; watched: WatchedPath[] } | { ok: false } {
+): Promise<{ ok: true; commands: PiCommand[]; watched: WatchedPath[] } | { ok: false }> {
   const agentDir = agentDirectory()
   const userSettingsPath = path.join(agentDir, 'settings.json')
   const projectBaseDir = path.join(cwd, '.pi')
@@ -883,75 +1018,93 @@ function scanSkillsFromDisk(
 
   const watched = new Set<string>(baseWatchTargets(cwd, trustProject))
 
-  const userSettings = readSettingsJson(userSettingsPath)
+  const [userSettings, projectSettings] = await Promise.all([
+    readSettingsJsonAsync(userSettingsPath),
+    trustProject ? readSettingsJsonAsync(projectSettingsPath) : Promise.resolve({ ok: true as const, data: {} as Record<string, unknown> })
+  ])
   if (!userSettings.ok) return { ok: false }
   if (Array.isArray(userSettings.data.skills) && userSettings.data.skills.length > 0) {
     return { ok: false }
   }
-
-  let projectSettingsData: Record<string, unknown> = {}
-  if (trustProject) {
-    const projectSettings = readSettingsJson(projectSettingsPath)
-    if (!projectSettings.ok) return { ok: false }
-    if (Array.isArray(projectSettings.data.skills) && projectSettings.data.skills.length > 0) {
-      return { ok: false }
-    }
-    projectSettingsData = projectSettings.data
+  if (!projectSettings.ok) return { ok: false }
+  if (trustProject && Array.isArray(projectSettings.data.skills) && projectSettings.data.skills.length > 0) {
+    return { ok: false }
   }
+  const projectSettingsData = trustProject ? projectSettings.data : {}
 
-  // Follow Pi's exact precedence rank order:
+  // Follow Pi's exact precedence rank order while scanning independent roots in parallel:
   // 1) project auto (.pi/skills, ancestor .agents/skills) when trusted
   // 2) user auto (~/.pi/agent/skills, ~/.agents/skills)
   // 3) packages (project packages when trusted, then user packages)
-  const candidates: SkillScanCandidate[] = []
+  const ancestorDirs = trustProject ? collectAncestorAgentsSkillDirs(cwd, userAgentsSkillsDir) : []
+  const projectPkgCandidates: SkillScanCandidate[] = []
+  const userPkgCandidates: SkillScanCandidate[] = []
 
+  const [projectPiSkills, ancestorSkillGroups, userPiSkills, userAgentsSkills, projectPkgsOk, userPkgsOk] = await Promise.all([
+    trustProject
+      ? collectSkillEntriesFromDir(path.join(projectBaseDir, 'skills'), 'pi', watched)
+      : Promise.resolve({ ok: true as const, files: [] as SkillScanEntry[] }),
+    Promise.all(ancestorDirs.map((ancestorDir) => collectSkillEntriesFromDir(ancestorDir, 'agents', watched))),
+    collectSkillEntriesFromDir(path.join(agentDir, 'skills'), 'pi', watched),
+    collectSkillEntriesFromDir(userAgentsSkillsDir, 'agents', watched),
+    trustProject
+      ? collectPackageSkillCandidates(projectSettingsData.packages, 'project', projectBaseDir, watched, projectPkgCandidates)
+      : Promise.resolve(true),
+    collectPackageSkillCandidates(userSettings.data.packages, 'user', agentDir, watched, userPkgCandidates)
+  ])
+
+  if (!projectPiSkills.ok || !userPiSkills.ok || !userAgentsSkills.ok || !projectPkgsOk || !userPkgsOk) {
+    return { ok: false }
+  }
+  for (const group of ancestorSkillGroups) {
+    if (!group.ok) return { ok: false }
+  }
+
+  const candidates: SkillScanCandidate[] = []
   if (trustProject) {
-    const projectPiSkills = collectSkillEntriesFromDir(path.join(projectBaseDir, 'skills'), 'pi', watched)
-    if (!projectPiSkills.ok) return { ok: false }
-    for (const filePath of projectPiSkills.files) {
-      candidates.push({ filePath, source: 'auto', scope: 'project', origin: 'top-level', baseDir: projectBaseDir })
+    for (const item of projectPiSkills.files) {
+      candidates.push({ filePath: item.filePath, realKey: item.realKey, source: 'auto', scope: 'project', origin: 'top-level', baseDir: projectBaseDir })
     }
-    for (const ancestorDir of collectAncestorAgentsSkillDirs(cwd, userAgentsSkillsDir)) {
-      const ancestorSkills = collectSkillEntriesFromDir(ancestorDir, 'agents', watched)
-      if (!ancestorSkills.ok) return { ok: false }
-      const baseDir = path.dirname(ancestorDir)
-      for (const filePath of ancestorSkills.files) {
-        candidates.push({ filePath, source: 'auto', scope: 'project', origin: 'top-level', baseDir })
+    for (let i = 0; i < ancestorDirs.length; i += 1) {
+      const group = ancestorSkillGroups[i]
+      if (!group.ok) return { ok: false }
+      const baseDir = path.dirname(ancestorDirs[i])
+      for (const item of group.files) {
+        candidates.push({ filePath: item.filePath, realKey: item.realKey, source: 'auto', scope: 'project', origin: 'top-level', baseDir })
       }
     }
   }
-
-  const userPiSkills = collectSkillEntriesFromDir(path.join(agentDir, 'skills'), 'pi', watched)
-  if (!userPiSkills.ok) return { ok: false }
-  for (const filePath of userPiSkills.files) {
-    candidates.push({ filePath, source: 'auto', scope: 'user', origin: 'top-level', baseDir: agentDir })
+  for (const item of userPiSkills.files) {
+    candidates.push({ filePath: item.filePath, realKey: item.realKey, source: 'auto', scope: 'user', origin: 'top-level', baseDir: agentDir })
   }
-
-  const userAgentsSkills = collectSkillEntriesFromDir(userAgentsSkillsDir, 'agents', watched)
-  if (!userAgentsSkills.ok) return { ok: false }
   const userAgentsBaseDir = path.dirname(userAgentsSkillsDir)
-  for (const filePath of userAgentsSkills.files) {
-    candidates.push({ filePath, source: 'auto', scope: 'user', origin: 'top-level', baseDir: userAgentsBaseDir })
+  for (const item of userAgentsSkills.files) {
+    candidates.push({ filePath: item.filePath, realKey: item.realKey, source: 'auto', scope: 'user', origin: 'top-level', baseDir: userAgentsBaseDir })
   }
+  for (const candidate of projectPkgCandidates) candidates.push(candidate)
+  for (const candidate of userPkgCandidates) candidates.push(candidate)
 
-  if (trustProject) {
-    if (!collectPackageSkillCandidates(projectSettingsData.packages, 'project', projectBaseDir, watched, candidates)) {
-      return { ok: false }
-    }
-  }
-  if (!collectPackageSkillCandidates(userSettings.data.packages, 'user', agentDir, watched, candidates)) {
-    return { ok: false }
-  }
+  for (const candidate of candidates) watched.add(candidate.filePath)
+
+  const [resolvedCandidates, watchedEntries] = await Promise.all([
+    Promise.all(
+      candidates.map(async (candidate) => {
+        const [realKey, parsed] = await Promise.all([
+          candidate.realKey ? Promise.resolve(candidate.realKey) : realPathAsync(candidate.filePath).then(normalizePathKey),
+          readSkillFile(candidate.filePath)
+        ])
+        return { candidate, realKey, parsed }
+      })
+    ),
+    buildWatchedFromPathsAsync(watched)
+  ])
 
   const seenRealPaths = new Set<string>()
   const seenNames = new Set<string>()
   const commands: PiCommand[] = []
 
-  for (const candidate of candidates) {
-    watched.add(candidate.filePath)
-    const realKey = realPathKey(candidate.filePath)
+  for (const { candidate, realKey, parsed } of resolvedCandidates) {
     if (seenRealPaths.has(realKey)) continue
-    const parsed = readSkillFile(candidate.filePath)
     if (parsed === 'bail') return { ok: false }
     if (!parsed) continue
     const skillDir = path.dirname(candidate.filePath)
@@ -976,7 +1129,7 @@ function scanSkillsFromDisk(
   return {
     ok: true,
     commands,
-    watched: buildWatchedFromPaths(watched)
+    watched: watchedEntries
   }
 }
 
@@ -1086,7 +1239,7 @@ export async function discoverSkillCommands(
     // Tier 3: direct disk discovery when using the standard Pi CLI.
     if (!options.disableDiskScan && !customPiPath?.trim()) {
       const scanGuard = snapshotSkillCommandsCacheGuard(cwd, trustProject)
-      const scanned = scanSkillsFromDisk(cwd, trustProject)
+      const scanned = await scanSkillsFromDisk(cwd, trustProject)
       if (scanned.ok) {
         if (canStoreCacheEntry(cwd, trustProject, scanGuard)) {
           storeCacheEntry(key, scanned.watched, cloneCommands(scanned.commands))

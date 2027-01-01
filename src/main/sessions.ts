@@ -1680,14 +1680,70 @@ function decodeMetadataLine(lineBuf: Buffer, cheapToolResults: boolean): string 
   return lineBuf.toString('utf8')
 }
 
-async function forEachJsonlRecord(
+/**
+ * Fast-path metadata extractor for large, terminated Pi message JSONL records
+ * (`toolResult`, `bashExecution`, `system`, `assistant`).
+ *
+ * Metadata scans only need `{ type, id, parentId, timestamp }` plus `role` (and
+ * `model` for `assistant`). Skipping full UTF-8 decoding and `JSON.parse` on
+ * megabytes of tool output, thinking blocks, and system prompts avoids almost
+ * all CPU and GC pressure during cold `listSessions`. Any record that is short,
+ * unterminated, escaped, or does not match the anchored envelope falls back to
+ * `JSON.parse`.
+ */
+const FAST_META_MESSAGE_PREFIX =
+  /^\s*\{\s*"type"\s*:\s*"message"\s*,\s*"id"\s*:\s*"([^"\\]+)"\s*,\s*"parentId"\s*:\s*(?:"([^"\\]*)"|null)\s*,\s*"timestamp"\s*:\s*"([^"\\]+)"\s*,\s*"message"\s*:\s*\{\s*"role"\s*:\s*"(toolResult|bashExecution|system|assistant)"\s*[,}]/
+
+const FAST_ASSISTANT_MODEL_TAIL = /,"model":"([^"\\]+)","usage":\{"input":/
+
+function endsWithDoubleBrace(buf: Buffer): boolean {
+  let i = buf.length - 1
+  while (i >= 0) {
+    const b = buf[i]!
+    if (b === 0x20 || b === 0x09 || b === 0x0d) {
+      i -= 1
+      continue
+    }
+    break
+  }
+  return i >= 1 && buf[i] === 0x7d && buf[i - 1] === 0x7d
+}
+
+function tryExtractSlimMetaFromBuffer(
+  lineBuf: Buffer,
+  terminated: boolean
+): (BaseEntry & Record<string, unknown>) | null {
+  if (!terminated || lineBuf.length <= 512) return null
+  if (!endsWithDoubleBrace(lineBuf)) return null
+  const headEnd = Math.min(lineBuf.length, 384)
+  const head = lineBuf.subarray(0, headEnd).toString('utf8')
+  const match = FAST_META_MESSAGE_PREFIX.exec(head)
+  if (!match) return null
+  const id = match[1]!
+  const parentId = match[2] !== undefined ? match[2] : null
+  const timestamp = match[3]!
+  const role = match[4]!
+  if (role === 'toolResult' || role === 'bashExecution') {
+    return { type: 'message', id, parentId, timestamp, message: { role } }
+  }
+  if (role === 'system') {
+    return { type: 'message', id, parentId, timestamp }
+  }
+  // assistant: only needs `model` from the trailing metadata after `content`.
+  const tailStart = Math.max(0, lineBuf.length - 2048)
+  const tail = lineBuf.subarray(tailStart).toString('utf8')
+  const modelMatch = FAST_ASSISTANT_MODEL_TAIL.exec(tail)
+  if (!modelMatch) return null
+  return { type: 'message', id, parentId, timestamp, message: { role: 'assistant', model: modelMatch[1]! } }
+}
+
+async function forEachJsonlBuffer(
   file: string,
   maxBytes: number,
   startOffset: number,
   skipPartialFirst: boolean,
   handle: FileHandle | undefined,
-  onRecord: (line: string, startOffset: number, endOffset: number, terminated: boolean) => boolean | void,
-  cheapToolResults = false
+  onRecord: (lineBuf: Buffer, startOffset: number, endOffset: number, terminated: boolean) => boolean | void
 ): Promise<void> {
   const byteLimit = Math.floor(maxBytes)
   if (!Number.isFinite(byteLimit) || byteLimit <= 0) return
@@ -1738,9 +1794,7 @@ async function forEachJsonlRecord(
       if (lineBuf.length > 0 && lineBuf[lineBuf.length - 1] === CR) {
         lineBuf = lineBuf.subarray(0, lineBuf.length - 1)
       }
-      const decoded = decodeMetadataLine(lineBuf, cheapToolResults)
-      const line = recordStart === 0 && decoded.charCodeAt(0) === 0xfeff ? decoded.slice(1) : decoded
-      if (onRecord(line, recordStart, recordEnd, true) === false) {
+      if (onRecord(lineBuf, recordStart, recordEnd, true) === false) {
         stopped = true
         return false
       }
@@ -1784,15 +1838,29 @@ async function forEachJsonlRecord(
       if (finalLine.length > 0 && finalLine[finalLine.length - 1] === CR) {
         finalLine = finalLine.subarray(0, finalLine.length - 1)
       }
-      const decoded = decodeMetadataLine(finalLine, cheapToolResults)
-      const line = bufferStartOffset === 0 && decoded.charCodeAt(0) === 0xfeff ? decoded.slice(1) : decoded
-      onRecord(line, bufferStartOffset, bufferStartOffset + pendingLength, false)
+      onRecord(finalLine, bufferStartOffset, bufferStartOffset + pendingLength, false)
     }
   } catch {
     return
   } finally {
     stream?.destroy()
   }
+}
+
+async function forEachJsonlRecord(
+  file: string,
+  maxBytes: number,
+  startOffset: number,
+  skipPartialFirst: boolean,
+  handle: FileHandle | undefined,
+  onRecord: (line: string, startOffset: number, endOffset: number, terminated: boolean) => boolean | void,
+  cheapToolResults = false
+): Promise<void> {
+  await forEachJsonlBuffer(file, maxBytes, startOffset, skipPartialFirst, handle, (lineBuf, recordStart, recordEnd, terminated) => {
+    const decoded = decodeMetadataLine(lineBuf, cheapToolResults)
+    const line = recordStart === 0 && decoded.charCodeAt(0) === 0xfeff ? decoded.slice(1) : decoded
+    return onRecord(line, recordStart, recordEnd, terminated)
+  })
 }
 
 async function forEachJsonlLine(
@@ -2006,6 +2074,7 @@ export function clearSessionCache(): void {
   sessionConversationAppends = 0
   sessionConversationReads = 0
   sessionMessagesCache.clear()
+  hydratedSessionCache.clear()
   sessionMessagesCacheBytes = 0
   usageCache.clear()
   usageCacheSourceBytes = 0
@@ -2055,6 +2124,7 @@ export function invalidateSessionCache(file?: string): void {
 }
 
 function deleteCachedSessionMessages(key: string): void {
+  hydratedSessionCache.delete(key)
   const cached = sessionMessagesCache.get(key)
   if (!cached) return
   sessionMessagesCacheBytes -= cached.cacheBytes
@@ -2797,16 +2867,39 @@ function activeBranchWithDiagnostics(
 
 /** The transcript cache deliberately includes pre-compaction history. Read
  * the active branch itself for the context inspector, on the verified handle. */
-export async function readSavedContext(file: string, handle: FileHandle) {
+export async function readSavedContext(
+  file: string,
+  handle: FileHandle,
+  options?: { stripImageData?: boolean }
+) {
   const { size } = await handle.stat()
   const start = Math.max(0, size - MAX_SESSION_BYTES)
-  const lines: string[] = []
+  const stripImageData = options?.stripImageData === true
+  const entries: TreeEntry[] = []
+  let skippedCorruptLines = 0
   let end = start
-  await forEachJsonlRecord(file, size - start, start, start > 0, handle, (line, _, offset) => {
-    lines.push(line)
+  await forEachJsonlBuffer(file, size - start, start, start > 0, handle, (lineBuf, _, offset) => {
     end = offset
+    let sIdx = 0
+    let eIdx = lineBuf.length
+    if (eIdx >= 3 && lineBuf[0] === 0xef && lineBuf[1] === 0xbb && lineBuf[2] === 0xbf) sIdx = 3
+    while (sIdx < eIdx && lineBuf[sIdx]! <= 0x20) sIdx += 1
+    while (eIdx > sIdx && lineBuf[eIdx - 1]! <= 0x20) eIdx -= 1
+    if (sIdx === eIdx) return
+    const trimmedBuf = sIdx === 0 && eIdx === lineBuf.length ? lineBuf : lineBuf.subarray(sIdx, eIdx)
+    const entry = stripImageData
+      ? parseSavedContextTreeEntry(trimmedBuf)
+      : parseSessionTreeEntry(trimmedBuf.toString('utf8').replace(/^\uFEFF/, '').trim())
+    if (!entry) {
+      skippedCorruptLines += 1
+      return
+    }
+    if (entry.type !== 'session') entries.push(entry)
   })
-  const { branch, historyTruncated } = activeBranchWithDiagnostics(lines, undefined, false)
+  const { branch, historyTruncated } = branchFromEntriesWithDiagnostics(entries, {
+    skippedCorruptLines,
+    allowUnambiguousRecovery: false
+  })
   return { messages: savedContextMessages(branch), partial: start > 0 || historyTruncated || end !== size }
 }
 
@@ -2838,7 +2931,7 @@ export async function readSavedContextSnapshot(
   if (savedSnapshot?.file === file && savedSnapshot.stamp === stamp) {
     return { snapshot: savedSnapshot.value, stamp }
   }
-  const saved = await readSavedContext(file, handle)
+  const saved = await readSavedContext(file, handle, { stripImageData: true })
   const value = contextSnapshot(saved.messages, 'saved', saved.partial)
   // A short read, a broken chain or a write during the scan must never
   // turn a one-off partial result into the next visit's reading.
@@ -3242,6 +3335,13 @@ export interface SessionConversationWindowRead extends SessionConversationRead {
 
 export interface ReadSessionOptions {
   shouldStop?: () => boolean
+  /**
+   * Strip oversized base64 image payloads at the raw buffer level before JSON.parse.
+   * Callers that only inspect text/metadata (memory extraction, prompt prediction)
+   * skip decoding and parsing tens of megabytes of screenshots. Stripped reads
+   * never write to the full-fidelity conversation cache.
+   */
+  stripImageData?: boolean
 }
 
 function taskModeFromBranch(branch: BaseEntry[]): SessionTaskMode | undefined {
@@ -3450,38 +3550,40 @@ export async function readSessionConversation(
       historyTruncated: Boolean(cached.historyTruncated) || fileStats.size > MAX_SESSION_BYTES
     }
   }
-  if (fileStats.size > MAX_SESSION_BYTES) {
-    deleteCachedSessionMessages(key)
-  } else if (cached) {
-    // The file grew: Pi appended a turn. When the appended records continue the
-    // same branch, the projection is extended instead of read again. A file
-    // over the reader's window cannot be extended: the window moves, and the
-    // head of the conversation falls out of it.
-    if (
-      cached.identity === identity &&
-      fileStats.size > cached.size &&
-      fileStats.size <= MAX_SESSION_BYTES
-    ) {
-      const appended = await appendConversation(file, cached, fileStats, handle, options?.shouldStop)
-      if (appended) {
-        sessionConversationAppends += 1
-        cacheSessionMessages(
-          file,
-          { size: fileStats.size, mtimeMs: fileStats.mtimeMs, identity },
-          appended.conversation,
-          appended.append
-        )
-        return {
-          ...appended.conversation,
-          historyTruncated: Boolean(appended.conversation.historyTruncated) || fileStats.size > MAX_SESSION_BYTES
+  const stripImageData = options?.stripImageData === true
+  if (!stripImageData) {
+    if (fileStats.size > MAX_SESSION_BYTES) {
+      deleteCachedSessionMessages(key)
+    } else if (cached) {
+      // The file grew: Pi appended a turn. When the appended records continue the
+      // same branch, the projection is extended instead of read again. A file
+      // over the reader's window cannot be extended: the window moves, and the
+      // head of the conversation falls out of it.
+      if (
+        cached.identity === identity &&
+        fileStats.size > cached.size &&
+        fileStats.size <= MAX_SESSION_BYTES
+      ) {
+        const appended = await appendConversation(file, cached, fileStats, handle, options?.shouldStop)
+        if (appended) {
+          sessionConversationAppends += 1
+          cacheSessionMessages(
+            file,
+            { size: fileStats.size, mtimeMs: fileStats.mtimeMs, identity },
+            appended.conversation,
+            appended.append
+          )
+          return {
+            ...appended.conversation,
+            historyTruncated: Boolean(appended.conversation.historyTruncated) || fileStats.size > MAX_SESSION_BYTES
+          }
         }
       }
+      deleteCachedSessionMessages(key)
     }
-    deleteCachedSessionMessages(key)
   }
 
   sessionConversationReads += 1
-  const lines: string[] = []
   // A conversation too long to hold at once still opens: the newest window of
   // the file carries the recent branch. The branch walk stops where the
   // window starts, so the transcript begins mid-history instead of refusing.
@@ -3489,63 +3591,139 @@ export async function readSessionConversation(
     ? fileStats.size - MAX_SESSION_BYTES
     : 0
   let firstRecordStart = windowStart
-  let stoppedDuringRead = false
-  await forEachJsonlRecord(file, MAX_SESSION_BYTES, windowStart, windowStart > 0, handle, (line, recordStart) => {
-    if (options?.shouldStop?.()) {
-      stoppedDuringRead = true
-      return false
+  let resolved: { branch: TreeEntry[]; historyTruncated: boolean }
+  let firstHeaderEntry: TreeEntry | undefined
+
+  if (stripImageData) {
+    const entries: TreeEntry[] = []
+    let skippedCorruptLines = 0
+    let seenAny = false
+    let stoppedDuringRead = false
+    const consumeBuf = (lineBuf: Buffer, recordStart?: number): boolean | void => {
+      if (options?.shouldStop?.()) {
+        stoppedDuringRead = true
+        return false
+      }
+      if (!seenAny && recordStart !== undefined) firstRecordStart = recordStart
+      seenAny = true
+      let sIdx = 0
+      let eIdx = lineBuf.length
+      if (eIdx >= 3 && lineBuf[0] === 0xef && lineBuf[1] === 0xbb && lineBuf[2] === 0xbf) sIdx = 3
+      while (sIdx < eIdx && lineBuf[sIdx]! <= 0x20) sIdx += 1
+      while (eIdx > sIdx && lineBuf[eIdx - 1]! <= 0x20) eIdx -= 1
+      if (sIdx === eIdx) return
+      const trimmedBuf = sIdx === 0 && eIdx === lineBuf.length ? lineBuf : lineBuf.subarray(sIdx, eIdx)
+      const entry = parseSavedContextTreeEntry(trimmedBuf)
+      if (!entry) {
+        skippedCorruptLines += 1
+        return
+      }
+      if (firstHeaderEntry === undefined && windowStart === 0 && !entries.length && skippedCorruptLines === 0) {
+        firstHeaderEntry = entry
+      }
+      if (entry.type !== 'session') entries.push(entry)
     }
-    if (!lines.length) firstRecordStart = recordStart
-    lines.push(line)
-  })
-  if (stoppedDuringRead) {
-    return { messages: [], externalContext: false, contextChecked: false, historyTruncated: false }
-  }
-  if (!lines.length && windowStart > 0) {
-    // If one final record is larger than the tail window, the partial record
-    // is correctly skipped but there are no later records to show. Fall back
-    // to the newest bounded window before that record so the conversation is
-    // still usable without loading the oversized result into memory.
-    const previousNewline = await findPreviousNewline(file, windowStart, handle)
-    if (previousNewline !== null) {
-      const endOffset = previousNewline + 1
-      const startOffset = Math.max(0, endOffset - MAX_SESSION_BYTES)
-      lines.length = 0
-      let stoppedFallback = false
-      await forEachJsonlLine(
-        file,
-        endOffset - startOffset,
-        startOffset,
-        startOffset > 0,
-        handle,
-        (line) => {
-          if (options?.shouldStop?.()) {
-            stoppedFallback = true
-            return false
-          }
-          lines.push(line)
+    await forEachJsonlBuffer(file, MAX_SESSION_BYTES, windowStart, windowStart > 0, handle, (lineBuf, recordStart) => {
+      return consumeBuf(lineBuf, recordStart)
+    })
+    if (stoppedDuringRead) {
+      return { messages: [], externalContext: false, contextChecked: false, historyTruncated: false }
+    }
+    if (!seenAny && windowStart > 0) {
+      const previousNewline = await findPreviousNewline(file, windowStart, handle)
+      if (previousNewline !== null) {
+        const endOffset = previousNewline + 1
+        const startOffset = Math.max(0, endOffset - MAX_SESSION_BYTES)
+        entries.length = 0
+        skippedCorruptLines = 0
+        seenAny = false
+        stoppedDuringRead = false
+        await forEachJsonlBuffer(
+          file,
+          endOffset - startOffset,
+          startOffset,
+          startOffset > 0,
+          handle,
+          (lineBuf) => consumeBuf(lineBuf)
+        )
+        if (stoppedDuringRead) {
+          return { messages: [], externalContext: false, contextChecked: false, historyTruncated: false }
         }
-      )
-      if (stoppedFallback) {
-        return { messages: [], externalContext: false, contextChecked: false, historyTruncated: false }
       }
     }
-  }
-  if (!lines.length) {
-    return {
-      messages: [],
-      externalContext: false,
-      contextChecked: false,
-      historyTruncated: windowStart > 0
+    if (!seenAny) {
+      return {
+        messages: [],
+        externalContext: false,
+        contextChecked: false,
+        historyTruncated: windowStart > 0
+      }
     }
+    resolved = branchFromEntriesWithDiagnostics(entries, {
+      skippedCorruptLines,
+      allowUnambiguousRecovery: windowStart === 0
+    })
+  } else {
+    const lines: string[] = []
+    let stoppedDuringRead = false
+    await forEachJsonlRecord(file, MAX_SESSION_BYTES, windowStart, windowStart > 0, handle, (line, recordStart) => {
+      if (options?.shouldStop?.()) {
+        stoppedDuringRead = true
+        return false
+      }
+      if (!lines.length) firstRecordStart = recordStart
+      lines.push(line)
+    })
+    if (stoppedDuringRead) {
+      return { messages: [], externalContext: false, contextChecked: false, historyTruncated: false }
+    }
+    if (!lines.length && windowStart > 0) {
+      // If one final record is larger than the tail window, the partial record
+      // is correctly skipped but there are no later records to show. Fall back
+      // to the newest bounded window before that record so the conversation is
+      // still usable without loading the oversized result into memory.
+      const previousNewline = await findPreviousNewline(file, windowStart, handle)
+      if (previousNewline !== null) {
+        const endOffset = previousNewline + 1
+        const startOffset = Math.max(0, endOffset - MAX_SESSION_BYTES)
+        lines.length = 0
+        let stoppedFallback = false
+        await forEachJsonlLine(
+          file,
+          endOffset - startOffset,
+          startOffset,
+          startOffset > 0,
+          handle,
+          (line) => {
+            if (options?.shouldStop?.()) {
+              stoppedFallback = true
+              return false
+            }
+            lines.push(line)
+          }
+        )
+        if (stoppedFallback) {
+          return { messages: [], externalContext: false, contextChecked: false, historyTruncated: false }
+        }
+      }
+    }
+    if (!lines.length) {
+      return {
+        messages: [],
+        externalContext: false,
+        contextChecked: false,
+        historyTruncated: windowStart > 0
+      }
+    }
+    resolved = activeBranchWithDiagnostics(lines, undefined, windowStart === 0)
+    if (windowStart === 0) firstHeaderEntry = parseSessionTreeEntry(lines[0])
   }
-  const resolved = activeBranchWithDiagnostics(lines, undefined, windowStart === 0)
+
   let branch = resolved.branch
   let projection = messagesFromBranch(branch)
   let messages = projection.messages
   const missingParent = branch[0]?.parentId
   if (!messages.length && windowStart > 0 && missingParent) {
-    lines.length = 0
     const earlier = await readEarlierBranch(file, missingParent, firstRecordStart, handle, options?.shouldStop)
     branch = [...earlier, ...branch]
     projection = messagesFromBranch(branch)
@@ -3559,24 +3737,26 @@ export async function readSessionConversation(
   const historyTruncated = windowStart > 0 || resolved.historyTruncated
   const conversation = {
     messages,
-    ...(windowStart === 0 && originalSession(file, parseSessionTreeEntry(lines[0]))
+    ...(windowStart === 0 && originalSession(file, firstHeaderEntry)
       ? { originalSession: true as const } : {}),
     externalContext,
     contextChecked,
     ...(taskMode ? { taskMode } : {}),
     ...(resolved.historyTruncated ? { historyTruncated: true } : {})
   }
-  cacheSessionMessages(
-    file,
-    { size: fileStats.size, mtimeMs: fileStats.mtimeMs, identity },
-    conversation,
-    {
-      leafId: branch[branch.length - 1]?.id,
-      pendingSideRefs: projection.pendingSideRefs,
-      unansweredUserIndex: projection.unansweredUserIndex,
-      contextUnknown: hasExternalContextUnknown(branch)
-    }
-  )
+  if (!stripImageData) {
+    cacheSessionMessages(
+      file,
+      { size: fileStats.size, mtimeMs: fileStats.mtimeMs, identity },
+      conversation,
+      {
+        leafId: branch[branch.length - 1]?.id,
+        pendingSideRefs: projection.pendingSideRefs,
+        unansweredUserIndex: projection.unansweredUserIndex,
+        contextUnknown: hasExternalContextUnknown(branch)
+      }
+    )
+  }
   return { ...conversation, historyTruncated }
 }
 
@@ -3592,6 +3772,11 @@ export async function readSessionConversation(
 const HYDRATED_TOOL_OUTPUT_CHARS = 16 * 1024
 /** A screenshot smaller than this is cheap enough to carry; a bigger one is fetched. */
 const HYDRATED_TOOL_IMAGE_CHARS = 16 * 1024
+const HYDRATED_IMAGE_SENTINEL = '__pi_hydrated_image_clipped__'
+const BUF_HYDRATED_IMAGE_SENTINEL = Buffer.from(HYDRATED_IMAGE_SENTINEL)
+const BUF_DATA_KEY = Buffer.from('"data":"')
+const BUF_CONTENT_IMG_PREFIX = Buffer.from('{"type":"image",')
+const BUF_DETAILS_IMG_PREFIX = Buffer.from('"image":{')
 /** One fetch of a tool output is bounded, so a runaway result cannot stall the bridge. */
 const MAX_TOOL_OUTPUT_CHARS = 8 * 1024 * 1024
 /** The details a fetch may carry back, in bytes of JSON. */
@@ -3621,7 +3806,8 @@ export interface TruncatedToolOutput {
 function clippedToolOutput(
   content: unknown,
   details: unknown,
-  limit: number
+  limit: number,
+  allowSentinel = false
 ): { content: unknown; details: unknown; chars: number; image: boolean; detailsClipped: boolean } | null {
   const text = extractText(content)
   let image = false
@@ -3655,7 +3841,7 @@ function clippedToolOutput(
   let detailsClipped = false
   if (details && typeof details === 'object') {
     const carried = (details as { image?: { data?: unknown } }).image
-    if (carried && typeof carried.data === 'string' && carried.data.length > HYDRATED_TOOL_IMAGE_CHARS) {
+    if (carried && typeof carried.data === 'string' && (carried.data.length > HYDRATED_TOOL_IMAGE_CHARS || (allowSentinel && carried.data === HYDRATED_IMAGE_SENTINEL))) {
       nextDetails = { ...(details as object), image: { ...carried, data: '' } }
       image = true
     }
@@ -3690,7 +3876,8 @@ function clippedToolOutput(
  */
 export function truncateHydratedToolOutputs(
   messages: AgentMessage[],
-  previewChars = HYDRATED_TOOL_OUTPUT_CHARS
+  previewChars = HYDRATED_TOOL_OUTPUT_CHARS,
+  allowSentinel = false
 ): { messages: AgentMessage[]; truncated: TruncatedToolOutput[] } {
   const truncated: TruncatedToolOutput[] = []
   const result = messages.map((message) => {
@@ -3698,7 +3885,7 @@ export function truncateHydratedToolOutputs(
     const toolCallId = (message as { toolCallId?: unknown }).toolCallId
     if (typeof toolCallId !== 'string' || !toolCallId) return message
     const details = (message as { details?: unknown }).details
-    const clipped = clippedToolOutput(message.content, details, previewChars)
+    const clipped = clippedToolOutput(message.content, details, previewChars, allowSentinel)
     if (!clipped) return message
     truncated.push({
       toolCallId,
@@ -3709,6 +3896,373 @@ export function truncateHydratedToolOutputs(
     return { ...message, content: clipped.content, details: clipped.details } as AgentMessage
   })
   return { messages: result, truncated }
+}
+
+export interface HydratedSessionConversationRead {
+  messages: AgentMessage[]
+  originalSession?: true
+  historyTruncated: boolean
+  taskMode?: SessionConversationWindowRead['taskMode']
+  toolOutputsTruncated?: TruncatedToolOutput[]
+}
+
+interface HydratedSessionCacheEntry {
+  mtime: number
+  size: number
+  identity: string
+  result: HydratedSessionConversationRead
+}
+
+const hydratedSessionCache = new Map<string, HydratedSessionCacheEntry>()
+
+function isAsciiRange(buf: Buffer, start: number, end: number): boolean {
+  for (let i = start; i < end; i += 1) {
+    if (buf[i]! >= 0x80) return false
+  }
+  return true
+}
+
+/**
+ * Strip oversized base64 image payloads from a `toolResult` JSONL buffer
+ * before UTF-8 decoding and `JSON.parse` during bridge hydration.
+ *
+ * In real screenshot-heavy sessions, base64 image strings are 85-95% of the
+ * 24 MB hydration window and are immediately discarded by
+ * `truncateHydratedToolOutputs`. Replacing them with a short sentinel before
+ * decoding avoids megabytes of string allocation and JSON parsing, while
+ * post-parse verification guarantees 100% equivalence (falling back to full
+ * `JSON.parse` on any unexpected structure).
+ */
+function findOversizedImageDataRanges(lineBuf: Buffer): { start: number; end: number; kind: 'content' | 'details' }[] {
+  const ranges: { start: number; end: number; kind: 'content' | 'details' }[] = []
+  let pos = 0
+  while ((pos = lineBuf.indexOf(BUF_DATA_KEY, pos)) !== -1) {
+    let kind: 'content' | 'details' | null = null
+    if (
+      pos >= BUF_CONTENT_IMG_PREFIX.length &&
+      lineBuf.compare(BUF_CONTENT_IMG_PREFIX, 0, BUF_CONTENT_IMG_PREFIX.length, pos - BUF_CONTENT_IMG_PREFIX.length, pos) === 0
+    ) {
+      kind = 'content'
+    } else if (
+      pos >= BUF_DETAILS_IMG_PREFIX.length &&
+      (pos === BUF_DETAILS_IMG_PREFIX.length || lineBuf[pos - BUF_DETAILS_IMG_PREFIX.length - 1] !== 0x5c) &&
+      lineBuf.compare(BUF_DETAILS_IMG_PREFIX, 0, BUF_DETAILS_IMG_PREFIX.length, pos - BUF_DETAILS_IMG_PREFIX.length, pos) === 0
+    ) {
+      kind = 'details'
+    }
+    const valStart = pos + BUF_DATA_KEY.length
+    const valEnd = lineBuf.indexOf(0x22, valStart)
+    if (valEnd === -1) break
+    if (kind !== null) {
+      const len = valEnd - valStart
+      if (len > HYDRATED_TOOL_IMAGE_CHARS) {
+        const bs = lineBuf.indexOf(0x5c, valStart)
+        if (
+          (bs === -1 || bs >= valEnd) &&
+          (kind === 'content' || isAsciiRange(lineBuf, valStart, valEnd))
+        ) {
+          ranges.push({ start: valStart, end: valEnd, kind })
+        }
+      }
+    }
+    pos = valEnd + 1
+  }
+  return ranges
+}
+
+function replaceImageDataRanges(
+  lineBuf: Buffer,
+  ranges: { start: number; end: number; kind: 'content' | 'details' }[]
+): { compact: Buffer; contentStripped: number; detailsStripped: number } | null {
+  let contentStripped = 0
+  let detailsStripped = 0
+  const parts: Buffer[] = []
+  let cursor = 0
+  let totalLen = 0
+  for (const r of ranges) {
+    if (r.start > cursor) {
+      const slice = lineBuf.subarray(cursor, r.start)
+      if (slice.indexOf(BUF_HYDRATED_IMAGE_SENTINEL) !== -1) return null
+      parts.push(slice)
+      totalLen += slice.length
+    }
+    parts.push(BUF_HYDRATED_IMAGE_SENTINEL)
+    totalLen += BUF_HYDRATED_IMAGE_SENTINEL.length
+    if (r.kind === 'content') contentStripped += 1
+    else detailsStripped += 1
+    cursor = r.end
+  }
+  if (cursor < lineBuf.length) {
+    const tail = lineBuf.subarray(cursor)
+    if (tail.indexOf(BUF_HYDRATED_IMAGE_SENTINEL) !== -1) return null
+    parts.push(tail)
+    totalLen += tail.length
+  }
+  return { compact: Buffer.concat(parts, totalLen), contentStripped, detailsStripped }
+}
+
+/**
+ * Strip oversized base64 image payloads from a JSONL buffer before UTF-8
+ * decoding and JSON.parse for the context inspector (contextSnapshot and
+ * contextMessageRecords), which never inspect image binary data or tool
+ * details. Verifies exact sentinel placement and falls back to full parsing on
+ * any unexpected structure.
+ */
+function parseSavedContextTreeEntry(lineBuf: Buffer): TreeEntry | undefined {
+  if (lineBuf.length > HYDRATED_TOOL_IMAGE_CHARS && lineBuf.indexOf(BUF_DATA_KEY) !== -1) {
+    const ranges = findOversizedImageDataRanges(lineBuf)
+    if (ranges.length > 0) {
+      const replaced = replaceImageDataRanges(lineBuf, ranges)
+      if (replaced) {
+        const raw = replaced.compact.toString('utf8').replace(/^\uFEFF/, '').trim()
+        const entry = parseSessionTreeEntry(raw)
+        if (entry?.type === 'message') {
+          const msg = (entry as BaseEntry & { message?: { content?: unknown; details?: { image?: { data?: unknown } } } }).message
+          if (msg) {
+            let matchedContent = 0
+            if (Array.isArray(msg.content)) {
+              for (const b of msg.content) {
+                if (b && typeof b === 'object' && (b as { type?: unknown; data?: unknown }).type === 'image' && (b as { data?: unknown }).data === HYDRATED_IMAGE_SENTINEL) {
+                  matchedContent += 1
+                }
+              }
+            }
+            const matchedDetails = msg.details?.image?.data === HYDRATED_IMAGE_SENTINEL ? 1 : 0
+            if (matchedContent === replaced.contentStripped && matchedDetails === replaced.detailsStripped) {
+              if (matchedContent > 0 && Array.isArray(msg.content)) {
+                for (const b of msg.content) {
+                  if (b && typeof b === 'object' && (b as { type?: unknown; data?: unknown }).type === 'image' && (b as { data?: unknown }).data === HYDRATED_IMAGE_SENTINEL) {
+                    (b as { data?: unknown }).data = ''
+                  }
+                }
+              }
+              if (matchedDetails === 1 && msg.details?.image) {
+                msg.details.image.data = ''
+              }
+              return entry
+            }
+          }
+        }
+      }
+    }
+  }
+  return parseSessionTreeEntry(lineBuf.toString('utf8').replace(/^\uFEFF/, '').trim())
+}
+
+function parseHydratedTreeEntry(lineBuf: Buffer, isStartOfFile: boolean): TreeEntry | undefined {
+  if (
+    lineBuf.length > HYDRATED_TOOL_IMAGE_CHARS &&
+    lineBuf.indexOf(BUF_TOOL_RESULT_ROLE) !== -1
+  ) {
+    const ranges = findOversizedImageDataRanges(lineBuf)
+    if (ranges.length > 0) {
+      let contentStripped = 0
+      let detailsStripped = 0
+      let hasSentinelCollision = false
+      const parts: Buffer[] = []
+      let cursor = 0
+      let totalLen = 0
+      for (const r of ranges) {
+        if (r.start > cursor) {
+          const slice = lineBuf.subarray(cursor, r.start)
+          if (slice.indexOf(BUF_HYDRATED_IMAGE_SENTINEL) !== -1) { hasSentinelCollision = true; break }
+          parts.push(slice)
+          totalLen += slice.length
+        }
+        parts.push(BUF_HYDRATED_IMAGE_SENTINEL)
+        totalLen += BUF_HYDRATED_IMAGE_SENTINEL.length
+        if (r.kind === 'content') contentStripped += 1
+        else detailsStripped += 1
+        cursor = r.end
+      }
+      if (!hasSentinelCollision) {
+        if (cursor < lineBuf.length) {
+          const tail = lineBuf.subarray(cursor)
+          if (tail.indexOf(BUF_HYDRATED_IMAGE_SENTINEL) !== -1) hasSentinelCollision = true
+          parts.push(tail)
+          totalLen += tail.length
+        }
+      }
+      if (!hasSentinelCollision) {
+        const compact = Buffer.concat(parts, totalLen)
+        let raw = compact.toString('utf8')
+        if (isStartOfFile && raw.charCodeAt(0) === 0xfeff) raw = raw.slice(1)
+        const entry = parseSessionTreeEntry(raw)
+        if (entry?.type === 'message') {
+          const msg = (entry as BaseEntry & { message?: { role?: string; content?: unknown; details?: { image?: { data?: unknown } } } }).message
+          if (msg?.role === 'toolResult') {
+            let matchedContent = 0
+            if (Array.isArray(msg.content)) {
+              for (const b of msg.content) {
+                if (b && typeof b === 'object' && (b as { type?: unknown; data?: unknown }).type === 'image' && (b as { data?: unknown }).data === HYDRATED_IMAGE_SENTINEL) {
+                  matchedContent += 1
+                }
+              }
+            }
+            const matchedDetails = msg.details?.image?.data === HYDRATED_IMAGE_SENTINEL ? 1 : 0
+            if (matchedContent === contentStripped && matchedDetails === detailsStripped) {
+              return entry
+            }
+          }
+        }
+      }
+    }
+  }
+  let raw = lineBuf.toString('utf8')
+  if (isStartOfFile && raw.charCodeAt(0) === 0xfeff) raw = raw.slice(1)
+  return parseSessionTreeEntry(raw)
+}
+/**
+ * Read and hydrate a session conversation for the renderer bridge.
+ *
+ * Equivalent to `readSessionConversation` followed by
+ * `truncateHydratedToolOutputs`, but strips oversized base64 image payloads at
+ * the raw Buffer layer before UTF-8 decoding and `JSON.parse` on cold reads.
+ */
+export async function readHydratedSessionConversation(
+  file: string,
+  handle?: FileHandle,
+  options?: ReadSessionOptions
+): Promise<HydratedSessionConversationRead> {
+  let fileStats: Stats
+  try {
+    fileStats = handle ? await handle.stat() : await stat(file)
+  } catch {
+    deleteCachedSessionMessages(canonicalSessionFile(file))
+    return { messages: [], historyTruncated: false }
+  }
+  const identity = fileIdentity(fileStats)
+  const key = canonicalSessionFile(file)
+  const cachedHydrated = hydratedSessionCache.get(key)
+  if (
+    cachedHydrated && cachedHydrated.identity === identity &&
+    cachedHydrated.mtime === fileStats.mtimeMs && cachedHydrated.size === fileStats.size
+  ) {
+    hydratedSessionCache.delete(key)
+    hydratedSessionCache.set(key, cachedHydrated)
+    return cachedHydrated.result
+  }
+  const cachedFull = sessionMessagesCache.get(key)
+  if (
+    cachedFull && cachedFull.identity === identity &&
+    cachedFull.mtime === fileStats.mtimeMs && cachedFull.size === fileStats.size
+  ) {
+    sessionMessagesCache.delete(key)
+    sessionMessagesCache.set(key, cachedFull)
+    const hydrated = truncateHydratedToolOutputs(cachedFull.messages)
+    const result: HydratedSessionConversationRead = {
+      messages: hydrated.messages,
+      ...(cachedFull.originalSession ? { originalSession: true as const } : {}),
+      historyTruncated: Boolean(cachedFull.historyTruncated) || fileStats.size > MAX_SESSION_BYTES,
+      ...(cachedFull.taskMode ? { taskMode: cachedFull.taskMode } : {}),
+      ...(hydrated.truncated.length > 0 ? { toolOutputsTruncated: hydrated.truncated } : {})
+    }
+    hydratedSessionCache.set(key, { mtime: fileStats.mtimeMs, size: fileStats.size, identity, result })
+    if (hydratedSessionCache.size > MAX_CACHED_SESSION_MESSAGE_FILES) {
+      const oldest = hydratedSessionCache.keys().next().value
+      if (oldest !== undefined) hydratedSessionCache.delete(oldest)
+    }
+    return result
+  }
+
+  sessionConversationReads += 1
+  const windowStart = fileStats.size > MAX_SESSION_BYTES ? fileStats.size - MAX_SESSION_BYTES : 0
+  let firstRecordStart = windowStart
+  let recordCount = 0
+  let firstEntry: TreeEntry | undefined
+  const entries: TreeEntry[] = []
+  let skippedCorruptLines = 0
+  const ingestBuf = (lineBuf: Buffer, recordStart: number): void => {
+    const isFirst = recordCount === 0
+    if (isFirst) firstRecordStart = recordStart
+    recordCount += 1
+    let start = 0
+    let end = lineBuf.length
+    if (recordStart === 0 && end >= 3 && lineBuf[0] === 0xef && lineBuf[1] === 0xbb && lineBuf[2] === 0xbf) {
+      start = 3
+    }
+    while (start < end && lineBuf[start]! <= 0x20) start += 1
+    while (end > start && lineBuf[end - 1]! <= 0x20) end -= 1
+    if (start === end) return
+    const trimmedBuf = start === 0 && end === lineBuf.length ? lineBuf : lineBuf.subarray(start, end)
+    const entry = parseHydratedTreeEntry(trimmedBuf, recordStart === 0 && start === 0)
+    if (isFirst) firstEntry = entry
+    if (!entry) {
+      skippedCorruptLines += 1
+      return
+    }
+    if (entry.type !== 'session') entries.push(entry)
+  }
+  let stoppedDuringRead = false
+  await forEachJsonlBuffer(file, MAX_SESSION_BYTES, windowStart, windowStart > 0, handle, (lineBuf, recordStart) => {
+    if (options?.shouldStop?.()) {
+      stoppedDuringRead = true
+      return false
+    }
+    ingestBuf(lineBuf, recordStart)
+  })
+  if (stoppedDuringRead) {
+    return { messages: [], historyTruncated: false }
+  }
+  if (recordCount === 0 && windowStart > 0) {
+    const previousNewline = await findPreviousNewline(file, windowStart, handle)
+    if (previousNewline !== null) {
+      const endOffset = previousNewline + 1
+      const startOffset = Math.max(0, endOffset - MAX_SESSION_BYTES)
+      let stoppedFallback = false
+      await forEachJsonlBuffer(
+        file,
+        endOffset - startOffset,
+        startOffset,
+        startOffset > 0,
+        handle,
+        (lineBuf, recordStart) => {
+          if (options?.shouldStop?.()) {
+            stoppedFallback = true
+            return false
+          }
+          ingestBuf(lineBuf, recordStart)
+        }
+      )
+      if (stoppedFallback) {
+        return { messages: [], historyTruncated: false }
+      }
+    }
+  }
+  if (recordCount === 0) {
+    return { messages: [], historyTruncated: windowStart > 0 }
+  }
+  const resolved = branchFromEntriesWithDiagnostics(entries, {
+    skippedCorruptLines,
+    allowUnambiguousRecovery: windowStart === 0
+  })
+  let branch = resolved.branch
+  let projection = messagesFromBranch(branch)
+  let messages = projection.messages
+  const missingParent = branch[0]?.parentId
+  if (!messages.length && windowStart > 0 && missingParent) {
+    entries.length = 0
+    const earlier = await readEarlierBranch(file, missingParent, firstRecordStart, handle, options?.shouldStop)
+    branch = [...earlier, ...branch]
+    projection = messagesFromBranch(branch)
+    messages = projection.messages
+  }
+  const taskMode = taskModeFromBranch(branch)
+  const historyTruncated = windowStart > 0 || resolved.historyTruncated
+  const hydrated = truncateHydratedToolOutputs(messages, HYDRATED_TOOL_OUTPUT_CHARS, true)
+  const result: HydratedSessionConversationRead = {
+    messages: hydrated.messages,
+    ...(windowStart === 0 && originalSession(file, firstEntry) ? { originalSession: true as const } : {}),
+    historyTruncated,
+    ...(taskMode ? { taskMode } : {}),
+    ...(hydrated.truncated.length > 0 ? { toolOutputsTruncated: hydrated.truncated } : {})
+  }
+  hydratedSessionCache.set(key, { mtime: fileStats.mtimeMs, size: fileStats.size, identity, result })
+  if (hydratedSessionCache.size > MAX_CACHED_SESSION_MESSAGE_FILES) {
+    const oldest = hydratedSessionCache.keys().next().value
+    if (oldest !== undefined) hydratedSessionCache.delete(oldest)
+  }
+  return result
 }
 
 /** How many times a conversation file was physically passed over. */
@@ -3758,25 +4312,52 @@ export async function readToolOutputs(
   if (!opened) return {}
   try {
     const stats = await opened.handle.stat()
-    // One pass per line instead of one substring search per wanted id.
-    const matcher = new RegExp(
-      [...wanted].map((id) => id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')
-    )
+    // Pre-filter raw UTF-8 line buffers before decoding or parsing JSON so
+    // megabytes of non-matching records are skipped without string allocation.
+    const remaining = new Map<string, Buffer[]>()
+    for (const id of wanted) {
+      const literal = Buffer.from(id, 'utf8')
+      const jsonEscaped = JSON.stringify(id).slice(1, -1)
+      remaining.set(
+        id,
+        jsonEscaped !== id ? [literal, Buffer.from(jsonEscaped, 'utf8')] : [literal]
+      )
+    }
     const found = new Map<string, ToolOutputRecord>()
     const scanRange = async (startOffset: number, byteLimit: number): Promise<void> => {
       // Counted per physical pass: a batch that has to fall back to the head of
       // a large file costs two, and the perf gate must see that.
       toolOutputScans += 1
-      for await (const raw of readJsonlLines(opened.target, byteLimit, startOffset, false, opened.handle)) {
-        if (!matcher.test(raw)) continue
+      await forEachJsonlBuffer(opened.target, byteLimit, startOffset, false, opened.handle, (lineBuf) => {
+        if (lineBuf.length === 0) return
+        if (
+          remaining.size > 1 &&
+          lineBuf.indexOf(BUF_TOOL_RESULT_ROLE) === -1 &&
+          lineBuf.indexOf(BUF_BACKSLASH_U) === -1
+        ) {
+          return
+        }
+        let matched = false
+        for (const needles of remaining.values()) {
+          for (const needle of needles) {
+            if (lineBuf.indexOf(needle) !== -1) {
+              matched = true
+              break
+            }
+          }
+          if (matched) break
+        }
+        if (!matched) return
+        let raw = lineBuf.toString('utf8')
+        if (raw.charCodeAt(0) === 0xfeff) raw = raw.slice(1)
         try {
           const record = JSON.parse(raw) as {
             type?: string
             message?: { role?: string; toolCallId?: string; content?: unknown; details?: unknown }
           }
-          if (record?.type !== 'message' || record.message?.role !== 'toolResult') continue
+          if (record?.type !== 'message' || record.message?.role !== 'toolResult') return
           const id = record.message.toolCallId
-          if (typeof id !== 'string' || !wanted.has(id) || found.has(id)) continue
+          if (typeof id !== 'string' || !remaining.has(id)) return
           const text = extractText(record.message.content)
           const details = record.message.details
           const carried =
@@ -3788,11 +4369,13 @@ export async function readToolOutputs(
             totalChars: text.length,
             ...(carried === undefined ? {} : { details: carried })
           })
-          if (found.size === wanted.size) break
+          remaining.delete(id)
+          if (remaining.size === 0) return false
         } catch {
           /* a torn line is not the result */
         }
-      }
+        return
+      })
     }
 
     // Recent tool rows live near the tail, so scan a newline-aligned tail window
@@ -4059,11 +4642,18 @@ export async function parseLargeSessionMeta(
 
   const head: TreeEntry[] = []
   let sessionHeader: SessionHeader | undefined
-  for await (const line of readJsonlLines(file, MAX_META_HEAD_BYTES, 0, false, handle)) {
+  await forEachJsonlBuffer(file, MAX_META_HEAD_BYTES, 0, false, handle, (lineBuf, recordStart, _recordEnd, terminated) => {
+    const slimFast = tryExtractSlimMetaFromBuffer(lineBuf, terminated)
+    if (slimFast) {
+      head.push(slimFast as unknown as TreeEntry)
+      return
+    }
+    const decoded = decodeMetadataLine(lineBuf, true)
+    const line = recordStart === 0 && decoded.charCodeAt(0) === 0xfeff ? decoded.slice(1) : decoded
     const entry = parseSessionTreeEntry(line)
     if (entry?.type === 'session') sessionHeader ??= entry as unknown as SessionHeader
     else if (entry) head.push(entry)
-  }
+  })
   if (!sessionHeader) return null
   // Only read the tail when it does not overlap the head, so a small file
   // (tests, an unusually compact session) is not counted twice.
@@ -4071,12 +4661,15 @@ export async function parseLargeSessionMeta(
   const tailStart = Math.max(0, size - MAX_META_TAIL_BYTES)
   let firstTailOffset = tailStart
   if (tailStart > MAX_META_HEAD_BYTES) {
-    for await (const record of readJsonlRecords(file, MAX_META_TAIL_BYTES + 1, tailStart - 1, true, handle)) {
-      const entry = parseSessionTreeEntry(record.line)
-      if (!entry || entry.type === 'session') continue
-      if (!tail.length) firstTailOffset = record.startOffset
+    await forEachJsonlBuffer(file, MAX_META_TAIL_BYTES + 1, tailStart - 1, true, handle, (lineBuf, recordStart, _recordEnd, terminated) => {
+      const slimFast = tryExtractSlimMetaFromBuffer(lineBuf, terminated)
+      const entry = slimFast
+        ? (slimFast as unknown as TreeEntry)
+        : parseSessionTreeEntry(decodeMetadataLine(lineBuf, true))
+      if (!entry || entry.type === 'session') return
+      if (!tail.length) firstTailOffset = recordStart
       tail.push(entry)
-    }
+    })
   }
 
   const isRewindMarker = (entry: TreeEntry): boolean => {
@@ -4164,7 +4757,17 @@ export async function parseSession(
   let lastEntryTimestamp: string | undefined
   let skippedCorruptLines = 0
 
-  await forEachJsonlLine(file, MAX_SESSION_BYTES, 0, false, handle, (raw) => {
+  await forEachJsonlBuffer(file, MAX_SESSION_BYTES, 0, false, handle, (lineBuf, recordStart, _recordEnd, terminated) => {
+    if (!cacheMessages) {
+      const slimFast = tryExtractSlimMetaFromBuffer(lineBuf, terminated)
+      if (slimFast) {
+        if (slimFast.timestamp) lastEntryTimestamp = slimFast.timestamp
+        entries.push(slimFast)
+        return
+      }
+    }
+    const decoded = decodeMetadataLine(lineBuf, !cacheMessages)
+    const raw = recordStart === 0 && decoded.charCodeAt(0) === 0xfeff ? decoded.slice(1) : decoded
     const line = raw.trim()
     if (!line) return
     let parsed: unknown
@@ -4217,7 +4820,7 @@ export async function parseSession(
       }
     }
     entries.push(slim)
-  }, !cacheMessages)
+  })
 
   const sessionHeader = header as SessionHeader | null
   if (!sessionHeader) return null
@@ -6290,14 +6893,30 @@ function matchCachedSearchText(
  * or `"assistant"` inside source code or logs, checking the anchored top-level
  * record envelope avoids parsing megabytes of unsearchable tool output.
  */
-const FAST_SKIPPABLE_TOOL_MESSAGE_PREFIX =
-  /^\s*\{\s*"type"\s*:\s*"message"\s*,\s*(?:"(?:id|parentId|timestamp)"\s*:\s*(?:"[^"\\]*"|null|\d+)\s*,\s*)*"message"\s*:\s*\{\s*"role"\s*:\s*"(?:toolResult|bashExecution)"\s*[,}]/
+const BUF_MESSAGE_KEY = Buffer.from('"message"')
+const BUF_USAGE_KEY = Buffer.from('"usage"')
+const BUF_SESSION_PREFIX = Buffer.from('"session')
+const BUF_SESSION_INFO = Buffer.from('"session_info"')
+const BUF_USER_ROLE = Buffer.from('"user"')
+const BUF_ASSISTANT_ROLE = Buffer.from('"assistant"')
+const BUF_TOOL_RESULT_ROLE = Buffer.from('"toolResult"')
+const BUF_BACKSLASH_U = Buffer.from('\\u')
+
+const FAST_SKIPPABLE_SEARCH_MESSAGE_PREFIX =
+  /^\s*\{\s*"type"\s*:\s*"message"\s*,\s*(?:"(?:id|parentId|timestamp)"\s*:\s*(?:"[^"\\]*"|null|\d+)\s*,\s*)*"message"\s*:\s*\{\s*"role"\s*:\s*"(?:toolResult|bashExecution|system)"\s*[,}]/
 
 function isLargeSkippableToolMessage(raw: string): boolean {
   if (raw.length <= 512) return false
   const head = raw.slice(0, 512)
   if (head.includes('\\u')) return false
-  return FAST_SKIPPABLE_TOOL_MESSAGE_PREFIX.test(head)
+  return FAST_SKIPPABLE_SEARCH_MESSAGE_PREFIX.test(head)
+}
+
+function isLargeSkippableSearchMessageBuf(lineBuf: Buffer): boolean {
+  if (lineBuf.length <= 512) return false
+  const head = lineBuf.subarray(0, 512)
+  if (head.indexOf(BUF_BACKSLASH_U) !== -1) return false
+  return FAST_SKIPPABLE_SEARCH_MESSAGE_PREFIX.test(head.toString('utf8'))
 }
 
 /**
@@ -6349,21 +6968,23 @@ async function searchSessionFile(
   // Two rows from one conversation say enough about why it matched.
   const maxHits = collectOnly ? Number.POSITIVE_INFINITY : Math.min(remaining, 2)
 
-  await forEachJsonlLine(file, maxBytes, startOffset, startOffset > 0, handle, (raw) => {
+  await forEachJsonlBuffer(file, maxBytes, startOffset, startOffset > 0, handle, (lineBuf, recordStart) => {
     if (shouldStop()) {
       readWholeFile = false
       return false
     }
-    if (isLargeSkippableToolMessage(raw)) return
-    const line = raw.trim()
-    if (!line) return
+    if (lineBuf.length === 0) return
+    if (isLargeSkippableSearchMessageBuf(lineBuf)) return
     if (hits.length >= maxHits) {
       // Message records after the hit cap are skipped, so `messages` is no
       // longer the full conversation and must not populate the search cache.
       readWholeFile = false
       // Pi appends `session_info` renames at the end of a JSONL file. Keep
       // scanning cheaply for tail renames without parsing message records.
-      if (!line.includes('"session_info"') && !line.includes('\\u')) return
+      if (lineBuf.indexOf(BUF_SESSION_INFO) === -1 && lineBuf.indexOf(BUF_BACKSLASH_U) === -1) return
+      const decoded = lineBuf.toString('utf8')
+      const line = (recordStart === 0 && decoded.charCodeAt(0) === 0xfeff ? decoded.slice(1) : decoded).trim()
+      if (!line) return
       let record: Record<string, unknown>
       try {
         record = JSON.parse(line) as Record<string, unknown>
@@ -6375,13 +6996,16 @@ async function searchSessionFile(
       }
       return
     }
-    // Skip toolResult, bashExecution, custom, compaction, etc. before JSON.parse.
+    // Skip toolResult, bashExecution, custom, compaction, etc. before decoding or JSON.parse.
     if (
-      !line.includes('"session') &&
-      !line.includes('"user"') &&
-      !line.includes('"assistant"') &&
-      !line.includes('\\u')
+      lineBuf.indexOf(BUF_SESSION_PREFIX) === -1 &&
+      lineBuf.indexOf(BUF_USER_ROLE) === -1 &&
+      lineBuf.indexOf(BUF_ASSISTANT_ROLE) === -1 &&
+      lineBuf.indexOf(BUF_BACKSLASH_U) === -1
     ) return
+    const decoded = lineBuf.toString('utf8')
+    const line = (recordStart === 0 && decoded.charCodeAt(0) === 0xfeff ? decoded.slice(1) : decoded).trim()
+    if (!line) return
     let record: Record<string, unknown>
     try {
       record = JSON.parse(line) as Record<string, unknown>
@@ -7674,6 +8298,101 @@ export async function getAggregatedUsage(customRoot?: string): Promise<Aggregate
     await Promise.all(Array.from({ length: dirWorkers }, () => dirWorker()))
   }
 
+  const hasUnescapedUsageKeyBuf = (buf: Buffer): boolean => {
+    let pos = 0
+    while (pos < buf.length) {
+      const idx = buf.indexOf(BUF_USAGE_KEY, pos)
+      if (idx === -1) return false
+      if (idx === 0 || buf[idx - 1] !== 0x5c) {
+        let after = idx + BUF_USAGE_KEY.length
+        while (after < buf.length && (buf[after] === 0x20 || buf[after] === 0x09)) after += 1
+        if (after < buf.length && buf[after] === 0x3a) return true
+      }
+      pos = idx + BUF_USAGE_KEY.length
+    }
+    return false
+  }
+
+  const tryExtractMessageTimestampFastBuf = (buf: Buffer): number | undefined => {
+    let end = buf.length - 1
+    while (end >= 0 && (buf[end] === 0x20 || buf[end] === 0x09 || buf[end] === 0x0d)) end -= 1
+    if (end < 1 || buf[end] !== 0x7d) return undefined
+    const head = buf.subarray(0, Math.min(buf.length, 1024)).toString('utf8')
+    if (!/^\s*\{/.test(head)) return undefined
+    const messageIdx = head.search(/"message"\s*:\s*\{/)
+    if (messageIdx < 0) return undefined
+    const prefix = head.slice(0, messageIdx)
+    if (!/"type"\s*:\s*"message"/.test(prefix)) return undefined
+
+    const entryTsMatch = prefix.match(/"timestamp"\s*:\s*"([^"]+)"/)
+    if (entryTsMatch) {
+      const parsed = Date.parse(entryTsMatch[1]!)
+      if (parsed > 0) return parsed
+    }
+
+    const tail = buf.subarray(Math.max(0, buf.length - 512)).toString('utf8')
+    const msgNumTs = tail.match(/"timestamp"\s*:\s*(\d+)\s*\}\s*\}\s*$/)
+    if (msgNumTs) {
+      const parsed = Number(msgNumTs[1])
+      if (Number.isFinite(parsed) && parsed > 0) return parsed
+    }
+    return undefined
+  }
+
+  const tryParseAssistantUsageFastBuf = (
+    buf: Buffer,
+    terminated: boolean
+  ): {
+    type: 'message'
+    id: string
+    timestamp: string
+    message: {
+      role: 'assistant'
+      timestamp?: string | number
+      model?: string
+      responseModel?: string
+      usage?: RecordedUsage
+    }
+  } | null => {
+    if (!terminated || buf.length <= 512 || !endsWithDoubleBrace(buf)) return null
+    const head = buf.subarray(0, Math.min(buf.length, 384)).toString('utf8')
+    const match = FAST_META_MESSAGE_PREFIX.exec(head)
+    if (!match || match[4] !== 'assistant') return null
+    const tailStart = Math.max(0, buf.length - 4096)
+    const tail = buf.subarray(tailStart).toString('utf8').trimEnd()
+    if (!tail.endsWith('}}')) return null
+    let anchor = tail.lastIndexOf('],"api":"')
+    if (anchor === -1) anchor = tail.lastIndexOf('],"provider":"')
+    if (anchor === -1) anchor = tail.lastIndexOf('],"model":"')
+    if (anchor === -1) anchor = tail.lastIndexOf('],"usage":{')
+    if (anchor === -1) return null
+    const msgJson = '{"role":"assistant",' + tail.slice(anchor + 2, tail.length - 1)
+    try {
+      const parsedMsg = JSON.parse(msgJson) as {
+        role?: string
+        timestamp?: string | number
+        model?: string
+        responseModel?: string
+        usage?: RecordedUsage
+      }
+      if (!parsedMsg || typeof parsedMsg !== 'object') return null
+      return {
+        type: 'message',
+        id: match[1]!,
+        timestamp: match[3]!,
+        message: {
+          role: 'assistant',
+          timestamp: parsedMsg.timestamp,
+          model: parsedMsg.model,
+          responseModel: parsedMsg.responseModel,
+          usage: parsedMsg.usage
+        }
+      }
+    } catch {
+      return null
+    }
+  }
+
   const tryExtractMessageTimestampFast = (raw: string): number | undefined => {
     const head = raw.slice(0, 1024)
     if (!/^\s*\{/.test(head)) return undefined
@@ -7681,7 +8400,7 @@ export async function getAggregatedUsage(customRoot?: string): Promise<Aggregate
     const messageIdx = head.search(/"message"\s*:\s*\{/)
     if (messageIdx < 0) return undefined
     const prefix = head.slice(0, messageIdx)
-    if (!/"type"\s*:\s*"message"\b/.test(prefix)) return undefined
+    if (!/"type"\s*:\s*"message"/.test(prefix)) return undefined
 
     const entryTsMatch = prefix.match(/"timestamp"\s*:\s*"([^"]+)"/)
     if (entryTsMatch) {
@@ -7818,33 +8537,55 @@ export async function getAggregatedUsage(customRoot?: string): Promise<Aggregate
             let parentSessionKey: string | undefined
             let sessionId = `file:${targetKey}`
 
-            await forEachJsonlLine(opened.target, s.size, 0, false, opened.handle, (raw) => {
+            await forEachJsonlBuffer(opened.target, s.size, 0, false, opened.handle, (lineBuf, recordStart, _recordEnd, terminated) => {
               scannedLines += 1
-              const mayBeSessionHeader = scannedLines === 1 && raw.length <= MAX_META_HEAD_BYTES
-              const mayBeMessage = raw.includes('"message"')
-              if (!mayBeSessionHeader && !mayBeMessage && !raw.includes('"usage"')) return
-              if (!mayBeSessionHeader && mayBeMessage && raw.length > 2048 && !raw.includes('"usage"')) {
-                const fastTs = tryExtractMessageTimestampFast(raw)
-                if (fastTs !== undefined) {
-                  collectTimestamp(fastTs)
-                  return
+              if (lineBuf.length === 0) return
+              const mayBeSessionHeader = scannedLines === 1 && lineBuf.length <= MAX_META_HEAD_BYTES
+              let fastRecord: {
+                type?: string
+                id?: string
+                parentSession?: string
+                timestamp?: string
+                usage?: RecordedUsage
+                model?: string
+                message?: {
+                  role?: string
+                  timestamp?: string | number
+                  model?: string
+                  responseModel?: string
+                  usage?: RecordedUsage
+                }
+              } | null = null
+              if (!mayBeSessionHeader) {
+                const mayBeMessage = lineBuf.indexOf(BUF_MESSAGE_KEY) !== -1
+                const hasUsageBytes = lineBuf.indexOf(BUF_USAGE_KEY) !== -1
+                if (!mayBeMessage && !hasUsageBytes) return
+                const hasRealUsage = hasUsageBytes && hasUnescapedUsageKeyBuf(lineBuf)
+                if (!mayBeMessage && !hasRealUsage) return
+                if (mayBeMessage && lineBuf.length > 512 && !hasRealUsage && terminated) {
+                  const fastTs = tryExtractMessageTimestampFastBuf(lineBuf)
+                  if (fastTs !== undefined) {
+                    collectTimestamp(fastTs)
+                    return
+                  }
+                }
+                if (mayBeMessage && hasRealUsage) {
+                  fastRecord = tryParseAssistantUsageFastBuf(lineBuf, terminated)
                 }
               }
               try {
-                const record = JSON.parse(mayBeSessionHeader ? raw.trim() : raw) as {
-                  type?: string
-                  id?: string
-                  parentSession?: string
-                  timestamp?: string
-                  usage?: RecordedUsage
-                  model?: string
-                  message?: {
-                    role?: string
-                    timestamp?: string | number
-                    model?: string
-                    responseModel?: string
-                    usage?: RecordedUsage
+                let record = fastRecord
+                if (!record) {
+                  const decoded = lineBuf.toString('utf8')
+                  const raw = recordStart === 0 && decoded.charCodeAt(0) === 0xfeff ? decoded.slice(1) : decoded
+                  if (!mayBeSessionHeader && raw.length > 2048 && !raw.includes('"usage"')) {
+                    const fastTs = tryExtractMessageTimestampFast(raw)
+                    if (fastTs !== undefined) {
+                      collectTimestamp(fastTs)
+                      return
+                    }
                   }
+                  record = JSON.parse(mayBeSessionHeader ? raw.trim() : raw) as NonNullable<typeof fastRecord>
                 }
 
                 if (mayBeSessionHeader && record.type === 'session') {
