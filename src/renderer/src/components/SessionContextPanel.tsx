@@ -7,6 +7,7 @@ import { contextRole, contextRoleCounts, type ContextRole } from '../lib/context
 import { useAppStore } from '../store/useAppStore'
 import { useSessionMetaSlice } from '../lib/conversation-scope'
 import { useT } from '../lib/i18n'
+import { rowIndexAfterKey } from '../lib/row-nav'
 import { CopyButton } from './conversation/CopyButton'
 import { ContextCodeBlock } from './ContextCodeBlock'
 import { ContextPanel } from './ContextPanel'
@@ -115,6 +116,7 @@ export function ContextList({ snapshot, breakdown, used }: {
   const [role, setRole] = useState<ContextRole | 'all'>('all')
   const [filter, setFilter] = useState<ContextFilter>()
   const searchRef = useRef<HTMLInputElement>(null)
+  const messagesRef = useRef<HTMLElement>(null)
   const [limit, setLimit] = useState(pageSize)
   const [detailsLoaded, setDetailsLoaded] = useState(false)
   const term = query.trim().toLowerCase()
@@ -146,7 +148,36 @@ export function ContextList({ snapshot, breakdown, used }: {
   return (
     <>
       <Overview snapshot={snapshot} breakdown={breakdown} used={used} onFilter={selectFilter} />
-      <section className="ctx-messages" aria-label={t('Messages')}>
+      <section
+        ref={messagesRef}
+        className="ctx-messages"
+        aria-label={t('Messages')}
+        onKeyDown={(event) => {
+          if (event.altKey || event.ctrlKey || event.metaKey) return
+          if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+          const target = event.target
+          if (event.key === '/' && !event.shiftKey) {
+            const editable =
+              target instanceof HTMLElement &&
+              (target.tagName === 'INPUT' ||
+                target.tagName === 'TEXTAREA' ||
+                target.tagName === 'SELECT' ||
+                target.isContentEditable)
+            if (editable || !searchRef.current) return
+            event.preventDefault()
+            searchRef.current.focus()
+            searchRef.current.select()
+            return
+          }
+          if (!(target instanceof HTMLElement)) return
+          if (!target.matches('.context-row__actions > button:first-child')) return
+          const rows = [...event.currentTarget.querySelectorAll<HTMLElement>('.context-row__actions > button:first-child')]
+          const next = rowIndexAfterKey(event.key, rows.indexOf(target), rows.length)
+          if (next === undefined) return
+          event.preventDefault()
+          rows[next].focus()
+        }}
+      >
         <header className="ctx-messages__head">
           <h3 className="ctx-section__title">{t('Messages')}</h3>
           <span className="ctx-messages__count">{t('Recorded')} · {scope.length}</span>
@@ -190,10 +221,18 @@ export function ContextList({ snapshot, breakdown, used }: {
               aria-label={searchLabel}
               onChange={(event) => { setQuery(event.target.value); setLimit(pageSize) }}
               onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
                 if (event.key === 'Escape' && query) {
                   event.preventDefault()
                   event.stopPropagation()
                   setQuery('')
+                  return
+                }
+                if (event.key === 'ArrowDown' || event.key === 'Enter' || event.key === 'ArrowUp') {
+                  const rows = messagesRef.current?.querySelectorAll<HTMLElement>('.context-row__actions > button:first-child')
+                  if (!rows || rows.length === 0) return
+                  event.preventDefault()
+                  ;(event.key === 'ArrowUp' ? rows[rows.length - 1] : rows[0]).focus()
                 }
               }}
             />

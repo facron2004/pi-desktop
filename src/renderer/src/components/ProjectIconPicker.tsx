@@ -66,7 +66,39 @@ export function ProjectIconPicker({
   }
 
   return (
-    <div className="project-icon-picker" role="dialog" aria-label={t('Change project icon')}>
+    <div
+      className="project-icon-picker"
+      role="dialog"
+      aria-label={t('Change project icon')}
+      onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return
+        if (
+          event.key === '/' &&
+          !event.ctrlKey &&
+          !event.metaKey &&
+          !event.altKey &&
+          !event.shiftKey
+        ) {
+          const target = event.target as HTMLElement | null
+          if (
+            !target ||
+            !target.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]')
+          ) {
+            event.preventDefault()
+            event.stopPropagation()
+            searchRef.current?.focus()
+            searchRef.current?.select()
+            return
+          }
+        }
+        if (event.key === 'Escape' && query && event.target !== searchRef.current) {
+          event.preventDefault()
+          event.stopPropagation()
+          setQuery('')
+          searchRef.current?.focus()
+        }
+      }}
+    >
       <div className="project-icon-picker__head">
         <div className="project-icon-picker__search">
           <Search size={13} />

@@ -34,6 +34,7 @@ import { errorText } from '../lib/ipc-error'
 import { describeMarketplaceError } from '../lib/marketplace-error'
 import { detailKeywords, insideNames, readmeExcerpt } from '../lib/marketplace-details'
 import { withTimeout } from '../lib/with-timeout'
+import { rowIndexAfterKey } from '../lib/row-nav'
 import { useNow } from '../hooks/useNow'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import { useAppStore, type ComposerDraftUse } from '../store/useAppStore'
@@ -172,6 +173,13 @@ function isInstalledEntry(entry: MarketplaceEntry, installedIds: Set<string>): b
 }
 
 /** The sentence the card shows: Chinese when the shelf wrote one and the UI is. */
+function focusMarketplaceCard(grid: HTMLElement | null, event: React.KeyboardEvent): void {
+  const cards = grid?.querySelectorAll<HTMLElement>('.marketplace-card__trigger')
+  if (!cards?.length) return
+  event.preventDefault()
+  cards[event.key === 'ArrowUp' ? cards.length - 1 : 0].focus()
+}
+
 function blurbOf(entry: MarketplaceEntry, language: AppLanguage): string {
   return language === 'zh-CN' && entry.annotation ? entry.annotation : entry.description
 }
@@ -1017,6 +1025,7 @@ export function Marketplace() {
   // A slow refresh must not overwrite a newer one.
   const requestSeq = useRef(0)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
+  const gridRef = useRef<HTMLDivElement>(null)
   const officialEntries = useMemo(() => officialMarketplaceEntries(), [])
 
   const canInstall =
@@ -1448,7 +1457,32 @@ export function Marketplace() {
   ) : null
 
   return (
-    <div className="marketplace-page">
+    <div
+      className="marketplace-page"
+      onKeyDown={(event) => {
+        if (
+          view !== 'marketplace' ||
+          event.key !== '/' ||
+          event.altKey ||
+          event.ctrlKey ||
+          event.metaKey ||
+          event.shiftKey ||
+          event.nativeEvent.isComposing ||
+          event.nativeEvent.keyCode === 229
+        ) return
+        const target = event.target
+        const editable =
+          target instanceof HTMLElement &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
+            target.isContentEditable)
+        if (editable || !searchInputRef.current) return
+        event.preventDefault()
+        searchInputRef.current.focus()
+        searchInputRef.current.select()
+      }}
+    >
       {view === 'manage' ? (
         <ResourceManager onBack={() => setView('marketplace')} />
       ) : (
@@ -1554,6 +1588,10 @@ export function Marketplace() {
                 onChange={(event) => setQuery(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+                  if (event.key === 'ArrowDown' || event.key === 'Enter' || event.key === 'ArrowUp') {
+                    focusMarketplaceCard(gridRef.current, event)
+                    return
+                  }
                   // The native cancel of a controlled search field never reaches
                   // React's state: Escape has to clear it here or the old query
                   // is painted straight back.
@@ -1642,7 +1680,22 @@ export function Marketplace() {
           ) : null}
         </div>
       ) : (
-        <div className="marketplace-grid">{visible.map(renderCard)}</div>
+        <div
+          ref={gridRef}
+          className="marketplace-grid"
+          onKeyDown={(event) => {
+            if (event.altKey || event.ctrlKey || event.metaKey) return
+            const target = event.target
+            if (!(target instanceof HTMLElement) || !target.matches('.marketplace-card__trigger')) return
+            const cards = [...event.currentTarget.querySelectorAll<HTMLElement>('.marketplace-card__trigger')]
+            const next = rowIndexAfterKey(event.key, cards.indexOf(target), cards.length)
+            if (next === undefined) return
+            event.preventDefault()
+            cards[next].focus()
+          }}
+        >
+          {visible.map(renderCard)}
+        </div>
       )}
 
         </>

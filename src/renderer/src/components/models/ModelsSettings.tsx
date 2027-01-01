@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { ChevronRight, Loader2, Plus, Server, Trash2 } from 'lucide-react'
 import type { ProviderProfile } from '@shared/providers'
 import { useProviders } from '../../hooks/useProviders'
 import { useT } from '../../lib/i18n'
+import { rowIndexAfterKey } from '../../lib/row-nav'
 import { useAppStore } from '../../store/useAppStore'
 import { ConfirmDialog } from '../ConfirmDialog'
 import { ProviderEditor } from './ProviderEditor'
@@ -198,7 +199,30 @@ export function ModelsSettings() {
         <p>{t('Configure providers, fetch their models, and choose where Pi connects.')}</p>
       </header>
       <div className="provider-workbench">
-        <div className="provider-rail" role="group" aria-label={t('Providers')}>
+        <div
+          className="provider-rail"
+          role="group"
+          aria-label={t('Providers')}
+          onKeyDown={(event: KeyboardEvent<HTMLDivElement>) => {
+            if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+            const target =
+              event.target instanceof HTMLElement
+                ? event.target.closest<HTMLButtonElement>('.provider-row, .provider-rail__add')
+                : null
+            if (!target) return
+            const items = Array.from(
+              event.currentTarget.querySelectorAll<HTMLButtonElement>(
+                '.provider-row:not(:disabled), .provider-rail__add:not(:disabled)'
+              )
+            )
+            const current = items.indexOf(target)
+            if (current < 0) return
+            const next = rowIndexAfterKey(event.key, current, items.length)
+            if (next === undefined) return
+            event.preventDefault()
+            items[next]?.focus()
+          }}
+        >
           {controller.loading ? (
             <div className="provider-rail__note" role="status">{t('Loading providers…')}</div>
           ) : null}

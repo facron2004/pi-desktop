@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import {
   ArrowDown,
   ArrowUp,
@@ -250,6 +250,8 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
   const pendingJumpRef = useRef<number | null>(null)
   const hasJumpedRef = useRef(false)
   const findInputRef = useRef<HTMLInputElement>(null)
+  // openFind sets this when the find input is not mounted yet.
+  const findFocusPendingRef = useRef(false)
   const findOpenerRef = useRef<HTMLElement | null>(null)
   const findOpenRef = useRef(false)
   // The file-actions menu sits inside this viewer, whose own Escape handling
@@ -464,11 +466,24 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
       findOpenRef.current = true
       setFindOpen(true)
     }
-    window.requestAnimationFrame(() => {
-      findInputRef.current?.focus()
-      findInputRef.current?.select()
-    })
+    const input = findInputRef.current
+    if (input) {
+      input.focus()
+      input.select()
+    } else {
+      findFocusPendingRef.current = true
+    }
   }, [])
+
+  useLayoutEffect(() => {
+    if (!findOpen) findFocusPendingRef.current = false
+    if (!findOpen || !findFocusPendingRef.current) return
+    const input = findInputRef.current
+    if (!input) return
+    findFocusPendingRef.current = false
+    input.focus()
+    input.select()
+  }, [findOpen, sourceMode, content])
 
   const paintedSelectionRef = useRef<PaintedSelection | null>(null)
 
@@ -789,6 +804,44 @@ export function FileViewer({ file, root, line }: FileViewerProps) {
       return
     }
     if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+    if (
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key === '/' &&
+      !actionsMenuOpenRef.current
+    ) {
+      const target = event.target
+      const editable =
+        target instanceof HTMLElement &&
+        (target.isContentEditable ||
+          target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT')
+      if (!editable) {
+        event.preventDefault()
+        event.stopPropagation()
+        if ((content?.language === 'markdown' || content?.language === 'html') && !sourceMode) {
+          setSourceMode(true)
+        }
+        openFind()
+        return
+      }
+    }
+    if (
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      event.key === 'F3' &&
+      findOpenRef.current &&
+      !actionsMenuOpenRef.current
+    ) {
+      event.preventDefault()
+      event.stopPropagation()
+      step(event.shiftKey ? -1 : 1)
+      return
+    }
     // While the file-actions menu is open it owns Escape: leaving the key
     // unmarked lets it reach the popover, which closes the menu and marks it
     // itself. Clearing the find bar or a selection waits for the next press.

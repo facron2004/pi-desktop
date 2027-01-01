@@ -213,7 +213,21 @@ export const BranchMenu = memo(function BranchMenu({
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey) return
             const active = document.activeElement
-            if (!(active instanceof HTMLElement) || active === searchInputRef.current || active.tagName === 'INPUT') return
+            if (
+              !(active instanceof HTMLElement) ||
+              active === searchInputRef.current ||
+              active.tagName === 'INPUT' ||
+              active.tagName === 'TEXTAREA' ||
+              active.tagName === 'SELECT' ||
+              active.isContentEditable
+            ) return
+            if (event.key === '/' && searchInputRef.current) {
+              event.preventDefault()
+              event.stopPropagation()
+              searchInputRef.current.focus()
+              searchInputRef.current.select()
+              return
+            }
             if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
             const items = Array.from(
               event.currentTarget.querySelectorAll<HTMLElement>(
@@ -250,6 +264,12 @@ export const BranchMenu = memo(function BranchMenu({
               onChange={(e) => setSearchQuery(e.target.value)}
               onKeyDown={(event) => {
                 if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+                if (event.key === 'Escape' && searchQuery) {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  setSearchQuery('')
+                  return
+                }
                 const count = filteredBranches.length
                 if (!count) return
                 if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {

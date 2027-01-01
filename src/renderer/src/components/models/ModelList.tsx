@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { Check, ChevronRight, Download, LoaderCircle, Plus, Trash2 } from 'lucide-react'
 import type { ModelParameter, ProviderModel } from '@shared/providers'
 import type { EditorModel } from '../../hooks/useProviders'
 import { useT } from '../../lib/i18n'
+import { rowIndexAfterKey } from '../../lib/row-nav'
 import { ConfirmDialog } from '../ConfirmDialog'
 import { Switch } from '../Switch'
 import { ModelParameters } from './ModelParameters'
@@ -58,6 +59,17 @@ export function ModelList({ models, selectedId, external, locked, busy, fetching
 
   // A named model carries configuration the reader may have typed by hand, so
   // it asks first. A blank row is a line someone just opened and abandoned.
+  const moveExpandFocus = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    const root = sectionRef.current
+    if (!root) return
+    const buttons = Array.from(root.querySelectorAll<HTMLButtonElement>('.provider-models__expand'))
+    const next = rowIndexAfterKey(event.key, buttons.indexOf(event.currentTarget), buttons.length)
+    if (next === undefined) return
+    event.preventDefault()
+    buttons[next]?.focus()
+  }
+
   const requestRemove = (model: EditorModel) => {
     if (model.id.trim()) setPendingRemove(model)
     else removeNow(model)
@@ -115,6 +127,7 @@ export function ModelList({ models, selectedId, external, locked, busy, fetching
                 <div className="provider-models__row">
                   <button
                     className="icon-btn provider-models__expand"
+                    onKeyDown={moveExpandFocus}
                     type="button"
                     aria-expanded={expanded}
                     aria-controls={expanded ? detailsId : undefined}

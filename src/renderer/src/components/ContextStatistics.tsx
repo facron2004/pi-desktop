@@ -2,6 +2,7 @@ import { useMemo, useState, type ReactNode } from 'react'
 import { ChevronRight } from 'lucide-react'
 import type { ContextBreakdown, SessionContextSnapshot } from '@shared/types'
 import { categoryLabels, contextShareLabel as share, contextStats, type ContextFilter } from '../lib/context-stats'
+import { rowIndexAfterKey } from '../lib/row-nav'
 import { ContextTurnRows } from './ContextTurnRows'
 import { useT } from '../lib/i18n'
 import { formatNumber } from '../lib/intl'
@@ -51,7 +52,48 @@ export function ContextStatistics({ snapshot, breakdown, used, onFilter }: {
   }
 
   return (
-    <section className="context-stats" aria-label={t('Detailed usage')}>
+    <section
+      className="context-stats"
+      aria-label={t('Detailed usage')}
+      onKeyDown={(event) => {
+        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+        if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+        const target = event.target
+        if (!(target instanceof HTMLButtonElement)) return
+        // The three view tabs sit side by side: Left/Right move the focus
+        // between them without switching the view, which Enter or Space does.
+        const tabs = target.parentElement
+        if (tabs?.classList.contains('context-stats__tabs')) {
+          if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+          const buttons = Array.from(tabs.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'))
+          const current = buttons.indexOf(target)
+          if (current < 0) return
+          const next =
+            event.key === 'ArrowRight'
+              ? Math.min(buttons.length - 1, current + 1)
+              : event.key === 'ArrowLeft'
+                ? Math.max(0, current - 1)
+                : event.key === 'Home'
+                  ? 0
+                  : buttons.length - 1
+          event.preventDefault()
+          if (next !== current) buttons[next]?.focus()
+          return
+        }
+        // Category, tool and turn rows: Up/Down/Home/End move the focus only,
+        // so passing over a row never applies its filter or expands a turn.
+        if (!target.classList.contains('context-stats__row')) return
+        const rows = Array.from(
+          event.currentTarget.querySelectorAll<HTMLButtonElement>('button.context-stats__row:not(:disabled)')
+        )
+        const current = rows.indexOf(target)
+        if (current < 0) return
+        const next = rowIndexAfterKey(event.key, current, rows.length)
+        if (next === undefined) return
+        event.preventDefault()
+        rows[next]?.focus()
+      }}
+    >
       <div className="context-stats__tabs">
         <button type="button" aria-pressed={view === 'category'} onClick={() => { setView('category'); setLimit(initialRows) }}>
           {t('By category')} · {stats.categories.length}

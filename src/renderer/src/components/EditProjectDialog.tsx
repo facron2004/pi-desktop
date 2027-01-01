@@ -7,6 +7,7 @@ import { useDialogFocus } from '../hooks/useDialogFocus'
 import { useT } from '../lib/i18n'
 import { errorTextOr } from '../lib/ipc-error'
 import { basename, normalisePathKey, samePath } from '../lib/path'
+import { rowIndexAfterKey } from '../lib/row-nav'
 import {
   addProjectFolder,
   promoteProjectFolder,
@@ -355,6 +356,44 @@ export function EditProjectDialog({
                 className="project-edit__folder-list"
                 role="group"
                 aria-labelledby="project-edit-folders-label"
+                onKeyDown={(event) => {
+                  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+                  const target = event.target instanceof HTMLButtonElement ? event.target : null
+                  if (!target) return
+                  if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+                    const row = target.closest('.project-edit__folder-item')
+                    if (!row) return
+                    const rowButtons = Array.from(
+                      row.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')
+                    )
+                    const current = rowButtons.indexOf(target)
+                    if (current < 0 || rowButtons.length < 2) return
+                    const next =
+                      event.key === 'ArrowRight'
+                        ? Math.min(current + 1, rowButtons.length - 1)
+                        : Math.max(current - 1, 0)
+                    if (next === current) return
+                    event.preventDefault()
+                    rowButtons[next]?.focus()
+                    return
+                  }
+                  const selector = target.classList.contains('project-edit__primary-btn')
+                    ? '.project-edit__primary-btn:not(:disabled), .project-edit__add-row:not(:disabled)'
+                    : target.classList.contains('project-edit__remove-btn') ||
+                        target.classList.contains('project-edit__add-row')
+                      ? '.project-edit__remove-btn:not(:disabled), .project-edit__add-row:not(:disabled)'
+                      : null
+                  if (!selector) return
+                  const buttons = Array.from(
+                    event.currentTarget.querySelectorAll<HTMLButtonElement>(selector)
+                  )
+                  const current = buttons.indexOf(target)
+                  if (current < 0) return
+                  const next = rowIndexAfterKey(event.key, current, buttons.length)
+                  if (next === undefined) return
+                  event.preventDefault()
+                  buttons[next]?.focus()
+                }}
               >
                 {folders.map((folderPath, index) => {
                   const isPrimary = index === 0

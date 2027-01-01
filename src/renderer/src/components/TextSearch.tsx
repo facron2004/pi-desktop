@@ -125,6 +125,21 @@ export function TextSearch({
           onClose()
           return
         }
+        if (!event.altKey && !event.ctrlKey && !event.metaKey && event.key === '/') {
+          const target = event.target
+          const editable =
+            target instanceof HTMLElement &&
+            (target.tagName === 'INPUT' ||
+              target.tagName === 'TEXTAREA' ||
+              target.tagName === 'SELECT' ||
+              target.isContentEditable)
+          if (!editable && inputRef.current) {
+            event.preventDefault()
+            inputRef.current.focus()
+            inputRef.current.select()
+            return
+          }
+        }
         // The hits are one keyboard column: the arrows walk them and the first
         // one hands focus back to the field.
         if (event.altKey || event.ctrlKey || event.metaKey) return
@@ -163,6 +178,15 @@ export function TextSearch({
               if (first) {
                 event.preventDefault()
                 first.focus()
+              }
+              return
+            }
+            if (event.key === 'ArrowUp') {
+              const hits = inputRef.current?.closest('.text-search')?.querySelectorAll<HTMLElement>('[data-text-search-hit]')
+              const last = hits && hits.length > 0 ? hits[hits.length - 1] : null
+              if (last) {
+                event.preventDefault()
+                last.focus()
               }
               return
             }

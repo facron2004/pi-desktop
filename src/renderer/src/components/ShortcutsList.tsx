@@ -304,8 +304,28 @@ export function ShortcutsList({
       ? `${heldModifiers.map((key) => formatPlatformShortcut(key, platform)).join(' + ')} + …`
       : t('Press keys…')
 
+  const onViewKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!searchable || recording) return
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+    if (event.altKey || event.ctrlKey || event.metaKey || event.key !== '/') return
+    const target = event.target
+    if (
+      target instanceof HTMLElement &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.isContentEditable)
+    ) {
+      return
+    }
+    event.preventDefault()
+    event.stopPropagation()
+    searchRef.current?.focus()
+    searchRef.current?.select()
+  }
+
   return (
-    <div className="shortcuts-view">
+    <div className="shortcuts-view" onKeyDown={onViewKeyDown}>
       {searchable ? (
         <div className="shortcuts-search">
           <Search size={15} className="shortcuts-search__icon" aria-hidden="true" />
@@ -321,7 +341,17 @@ export function ShortcutsList({
                 event.preventDefault()
                 event.stopPropagation()
                 setQuery('')
+                return
               }
+              if (event.altKey || event.ctrlKey || event.metaKey) return
+              if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+              const items = [
+                ...(listRef.current?.querySelectorAll<HTMLElement>('.shortcut-pill--editable:not(:disabled)') ?? [])
+              ]
+              if (items.length === 0) return
+              event.preventDefault()
+              const next = event.key === 'ArrowDown' ? items[0] : items[items.length - 1]
+              next?.focus()
             }}
             placeholder={t('Search shortcuts...')}
             aria-label={t('Search shortcuts...')}

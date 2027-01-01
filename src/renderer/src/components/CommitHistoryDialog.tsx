@@ -727,17 +727,37 @@ export function CommitHistoryDialog({ onClose }: { onClose: () => void }) {
                       setFilter('')
                       return
                     }
-                    if (event.key !== 'ArrowDown' || event.altKey || event.ctrlKey || event.metaKey) return
-                    const first = visibleCommits?.[0]
-                    if (!first) return
+                    if (event.altKey || event.ctrlKey || event.metaKey) return
+                    if (event.key === 'Enter' && !event.shiftKey) {
+                      const first = visibleCommits?.[0]
+                      if (!first) return
+                      event.preventDefault()
+                      setSelected(first.fullHash)
+                      setDetailHash(first.hash)
+                      return
+                    }
+                    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+                    if (!visibleCommits || visibleCommits.length === 0) return
+                    const targetIndex = event.key === 'ArrowDown' ? 0 : visibleCommits.length - 1
+                    const targetCommit = visibleCommits[targetIndex]
+                    if (!targetCommit) return
                     event.preventDefault()
-                    setSelected(first.fullHash)
-                    const row = rowsRef.current?.querySelector<HTMLElement>(`[data-commit-row="${first.fullHash}"]`)
+                    setSelected(targetCommit.fullHash)
+                    const list = rowsRef.current
+                    if (list) {
+                      const viewportHeight = list.clientHeight || viewportHeightRef.current
+                      const nextScrollTop = commitGraphScrollTopForRow(targetIndex, list.scrollTop, viewportHeight)
+                      if (nextScrollTop !== list.scrollTop) {
+                        list.scrollTop = nextScrollTop
+                        syncWindow(nextScrollTop, viewportHeight, visibleCommits.length)
+                      }
+                    }
+                    const row = list?.querySelector<HTMLElement>(`[data-commit-row="${targetCommit.fullHash}"]`)
                     if (row) {
                       pendingFocusHashRef.current = null
                       row.focus({ preventScroll: true })
                     } else {
-                      pendingFocusHashRef.current = first.fullHash
+                      pendingFocusHashRef.current = targetCommit.fullHash
                     }
                   }}
                 />

@@ -813,8 +813,51 @@ export function ScheduledTasksDialog() {
     </Popover>
   )
 
+  const handleSearchNavKey = (event: React.KeyboardEvent<HTMLInputElement>): boolean => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return false
+    if (event.key === 'Enter' && !event.shiftKey) {
+      const first = visibleTasks[0]
+      if (!first) return false
+      event.preventDefault()
+      if (blockedSwitch) {
+        unsavedRef.current?.querySelector<HTMLButtonElement>('button')?.focus()
+        return true
+      }
+      openTask(first)
+      return true
+    }
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return false
+    const rows = [
+      ...(listPaneRef.current?.querySelectorAll<HTMLElement>('[data-scheduled-task]') ?? [])
+    ]
+    if (rows.length === 0) return false
+    event.preventDefault()
+    const row = event.key === 'ArrowDown' ? rows[0] : rows[rows.length - 1]
+    row?.focus()
+    return true
+  }
+
+  const onPaneKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+    if (event.altKey || event.ctrlKey || event.metaKey || event.key !== '/') return
+    const target = event.target
+    if (
+      target instanceof HTMLElement &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.isContentEditable)
+    ) {
+      return
+    }
+    event.preventDefault()
+    event.stopPropagation()
+    searchInputRef.current?.focus()
+    searchInputRef.current?.select()
+  }
+
   return (
-    <div className="scheduled-tasks" data-detail={detailOpen ? 'open' : 'closed'}>
+    <div className="scheduled-tasks" data-detail={detailOpen ? 'open' : 'closed'} onKeyDown={onPaneKeyDown}>
       <section ref={listPaneRef} className="scheduled-tasks__list-pane" aria-label={t('Scheduled tasks')}>
         <div className="scheduled-tasks__scroll">
           <div className="scheduled-tasks__content">
@@ -855,6 +898,7 @@ export function ScheduledTasksDialog() {
                   onChange={(event) => setSearch(event.target.value)}
                   onKeyDown={(event) => {
                     if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+                    if (handleSearchNavKey(event)) return
                     // A controlled `type="search"` field does not clear itself
                     // on Escape: the browser's native cancel never reaches the
                     // React state, so the old value is painted straight back.

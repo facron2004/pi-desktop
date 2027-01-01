@@ -514,7 +514,30 @@ export const CommandsPanel = memo(function CommandsPanel({
         </h2>
       </header>
       <div className="commands__toolbar">
-        <div className="commands__scopes" role="group" aria-label={t('Commands')}>
+        <div
+          className="commands__scopes"
+          role="group"
+          aria-label={t('Commands')}
+          onKeyDown={(event) => {
+            if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+            const target = (event.target as HTMLElement | null)?.closest<HTMLButtonElement>('button')
+            if (!target) return
+            const buttons = Array.from(
+              event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')
+            )
+            const current = buttons.indexOf(target)
+            if (current < 0 || buttons.length === 0) return
+            let next = -1
+            if (event.key === 'ArrowRight') next = (current + 1) % buttons.length
+            else if (event.key === 'ArrowLeft') next = (current - 1 + buttons.length) % buttons.length
+            else if (event.key === 'Home') next = 0
+            else if (event.key === 'End') next = buttons.length - 1
+            if (next < 0) return
+            event.preventDefault()
+            buttons[next]?.focus()
+            buttons[next]?.click()
+          }}
+        >
           <button
             type="button"
             className="commands__scope"

@@ -576,7 +576,29 @@ export function CommitDialog({
                 ) : null}
               </div>
 
-              <div className="commit__templates" role="group" aria-label={t('Commit message templates')}>
+              <div
+                className="commit__templates"
+                role="group"
+                aria-label={t('Commit message templates')}
+                onKeyDown={(event) => {
+                  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+                  const target = (event.target as HTMLElement | null)?.closest<HTMLButtonElement>('button')
+                  if (!target) return
+                  const buttons = Array.from(
+                    event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')
+                  )
+                  const current = buttons.indexOf(target)
+                  if (current < 0 || buttons.length === 0) return
+                  let next = -1
+                  if (event.key === 'ArrowRight') next = (current + 1) % buttons.length
+                  else if (event.key === 'ArrowLeft') next = (current - 1 + buttons.length) % buttons.length
+                  else if (event.key === 'Home') next = 0
+                  else if (event.key === 'End') next = buttons.length - 1
+                  if (next < 0) return
+                  event.preventDefault()
+                  buttons[next]?.focus()
+                }}
+              >
                 {TEMPLATES.map((tag) => (
                   <button
                     key={tag}

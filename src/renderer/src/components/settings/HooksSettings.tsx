@@ -435,7 +435,13 @@ export function HooksSettings() {
             className="hooks-form"
             ref={formRef}
             onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing || event.key !== 'Escape' || saving) return
+              if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || saving) return
+              if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+                event.preventDefault()
+                void saveDraft()
+                return
+              }
+              if (event.key !== 'Escape') return
               if (event.currentTarget.querySelector('[aria-expanded="true"]')) return
               event.preventDefault()
               event.stopPropagation()

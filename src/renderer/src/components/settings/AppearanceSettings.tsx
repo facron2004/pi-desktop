@@ -890,6 +890,25 @@ export function AppearanceSettings({
                     className="font-menu"
                     onKeyDown={(event) => {
                       if (event.nativeEvent.isComposing || event.keyCode === 229) return
+                      if (
+                        event.key === '/' &&
+                        !event.ctrlKey &&
+                        !event.metaKey &&
+                        !event.altKey &&
+                        !event.shiftKey
+                      ) {
+                        const target = event.target as HTMLElement | null
+                        if (
+                          !target ||
+                          !target.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]')
+                        ) {
+                          event.preventDefault()
+                          event.stopPropagation()
+                          fontSearchRef.current?.focus()
+                          fontSearchRef.current?.select()
+                          return
+                        }
+                      }
                       if (event.key === 'Escape' && fontQuery) {
                         event.preventDefault()
                         event.stopPropagation()
@@ -922,6 +941,15 @@ export function AppearanceSettings({
                             const target =
                               (!fontQuery ? list?.querySelector<HTMLButtonElement>('.popover__item[data-selected="true"]') : null) ??
                               list?.querySelector<HTMLButtonElement>('.popover__item')
+                            target?.focus()
+                            target?.scrollIntoView({ block: 'nearest' })
+                            return
+                          }
+                          if (event.key === 'ArrowUp') {
+                            event.preventDefault()
+                            const list = event.currentTarget.closest('.font-menu')?.querySelector<HTMLElement>('.font-menu__list')
+                            const items = list?.querySelectorAll<HTMLButtonElement>('.popover__item')
+                            const target = items && items.length > 0 ? items[items.length - 1] : null
                             target?.focus()
                             target?.scrollIntoView({ block: 'nearest' })
                             return

@@ -993,7 +993,26 @@ export function ResourceManager({
       )}
 
       {only ? null : (
-        <div className="segmented marketplace-manage__filters" role="group" aria-label={t('Resource types')}>
+        <div
+          className="segmented marketplace-manage__filters"
+          role="group"
+          aria-label={t('Resource types')}
+          onKeyDown={(event) => {
+            if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+            const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button'))
+            const current = buttons.indexOf(event.target as HTMLButtonElement)
+            if (current < 0 || buttons.length === 0) return
+            let next = -1
+            if (event.key === 'ArrowRight') next = (current + 1) % buttons.length
+            else if (event.key === 'ArrowLeft') next = (current - 1 + buttons.length) % buttons.length
+            else if (event.key === 'Home') next = 0
+            else if (event.key === 'End') next = buttons.length - 1
+            if (next < 0) return
+            event.preventDefault()
+            buttons[next]?.focus()
+            buttons[next]?.click()
+          }}
+        >
           <button
             type="button"
             data-active={filter === 'plugin'}

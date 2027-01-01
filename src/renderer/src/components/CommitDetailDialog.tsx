@@ -27,6 +27,25 @@ import '../styles/commit-detail.css'
 type LoadState = 'loading' | 'error' | 'ready'
 type FileDiffState = GitCommitFileDiff | 'loading' | 'error'
 
+/**
+ * Down and Enter in the file filter move focus to the first matching file, Up
+ * to the last one. Focus only: opening a diff reads it from git. Returns true
+ * when the key was one of those and was handled.
+ */
+function focusCommitDetailFilterRow(
+  event: React.KeyboardEvent<HTMLInputElement>,
+  dialog: HTMLElement | null
+): boolean {
+  if (event.key !== 'ArrowDown' && event.key !== 'Enter' && event.key !== 'ArrowUp') return false
+  if (event.altKey || event.ctrlKey || event.metaKey) return false
+  const rows = dialog?.querySelectorAll<HTMLElement>('[data-commit-detail-row]')
+  if (!rows || rows.length === 0) return false
+  event.preventDefault()
+  const target = event.key === 'ArrowUp' ? rows[rows.length - 1] : rows[0]
+  target.focus()
+  return true
+}
+
 /** The file filter only earns its row when the list is long enough to scan. */
 const FILTER_THRESHOLD = 6
 
@@ -256,6 +275,30 @@ export function CommitDetailDialog({ hash, onClose }: { hash: string; onClose: (
         aria-labelledby="commit-detail-title"
         tabIndex={-1}
         onMouseDown={(event) => event.stopPropagation()}
+        onKeyDown={(event) => {
+          // '/' focuses the file filter when the commit has one. Typing it into
+          // a field, or composing it with an IME, keeps the character.
+          if (
+            event.key !== '/' ||
+            event.ctrlKey ||
+            event.metaKey ||
+            event.altKey ||
+            event.nativeEvent.isComposing ||
+            event.nativeEvent.keyCode === 229
+          ) return
+          const origin = event.target
+          const editable =
+            origin instanceof HTMLElement &&
+            (origin.tagName === 'INPUT' ||
+              origin.tagName === 'TEXTAREA' ||
+              origin.tagName === 'SELECT' ||
+              origin.isContentEditable)
+          const input = filterInputRef.current
+          if (editable || !input) return
+          event.preventDefault()
+          input.focus()
+          input.select()
+        }}
       >
         <div className="modal__head">
           <div className="commit-detail__titles">
@@ -414,6 +457,7 @@ export function CommitDetailDialog({ hash, onClose }: { hash: string; onClose: (
                       // The dialog hook lets this field own Escape while it has
                       // text; the first Escape clears the filter, the next one
                       // closes the dialog like anywhere else.
+                      if (focusCommitDetailFilterRow(event, dialogRef.current)) return
                       if (event.key !== 'Escape' || !filter) return
                       event.preventDefault()
                       event.stopPropagation()

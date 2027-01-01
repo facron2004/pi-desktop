@@ -28,6 +28,7 @@ import { formatPlatformShortcut, keysFor, withChordHint, type ShortcutId } from 
 import { useT } from '../lib/i18n'
 import { prefersReducedMotion } from '../lib/motion'
 import { adjacentTabId, tabIndexAfterClose } from '../lib/tab-focus'
+import { rowIndexAfterKey } from '../lib/row-nav'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import { ErrorBoundary } from './ErrorBoundary'
 import { Popover } from './Popover'
@@ -1037,7 +1038,22 @@ function ToolStart({ onOpen }: { onOpen: (view: Exclude<ToolPanelView, 'start'>)
     <div className="tool-start">
       <div className="tool-start__panel">
         <div className="tool-start__caption">{t('Start from here')}</div>
-        <div className="tool-start__list">
+        <div
+          className="tool-start__list"
+          onKeyDown={(event) => {
+            if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+            const target = (event.target as HTMLElement | null)?.closest<HTMLButtonElement>('button')
+            if (!target) return
+            const buttons = Array.from(
+              event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')
+            )
+            const current = buttons.indexOf(target)
+            const next = rowIndexAfterKey(event.key, current, buttons.length)
+            if (next === undefined) return
+            event.preventDefault()
+            buttons[next]?.focus()
+          }}
+        >
           {/* Every page is a place to start from now: the Commands page opens
               on its index, so it has something to show without a clicked row. */}
           {TABS.map((entry) => {

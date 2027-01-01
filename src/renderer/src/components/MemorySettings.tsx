@@ -5,6 +5,7 @@ import { useT } from '../lib/i18n'
 import { dateTimeFormat } from '../lib/intl'
 import { errorText } from '../lib/ipc-error'
 import { basename, normalisePathKey } from '../lib/path'
+import { rowIndexAfterKey } from '../lib/row-nav'
 import {
   readCollapsedMemoryGroups,
   toggleCollapsedMemoryGroup,
@@ -469,7 +470,44 @@ export function MemorySettings() {
               {t('No memories yet. Finished conversations will appear here after Pi learns from them.')}
             </div>
           ) : (
-            <div className="memory-list">
+            <div
+              className="memory-list"
+              onKeyDown={(event) => {
+                if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+                const target = (event.target as HTMLElement | null)?.closest<HTMLButtonElement>('button')
+                if (!target) return
+                if (target.classList.contains('memory-group__head')) {
+                  const expanded = target.getAttribute('aria-expanded') === 'true'
+                  if (event.key === 'ArrowRight' && !expanded) {
+                    event.preventDefault()
+                    target.click()
+                    return
+                  }
+                  if (event.key === 'ArrowLeft' && expanded) {
+                    event.preventDefault()
+                    target.click()
+                    return
+                  }
+                  const heads = Array.from(
+                    event.currentTarget.querySelectorAll<HTMLButtonElement>('.memory-group__head:not(:disabled)')
+                  )
+                  const next = rowIndexAfterKey(event.key, heads.indexOf(target), heads.length)
+                  if (next === undefined) return
+                  event.preventDefault()
+                  heads[next]?.focus()
+                  return
+                }
+                if (target.classList.contains('memory-row__delete')) {
+                  const buttons = Array.from(
+                    event.currentTarget.querySelectorAll<HTMLButtonElement>('.memory-row__delete:not(:disabled)')
+                  )
+                  const next = rowIndexAfterKey(event.key, buttons.indexOf(target), buttons.length)
+                  if (next === undefined) return
+                  event.preventDefault()
+                  buttons[next]?.focus()
+                }
+              }}
+            >
               {groups.map((group) => {
                 const isCollapsed = collapsed.has(group.key)
                 return (

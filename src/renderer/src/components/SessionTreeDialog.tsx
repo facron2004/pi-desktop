@@ -418,6 +418,29 @@ export function SessionTreeDialog({ onClose }: { onClose: () => void }) {
         onMouseDown={(event) => event.stopPropagation()}
         onKeyDown={(event) => {
           if (event.altKey || event.ctrlKey || event.metaKey) return
+          // '/' anywhere in the tree focuses the filter, the way the file tree,
+          // commit history and review filters are reached. Typing it into a
+          // field, or composing it with an IME, keeps the character.
+          if (
+            event.key === '/' &&
+            !event.nativeEvent.isComposing &&
+            event.nativeEvent.keyCode !== 229
+          ) {
+            const origin = event.target
+            const editable =
+              origin instanceof HTMLElement &&
+              (origin.tagName === 'INPUT' ||
+                origin.tagName === 'TEXTAREA' ||
+                origin.tagName === 'SELECT' ||
+                origin.isContentEditable)
+            const input = filterRef.current
+            if (!editable && input) {
+              event.preventDefault()
+              input.focus()
+              input.select()
+            }
+            return
+          }
           const keys: TreeNavKey[] = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End']
           if (!keys.includes(event.key as TreeNavKey)) return
           const target = event.target
@@ -466,11 +489,23 @@ export function SessionTreeDialog({ onClose }: { onClose: () => void }) {
                       setQuery('')
                       return
                     }
-                    if (event.key !== 'ArrowDown' || event.altKey || event.ctrlKey || event.metaKey) return
-                    const first = dialogRef.current?.querySelector<HTMLElement>('[data-tree-row-id]')
-                    if (!first) return
+                    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+                    if (event.altKey || event.ctrlKey || event.metaKey) return
+                    // Down and Enter step into the first visible row; Up wraps to
+                    // the last one, like the review and file-tree filters.
+                    if (event.key === 'ArrowDown' || event.key === 'Enter') {
+                      const first = dialogRef.current?.querySelector<HTMLElement>('[data-tree-row-id]')
+                      if (!first) return
+                      event.preventDefault()
+                      first.focus()
+                      return
+                    }
+                    if (event.key !== 'ArrowUp') return
+                    const rows = dialogRef.current?.querySelectorAll<HTMLElement>('[data-tree-row-id]')
+                    const last = rows && rows.length > 0 ? rows[rows.length - 1] : null
+                    if (!last) return
                     event.preventDefault()
-                    first.focus()
+                    last.focus()
                   }}
                 />
                 {query ? (

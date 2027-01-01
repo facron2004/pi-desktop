@@ -458,6 +458,32 @@ export function SettingsScreen({
           searchRef.current?.select()
           return
         }
+        if (
+          event.key === '/' &&
+          !event.ctrlKey &&
+          !event.metaKey &&
+          !event.altKey &&
+          !event.shiftKey &&
+          !event.defaultPrevented &&
+          !(event.nativeEvent.isComposing || event.keyCode === 229)
+        ) {
+          const target = event.target as HTMLElement | null
+          const root = pageRef.current
+          if (
+            (!target ||
+              !target.closest(
+                'input, textarea, select, [contenteditable="true"], [contenteditable=""], [role="dialog"]'
+              )) &&
+            !root?.querySelector(
+              '.popover-wrap[data-open="true"], .popover-wrap [aria-expanded="true"], [role="dialog"]'
+            )
+          ) {
+            event.preventDefault()
+            searchRef.current?.focus()
+            searchRef.current?.select()
+            return
+          }
+        }
         // The page answers Escape the way the dialog did. A field that consumed
         // it first (the search clears before it) has prevented the default.
         if (event.key === 'Escape' && !event.defaultPrevented) {

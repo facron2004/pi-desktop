@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { ArrowRightLeft, FolderOpen, RefreshCw } from 'lucide-react'
 import type { ImportFailure, ImportScanResult, ImportSourceId } from '@shared/types'
 import { IMPORT_CONTENT_BYTES_LIMIT, IMPORT_MESSAGE_LIMIT } from '@shared/import-limits'
 import { formatBytes, formatClock, formatDateTime } from '../../lib/format'
 import { useT } from '../../lib/i18n'
+import { rowIndexAfterKey } from '../../lib/row-nav'
 import { errorText, errorTextOr } from '../../lib/ipc-error'
 import {
   everySourceEmpty,
@@ -533,7 +534,28 @@ export function DataMigrationSettings() {
                 <span className="storage-source__meta">{t('No conversations found.')}</span>
               ) : null}
               {expanded ? (
-                <div className="storage-sessions">
+                <div
+                  className="storage-sessions"
+                  onKeyDown={(event: KeyboardEvent<HTMLDivElement>) => {
+                    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+                    const target =
+                      event.target instanceof HTMLElement
+                        ? event.target.closest<HTMLButtonElement>('.storage-session button')
+                        : null
+                    if (!target) return
+                    const buttons = Array.from(
+                      event.currentTarget.querySelectorAll<HTMLButtonElement>(
+                        '.storage-session button:not(:disabled)'
+                      )
+                    )
+                    const current = buttons.indexOf(target)
+                    if (current < 0) return
+                    const next = rowIndexAfterKey(event.key, current, buttons.length)
+                    if (next === undefined) return
+                    event.preventDefault()
+                    buttons[next]?.focus()
+                  }}
+                >
                   {sessions.map((session) => {
                     const sessionBusy =
                       importState.running &&

@@ -395,6 +395,32 @@ export function FileTree({ root, onOpen }: FileTreeProps) {
       data-mode={mode}
       ref={treeRef}
       onKeyDown={(event) => {
+        // '/' anywhere in the tree focuses Find files, the way the sidebar,
+        // commit history and review filters are reached. Typing it into a
+        // field, or composing it with an IME, keeps the character.
+        if (
+          event.key === '/' &&
+          !event.ctrlKey &&
+          !event.metaKey &&
+          !event.altKey &&
+          !event.nativeEvent.isComposing &&
+          event.nativeEvent.keyCode !== 229
+        ) {
+          const origin = event.target
+          const editable =
+            origin instanceof HTMLElement &&
+            (origin.tagName === 'INPUT' ||
+              origin.tagName === 'TEXTAREA' ||
+              origin.tagName === 'SELECT' ||
+              origin.isContentEditable)
+          if (!editable && searchInputRef.current) {
+            event.preventDefault()
+            const input = searchInputRef.current
+            input.focus()
+            input.select()
+            return
+          }
+        }
         // The flat search results are one keyboard column; the tree proper
         // keeps its nested buttons. Enter on the field takes the top result.
         if (event.altKey || event.ctrlKey || event.metaKey) return

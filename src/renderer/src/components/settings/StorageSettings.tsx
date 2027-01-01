@@ -10,6 +10,7 @@ import type {
 import { formatBytes, formatDateTime } from '../../lib/format'
 import { useT } from '../../lib/i18n'
 import { errorText, errorTextOr } from '../../lib/ipc-error'
+import { rowIndexAfterKey } from '../../lib/row-nav'
 import {
   areaLocation,
   fileCountLabel,
@@ -328,7 +329,27 @@ export function StorageSettings() {
   }
 
   return (
-    <div className="settings-page storage-page" ref={pageRef} tabIndex={-1}>
+    <div
+      className="settings-page storage-page"
+      ref={pageRef}
+      tabIndex={-1}
+      onKeyDown={(event) => {
+        if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+        const target = event.target instanceof HTMLButtonElement ? event.target : null
+        if (!target || !target.classList.contains('storage-area__cleanup')) return
+        const buttons = Array.from(
+          event.currentTarget.querySelectorAll<HTMLButtonElement>(
+            '.storage-area__cleanup:not(:disabled)'
+          )
+        )
+        const current = buttons.indexOf(target)
+        if (current < 0) return
+        const next = rowIndexAfterKey(event.key, current, buttons.length)
+        if (next === undefined) return
+        event.preventDefault()
+        buttons[next]?.focus()
+      }}
+    >
       <PageIntro
         description={t('See what Pi Desktop keeps on this computer, and what is safe to clean up.')}
       />

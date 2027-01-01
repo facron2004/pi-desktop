@@ -218,8 +218,43 @@ export function ArchivedSessionsSettings() {
   const filtering = Boolean(query.trim()) || time !== 'all' || project !== 'all'
   const shownCount = groups.reduce((total, group) => total + group.sessions.length, 0)
 
+  const handleSearchNavKey = (event: React.KeyboardEvent<HTMLInputElement>): boolean => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return false
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return false
+    const items = [
+      ...(pageRef.current?.querySelectorAll<HTMLElement>(
+        '.archived-session button:not(:disabled), .archived-group__head'
+      ) ?? [])
+    ]
+    if (items.length === 0) return false
+    event.preventDefault()
+    const next = event.key === 'ArrowDown' ? items[0] : items[items.length - 1]
+    next?.focus()
+    return true
+  }
+
+  const onPageKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (rows.length === 0) return
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+    if (event.altKey || event.ctrlKey || event.metaKey || event.key !== '/') return
+    const target = event.target
+    if (
+      target instanceof HTMLElement &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.isContentEditable)
+    ) {
+      return
+    }
+    event.preventDefault()
+    event.stopPropagation()
+    searchRef.current?.focus()
+    searchRef.current?.select()
+  }
+
   return (
-    <div className="settings-page archived-page" ref={pageRef} tabIndex={-1}>
+    <div className="settings-page archived-page" ref={pageRef} tabIndex={-1} onKeyDown={onPageKeyDown}>
       <header className="settings-page-head">
         <p>{t('Archived conversations leave the sidebar and stay on disk. Restore one to bring it back.')}</p>
       </header>
@@ -244,6 +279,7 @@ export function ArchivedSessionsSettings() {
                 onChange={(event) => setQuery(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.nativeEvent.isComposing) return
+                  if (handleSearchNavKey(event)) return
                   if (event.key !== 'Escape' || !query) return
                   // The first Escape clears the field; the settings page's own
                   // Escape (close the page) only gets the next one.

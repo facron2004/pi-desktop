@@ -172,6 +172,7 @@ export function InspectorPanel({
   const [fileFilter, setFileFilter] = useState('')
   const [fileFilterOpen, setFileFilterOpen] = useState(false)
   const fileFilterRef = useRef<HTMLInputElement>(null)
+  const changesListRef = useRef<HTMLDivElement>(null)
   // `undefined` means the reader decides, one run at a time.
   const [expandAll, setExpandAll] = useState<boolean | undefined>(undefined)
   const [savingDiff, setSavingDiff] = useState(false)
@@ -534,7 +535,35 @@ export function InspectorPanel({
             className="drawer__pane"
             data-active={!openFile && tab === 'changes' && !showingGitFallback}
           >
-            <div className="drawer__body drawer__body--changes">
+            <div
+              className="drawer__body drawer__body--changes"
+              onKeyDown={(event) => {
+                if (
+                  event.key !== '/' ||
+                  event.altKey ||
+                  event.ctrlKey ||
+                  event.metaKey ||
+                  event.shiftKey ||
+                  event.nativeEvent.isComposing ||
+                  event.nativeEvent.keyCode === 229
+                ) return
+                const target = event.target
+                const editable =
+                  target instanceof HTMLElement &&
+                  (target.tagName === 'INPUT' ||
+                    target.tagName === 'TEXTAREA' ||
+                    target.tagName === 'SELECT' ||
+                    target.isContentEditable)
+                if (editable) return
+                event.preventDefault()
+                if (fileFilterOpen) {
+                  fileFilterRef.current?.focus()
+                  fileFilterRef.current?.select()
+                } else {
+                  setFileFilterOpen(true)
+                }
+              }}
+            >
               <div className="review__bar">
                 {scopeControl}
                 <span className="review__totals" title={t('Lines added and removed over all files')}>
@@ -674,9 +703,44 @@ export function InspectorPanel({
                           aria-label={t('Filter the changed files')}
                           placeholder={t('Filter the changed files')}
                           onChange={(event) => setFileFilter(event.target.value)}
+                          onKeyDown={(event) => {
+                            if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+                            if (event.key === 'Escape') {
+                              event.preventDefault()
+                              event.stopPropagation()
+                              if (fileFilter) setFileFilter('')
+                              else setFileFilterOpen(false)
+                              return
+                            }
+                            if (event.key === 'ArrowDown') {
+                              const first = changesListRef.current?.querySelector<HTMLElement>('[data-change-file]')
+                              if (first) {
+                                event.preventDefault()
+                                first.focus()
+                              }
+                              return
+                            }
+                            if (event.key === 'ArrowUp') {
+                              const rows = changesListRef.current?.querySelectorAll<HTMLElement>('[data-change-file]')
+                              const last = rows && rows.length > 0 ? rows[rows.length - 1] : null
+                              if (last) {
+                                event.preventDefault()
+                                last.focus()
+                              }
+                              return
+                            }
+                            if (event.key === 'Enter') {
+                              const first = changesListRef.current?.querySelector<HTMLElement>('[data-change-file]')
+                              if (first) {
+                                event.preventDefault()
+                                first.focus()
+                                first.click()
+                              }
+                            }
+                          }}
                         />
                         {fileFilter ? (
-                          <button className="icon-btn" onClick={() => { setFileFilter(''); fileFilterRef.current?.focus() }} title={t('Clear the filter')} aria-label={t('Clear the filter')}>
+                          <button type="button" className="icon-btn" onClick={() => { setFileFilter(''); fileFilterRef.current?.focus() }} title={t('Clear the filter')} aria-label={t('Clear the filter')}>
                             <X size={11} />
                           </button>
                         ) : null}
@@ -684,6 +748,7 @@ export function InspectorPanel({
                     </div>
                   ) : null}
                   <div
+                    ref={changesListRef}
                     className="change-files__list"
                     onKeyDown={(event) => {
                       // The same keyboard column as the Review page's list: the
