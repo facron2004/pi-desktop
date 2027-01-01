@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { readCommitDetail, readCommitPatch, stopGitHelpers } from '../src/main/git'
-import { getDiffTreeStats, readCommitDiff, stopDiffTreeHelpers } from '../src/main/git-diff-tree'
+import { getDiffTreeStats, readCommitDiff, stopDiffTreeHelpers, warmGitDiffTree } from '../src/main/git-diff-tree'
 
 /**
  * A fixture whose history exercises the shapes a commit reading has to get right:
@@ -99,6 +99,45 @@ function expectedFiles(root: string, hash: string): string[][] {
   }
   return files
 }
+
+test('the history read warms the diff-tree child without asking it anything', async (t) => {
+  const { root, git, cleanup } = repository()
+  t.after(cleanup)
+  const hash = git('rev-parse', 'HEAD~1').trim()
+
+  // A stopped child is the state a fresh history dialog opens in.
+  await stopDiffTreeHelpers()
+  const before = getDiffTreeStats()
+  warmGitDiffTree(root)
+  const afterWarm = getDiffTreeStats()
+  assert.equal(afterWarm.helpersStarted - before.helpersStarted, 1, 'the warm-up started one child')
+  assert.equal(afterWarm.reads - before.reads, 0, 'the warm-up sent a request')
+  assert.equal(afterWarm.fallbacks - before.fallbacks, 0, 'the warm-up counted a fallback')
+  // A warm-up of a running child is a no-op, not a second process.
+  warmGitDiffTree(root)
+  assert.equal(getDiffTreeStats().helpersStarted, afterWarm.helpersStarted, 'a second warm-up started another child')
+
+  // The child the list read started is the one the first commit answers
+  // through: no new child, and git's own reads are still the only processes.
+  const detail = await readCommitDetail(root, hash)
+  assert.ok(detail, 'the warmed child did not answer the commit read')
+  assert.equal(detail.subject, 'many shapes', 'the warmed child answered the wrong commit')
+  assert.equal(
+    getDiffTreeStats().helpersStarted - afterWarm.helpersStarted,
+    0,
+    'the commit read after a warm-up started another child'
+  )
+  // A folder that is not a repository warms nothing and answers no commit:
+  // git exits at once, the helper cleans up after it, and nothing throws.
+  const notARepo = mkdtempSync(path.join(realpathSync(os.tmpdir()), 'pi-desktop-not-a-repo-'))
+  t.after(async () => {
+    await rm(notARepo, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+  })
+  warmGitDiffTree(notARepo)
+  const detailOutside = await readCommitDetail(notARepo, hash)
+  assert.equal(detailOutside, null, 'a folder without a repository answered a commit read')
+  await stopDiffTreeHelpers()
+})
 
 test('a commit reading is what git reports, for every shape it has to carry', async (t) => {
   const { root, git, cleanup } = repository()

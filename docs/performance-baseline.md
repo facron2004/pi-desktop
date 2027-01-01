@@ -3284,6 +3284,27 @@ all answer `null`, and the caller keeps its two processes. `PI_DESKTOP_GIT_CHILD
 turns both warm children off for a machine where one misbehaves, and
 `tests/git-diff-tree.test.ts` drives the spawned road through that switch.
 
+**The history dialog warms the child before the reader picks a commit.** The
+object child has its warm moment in the counts read; the diff-tree child now has
+one in the history list read: `readLog` starts it (`warmGitDiffTree`) while the
+reader scans the list, so the first commit view is a warm reply instead of the
+child's start-up. The warm-up starts the child without sending anything — the
+reply and fallback counters stay what the reads themselves made them — and a
+child started this way idles away after the same minute a child started by a
+read does, with the next request taking over the pipe exactly as it takes over
+its timer.
+
+| a history dialog, then its first commit | before | now |
+| --- | --- | --- |
+| the first commit view | 187–215 ms (the child's start-up) | **14 ms**, no process, no new child |
+| a dialog whose commits are never opened | — | one background child for a minute, then none |
+
+Held by `scripts/perf/commit-open.mjs` (the list read starts exactly one child;
+the first commit after it starts nothing) and `tests/git-diff-tree.test.ts` (the
+warm-up sends no request, a second warm-up starts nothing, the warmed child
+answers the commit read, and a folder that is not a repository warms nothing
+and answers no commit).
+
 Instrument: `scripts/perf/commit-open.mjs` — one child for two commits, no `git`
 process for a commit, a file inside it or its patch, the patch and every row
 compared against git's own separate reads over an edit, a rename, a binary edit,

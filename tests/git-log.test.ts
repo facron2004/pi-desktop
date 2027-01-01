@@ -9,19 +9,20 @@
  */
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import type { GitCommit } from '../src/shared/types'
-import { getGitStats, orderParentsAfterChildren, readChangeGraph, readLog } from '../src/main/git'
+import { getGitStats, orderParentsAfterChildren, readChangeGraph, readLog, stopGitHelpers } from '../src/main/git'
 
 function fixture(): {
   root: string
   git: (...args: string[]) => string
   write: (file: string, body: string) => void
   commit: (subject: string) => string
-  cleanup: () => void
+  cleanup: () => Promise<void>
 } {
   const temp = realpathSync(os.tmpdir())
   const root = mkdtempSync(path.join(temp, 'pi-desktop-git-log-test-'))
@@ -41,11 +42,15 @@ function fixture(): {
     git,
     write,
     commit,
-    cleanup: () => {
+    cleanup: async () => {
       const target = realpathSync(root)
       assert.equal(path.dirname(target), temp)
       assert.ok(path.basename(target).startsWith('pi-desktop-git-log-test-'))
-      rmSync(target, { recursive: true, force: true })
+      // A readLog the test ran warms the diff-tree child, and it holds the
+      // fixture until it is stopped; Windows refuses the delete while it does,
+      // and releases the handles a moment after the kill — hence the retries.
+      await stopGitHelpers()
+      await rm(target, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
     }
   }
 }
@@ -118,7 +123,7 @@ test('the change graph reads every ref, its parents and the chips that label it'
     assert.deepEqual(log[0].refs, [], 'the commit form does not ask for chips')
     assert.ok(log[0].parents.length > 0, 'the log rows carry their parents too')
   } finally {
-    cleanup()
+    await cleanup()
   }
 })
 
@@ -129,7 +134,7 @@ test('an empty folder and a folder without commits read as an empty graph', asyn
     assert.deepEqual(await readLog(root, 10), [])
     assert.deepEqual(await readChangeGraph('', 10), [])
   } finally {
-    cleanup()
+    await cleanup()
   }
 })
 
@@ -182,7 +187,7 @@ test('a parent another ref still points at is listed after its child', async () 
       'the parent keeps the chip that points at it'
     )
   } finally {
-    cleanup()
+    await cleanup()
   }
 })
 
@@ -257,7 +262,7 @@ test('the graph honours its limit', async () => {
     assert.equal(smallerAgain.length, 2)
     assert.ok(coalesceSpawns <= 3, `concurrent readChangeGraph should coalesce spawns (saw ${coalesceSpawns})`)
   } finally {
-    cleanup()
+    await cleanup()
   }
 })
 

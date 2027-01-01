@@ -458,6 +458,32 @@ export async function readCommitDiff(root: string, hash: string): Promise<Commit
 }
 
 /**
+ * Start the `diff-tree` child for a repository the reader is about to look
+ * into, without sending a request.
+ *
+ * The history dialog reads its list before the reader picks a commit, and the
+ * first commit view otherwise pays the child's start-up (187–215 ms measured,
+ * the same cold start `warmGitObjects` removes for file views). Starting the
+ * child is all the warm-up needs: no request is sent, so the reply counters
+ * stay what the reads themselves made them.
+ *
+ * A child started here idles away after the same minute a child started by a
+ * read does — the next real request clears that timer exactly as it takes
+ * over the pipe — so a reader who never opens a commit pays one background
+ * process for that minute and nothing else.
+ */
+export function warmGitDiffTree(root: string): void {
+  if (!root || process.env.PI_DESKTOP_GIT_CHILDREN === 'off') return
+  const key = process.platform === 'win32' ? root.toLowerCase() : root
+  const existing = helpers.get(key)
+  if (existing && !existing.closed) return
+  const helper = startHelper(key, root)
+  if (!helper) return
+  helper.idle = setTimeout(() => stopHelper(helper), IDLE_MS)
+  helper.idle.unref?.()
+}
+
+/**
  * Stop every `diff-tree` child.
  *
  * Resolves once they have exited, so a caller about to remove a repository — a

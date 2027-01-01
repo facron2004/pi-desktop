@@ -59,6 +59,7 @@ const {
   getDiffTreeStats,
   readStatus,
   readLineCounts,
+  readLog,
   readFileDiff,
   readCommitDetail,
   readCommitFileDiff,
@@ -148,6 +149,18 @@ const warmObject = await calls(() => readGitObject(repo, 'HEAD:text.txt'))
 const firstView = await calls(() => readFileDiff(repo, 'text.txt'))
 const secondView = await calls(() => readFileDiff(repo, 'new name.txt'))
 
+// The history dialog's warm-up: the list read starts the diff-tree child
+// before the reader picks a commit, so the first commit view after it is a
+// warm reply, not the child's start-up. The commit is a fresh one, so its
+// detail is not cached and the child is the only road that answers.
+await stopDiffTreeHelpers()
+writeFileSync(path.join(repo, 'third.txt'), 'the third commit\n')
+gitIn('add', '.')
+gitIn('commit', '-qm', 'third commit')
+const thirdHash = gitIn('rev-parse', 'HEAD').toString('utf8').trim()
+const history = await calls(() => readLog(repo, 20))
+const warmed = await calls(() => readCommitDetail(repo, thirdHash))
+
 const readings = {
   commit: {
     first: { ms: Math.round(first.ms), spawns: first.spawns, helpers: first.helpers },
@@ -176,7 +189,16 @@ const readings = {
     firstView: { ms: Math.round(firstView.ms), spawns: firstView.spawns, helpers: firstView.helpers },
     secondView: { ms: Math.round(secondView.ms), spawns: secondView.spawns, helpers: secondView.helpers }
   },
-  stats: { ...getDiffTreeStats() }
+  stats: { ...getDiffTreeStats() },
+  history: {
+    listRead: { ms: Math.round(history.ms), spawns: history.spawns, helpers: history.helpers },
+    warmedFirst: {
+      ms: Math.round(warmed.ms),
+      helpers: warmed.helpers,
+      spawns: warmed.spawns,
+      subject: warmed.value?.subject ?? ''
+    }
+  }
 }
 console.log(JSON.stringify(readings, null, 2))
 
@@ -197,7 +219,13 @@ assert.equal(readings.commit.again.spawns, 0, 'a re-opened commit started a git 
 assert.equal(readings.commit.metaOnly.spawns, 0, 'a metadata read of a kept commit started a git process')
 assert.equal(readings.commit.fileDiff.spawns, 0, `a file inside the commit started ${readings.commit.fileDiff.spawns} git process(es)`)
 assert.equal(readings.commit.patch.spawns, 0, 'the patch of a kept commit started a git process')
-assert.equal(readings.stats.helpersStarted, 1, `${readings.stats.helpersStarted} diff children for two commits`)
+assert.equal(readings.stats.helpersStarted, 2, `${readings.stats.helpersStarted} diff children for two commits and a warmed history`)
+// The history read starts the child the first commit view then answers through.
+assert.equal(readings.history.listRead.helpers, 1, 'the history read did not start the diff-tree child')
+assert.equal(readings.history.listRead.spawns, 1, 'the history read ran more than its own git log')
+assert.equal(readings.history.warmedFirst.helpers, 0, 'the first commit view after the history read started another child')
+assert.equal(readings.history.warmedFirst.spawns, 0, 'the first commit view after the history read started a git process')
+assert.equal(readings.history.warmedFirst.subject, 'third commit', 'the warmed read did not answer')
 // The reading is git's own: the same patch, the same rows, the same statuses,
 // and the root commit's diff comes with it (`--root`).
 assert.equal(first.value.patch, expectedPatch, 'the patch is not what `git show -p` returns')
@@ -234,5 +262,8 @@ console.log(
     `a file inside it ${readings.commit.fileDiff.spawns} processes, the patch and rows are git's own, ` +
     `and the counts read warms the review child so the first file view is ` +
     `${readings.review.firstView.ms} ms with no process ` +
-    `(${speedup(180, readings.review.firstView.ms)}x the cold start)`
+    `(${speedup(180, readings.review.firstView.ms)}x the cold start), ` +
+    `while the history read warms the diff-tree child so the first commit after it is ` +
+    `${readings.history.warmedFirst.ms} ms with no process ` +
+    `(${speedup(200, readings.history.warmedFirst.ms)}x the cold start)`
 )

@@ -8,7 +8,7 @@ import { promisify } from 'node:util'
 import { applyPatch as applyTextPatch, createTwoFilesPatch, diffLines, OMIT_HEADERS } from 'diff'
 import { TURN_UNDO_FILE_BYTES, TURN_UNDO_TOTAL_BYTES, type TurnUndoEdit, type TurnUndoFile, type TurnUndoPreview } from '@shared/turn-undo'
 import { readGitObject, warmGitObjects } from './git-objects'
-import { readCommitDiff, stopDiffTreeHelpers, type CommitDiffReply } from './git-diff-tree'
+import { readCommitDiff, stopDiffTreeHelpers, warmGitDiffTree, type CommitDiffReply } from './git-diff-tree'
 import { stopGitObjectHelpers } from './git-objects'
 import type {
   GitBranch,
@@ -1030,6 +1030,12 @@ async function readLogWindow(root: string, key: string, count: number): Promise<
   const gitDir = await gitDirectoryFor(root)
   const signatureBefore = gitDir ? await logSignature(gitDir) : ''
   if (gitDir) {
+    // The reader opened the history: the commit they pick next reads through
+    // the warm `diff-tree` child, and the list read is the moment to start it,
+    // so the first commit view is a warm reply instead of the child's
+    // start-up. A cache hit answers the list without git, but the click is
+    // still coming, so the warm-up happens either way.
+    warmGitDiffTree(root)
     const cached = logCache.get(key)
     if (cached && signatureBefore === cached.signature) {
       const hit = cached.values.get(count)

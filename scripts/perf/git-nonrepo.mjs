@@ -48,7 +48,8 @@ const {
   readLineCounts,
   readBranches,
   readLog,
-  readChangeGraph
+  readChangeGraph,
+  stopGitHelpers
 } = require(bundle)
 
 const time = async (task) => {
@@ -133,6 +134,9 @@ const readings = {
 }
 
 console.log(JSON.stringify(readings, null, 2))
+// The history read warms the diff-tree child for the repository; it holds the
+// fixture folder until it is stopped, and Windows refuses the delete while it does.
+await stopGitHelpers()
 rmSync(out, { recursive: true, force: true })
 
 // Counts first: the fast path is the absence of a process, whatever the machine's load.
