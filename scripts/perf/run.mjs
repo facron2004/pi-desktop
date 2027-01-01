@@ -970,7 +970,10 @@ const CHECKS = [
       }
       if (data.commit?.patch?.spawns !== 0) return 'the patch of a kept commit started a git process'
       if (data.commit?.files?.length !== 4) return `the commit read ${data.commit?.files?.length} of four files`
-      if (data.stats?.helpersStarted !== 1) return `${data.stats?.helpersStarted} diff children for two commits`
+      // Two commits share one child; the history read then starts the child the first commit view answers through.
+      if (data.stats?.helpersStarted !== 2) return `${data.stats?.helpersStarted} diff children for two commits and a warmed history`
+      if (data.history?.listRead?.helpers !== 1) return 'the history read did not start the diff-tree child'
+      if (data.history?.warmedFirst?.helpers !== 0) return 'the first commit view after the history read started another child'
       // The child: the counts read starts it, and the view after it starts nothing.
       if (data.review?.warmHelpers !== 1) {
         return `the counts read started ${data.review?.warmHelpers} review children`
