@@ -35,6 +35,15 @@ export const DIFF_TIME_BUDGET_MS = 1_000
 const QUICK_MYERS_MS = 60
 
 /**
+ * Edit-distance cap for the quick Myers attempt on inputs large enough for
+ * `largeDiff`. Myers is O(D^2), so an unaligned rewrite or heavily edited file
+ * would otherwise burn the full `QUICK_MYERS_MS` wall-clock budget before
+ * handing off to the linear passes, while a large file with a few edits still
+ * finishes well inside this cap.
+ */
+const QUICK_MYERS_MAX_EDIT_LENGTH = 256
+
+/**
  * Below this, Myers is cheaper than the bookkeeping of a linear replacement,
  * and its result is what the small-file tests pin.
  */
@@ -228,6 +237,16 @@ function sharesToken(
   const oldSpan = oldTo - oldFrom
   const newSpan = newTo - newFrom
   if (oldSpan === 0 || newSpan === 0) return false
+  if (oldSpan === 1 && newSpan === 1) return oldTokens[oldFrom] === newTokens[newFrom]
+  if (oldSpan <= 4 && newSpan <= 4) {
+    for (let i = oldFrom; i < oldTo; i += 1) {
+      const token = oldTokens[i]
+      for (let j = newFrom; j < newTo; j += 1) {
+        if (token === newTokens[j]) return true
+      }
+    }
+    return false
+  }
   const oldIsSmaller = oldSpan <= newSpan
   const set = new Set<string>()
   const setFrom = oldIsSmaller ? oldFrom : newFrom
@@ -498,6 +517,18 @@ export interface DiffBlock {
  * each side at 512 KB). A test can shrink the budget to exercise the degraded
  * path without building a file large enough to time out on a fast machine.
  */
+/** Fast check for whether `text` has at least `limit` line breaks without splitting. */
+function hasAtLeastLines(text: string, limit: number): boolean {
+  let count = 1
+  let at = text.indexOf('\n')
+  while (at >= 0) {
+    count += 1
+    if (count >= limit) return true
+    at = text.indexOf('\n', at + 1)
+  }
+  return false
+}
+
 export function buildDiff(
   oldText: string,
   newText: string,
@@ -520,7 +551,14 @@ export function buildDiff(
   // The two linear passes below walk both texts in full, so running them first
   // made that shape 6–7× slower than before they existed. They are the fallback
   // for what Myers cannot finish at all.
-  const quick = diffLines(oldText, newText, { timeout: Math.min(budget, QUICK_MYERS_MS) })
+  const qualifiesForLarge =
+    oldText.length >= 4_000 &&
+    newText.length >= 4_000 &&
+    (hasAtLeastLines(oldText, LINEAR_REPLACE_MIN_LINES) || hasAtLeastLines(newText, LINEAR_REPLACE_MIN_LINES))
+  const quickOptions = qualifiesForLarge
+    ? { timeout: Math.min(budget, QUICK_MYERS_MS), maxEditLength: QUICK_MYERS_MAX_EDIT_LENGTH }
+    : { timeout: Math.min(budget, QUICK_MYERS_MS) }
+  const quick = diffLines(oldText, newText, quickOptions)
   if (quick) return { rows: rowsFromParts(quick) }
   const large = largeDiff(oldText, newText, budget)
   if (large) return large

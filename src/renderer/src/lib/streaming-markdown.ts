@@ -33,6 +33,9 @@ export interface StreamingMarkdownSplit {
   tail: string
 }
 
+/** Cap the cached unscanned tail line so a single huge newline-free line is not duplicated. */
+const MAX_TRAILING_CHARS = 4096
+
 interface TailCheckpoint {
   /** Offset in `split.tail` at a `\n` boundary before any trailing blank run or incomplete line. */
   cursor: number
@@ -43,6 +46,10 @@ interface TailCheckpoint {
   inIndented: boolean
   lastNonBlankLine: string
   hasRefDef: boolean
+  /** Bounded unscanned suffix (`split.tail.slice(cursor)`) to avoid flattening V8 ConsStrings on append. */
+  trailing?: string
+  /** Whether the line immediately ending at `cursor` (when `cursor > 0`) was spaces/tabs only. */
+  prevLineBlank: boolean
 }
 
 const tailCheckpoints = new WeakMap<StreamingMarkdownSplit, TailCheckpoint>()
@@ -56,8 +63,18 @@ function freshCheckpoint(hasRefDef = false): TailCheckpoint {
     inQuote: false,
     inIndented: false,
     lastNonBlankLine: '',
-    hasRefDef
+    hasRefDef,
+    trailing: undefined,
+    prevLineBlank: false
   }
+}
+
+function isBlankSpacesTabs(line: string): boolean {
+  for (let index = 0; index < line.length; index += 1) {
+    const code = line.charCodeAt(index)
+    if (code !== 32 && code !== 9) return false
+  }
+  return true
 }
 
 /**
@@ -73,13 +90,23 @@ export function appendStreamingMarkdown(
   if (!delta) return previous
   const prevCheckpoint = tailCheckpoints.get(previous)
   const growingTail = previous.tail + delta
+  const unscanned =
+    prevCheckpoint && prevCheckpoint.trailing !== undefined
+      ? prevCheckpoint.trailing + delta
+      : undefined
   const checkStart = prevCheckpoint
     ? prevCheckpoint.cursor
     : Math.max(0, previous.tail.lastIndexOf('\n') + 1)
   const deltaHasRefDef =
     prevCheckpoint?.hasRefDef ||
     REFERENCE_DEFINITION.test(
-      prevCheckpoint ? growingTail.slice(checkStart) : previous.blocks.length ? growingTail : previous.tail.slice(checkStart) + delta
+      unscanned !== undefined
+        ? unscanned
+        : prevCheckpoint
+          ? growingTail.slice(checkStart)
+          : previous.blocks.length
+            ? growingTail
+            : previous.tail.slice(checkStart) + delta
     )
 
   if (deltaHasRefDef) {
@@ -95,7 +122,12 @@ export function appendStreamingMarkdown(
     return next
   }
 
-  const next = scanStreamingMarkdown(growingTail, prevCheckpoint ?? freshCheckpoint(false))
+  const next = scanStreamingMarkdown(
+    growingTail,
+    prevCheckpoint ?? freshCheckpoint(false),
+    true,
+    unscanned
+  )
   if (!next.blocks.length) {
     if (!previous.blocks.length) return next
     const reused: StreamingMarkdownSplit = { blocks: previous.blocks, tail: next.tail }
@@ -135,17 +167,6 @@ const LIST_ITEM = /^ {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+/
  */
 const CUTTABLE_LIST_ITEM = /^[-+*][ \t]+/
 
-/** The line that ends at `lineStart` (the index just after its newline) is empty. */
-function previousLineBlank(text: string, lineStart: number): boolean {
-  if (lineStart <= 0) return false
-  const prevEnd = lineStart - 1
-  const prevStart = text.lastIndexOf('\n', prevEnd - 1) + 1
-  for (let index = prevStart; index < prevEnd; index += 1) {
-    const code = text.charCodeAt(index)
-    if (code !== 32 && code !== 9) return false
-  }
-  return true
-}
 /** A line that may still be growing into a list item marker before its trailing space arrives. */
 const PARTIAL_LIST_MARKER = /^ {0,3}(?:[-+*]|\d{1,9}[.)]?)$/
 const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/
@@ -164,17 +185,32 @@ function htmlBlockTerminator(line: string): RegExp | undefined {
   return undefined
 }
 
-function scanStreamingMarkdown(text: string, initial: TailCheckpoint): StreamingMarkdownSplit {
+function scanStreamingMarkdown(
+  text: string,
+  initial: TailCheckpoint,
+  refDefChecked = false,
+  unscanned?: string
+): StreamingMarkdownSplit {
   const hasRefDef =
     initial.hasRefDef ||
-    REFERENCE_DEFINITION.test(initial.cursor === 0 ? text : text.slice(initial.cursor))
+    (!refDefChecked &&
+      REFERENCE_DEFINITION.test(
+        unscanned !== undefined
+          ? unscanned
+          : initial.cursor === 0
+            ? text
+            : text.slice(initial.cursor)
+      ))
   if (text.length < MIN_SPLIT_CHARS || hasRefDef) {
     const split: StreamingMarkdownSplit = { blocks: [], tail: text }
     tailCheckpoints.set(split, freshCheckpoint(hasRefDef))
     return split
   }
 
-  const complete: string[] = []
+  const scanText = unscanned !== undefined ? unscanned : text
+  const baseOffset = unscanned !== undefined ? initial.cursor : 0
+
+  const cutOffsets: number[] = []
   let blockStart = 0
   let fence = initial.fence
   let htmlEnd = initial.htmlEnd
@@ -182,24 +218,28 @@ function scanStreamingMarkdown(text: string, initial: TailCheckpoint): Streaming
   let inQuote = initial.inQuote
   let inIndented = initial.inIndented
   let lastNonBlankLine = initial.lastNonBlankLine
+  let prevLineBlank = initial.cursor > 0 ? initial.prevLineBlank : false
 
-  let cpCursor = initial.cursor
+  let cpLocalCursor = unscanned !== undefined ? 0 : initial.cursor
   let cpFence = fence
   let cpHtmlEnd = htmlEnd
   let cpListIndent = listIndent
   let cpInQuote = inQuote
   let cpInIndented = inIndented
   let cpLastNonBlankLine = lastNonBlankLine
+  let cpPrevLineBlank = prevLineBlank
   let cpFrozen = false
 
-  let lineStart = initial.cursor
-  while (lineStart < text.length) {
-    const nl = text.indexOf('\n', lineStart)
+  let lineStart = unscanned !== undefined ? 0 : initial.cursor
+  while (lineStart < scanText.length) {
+    const nl = scanText.indexOf('\n', lineStart)
     const hasNewline = nl !== -1
-    const lineEnd = hasNewline ? nl + 1 : text.length
-    const lineText = text.slice(lineStart, hasNewline ? nl : text.length)
+    const lineEnd = hasNewline ? nl + 1 : scanText.length
+    const lineText = scanText.slice(lineStart, hasNewline ? nl : scanText.length)
     const trimmed = lineText.trimStart()
     const indent = lineText.length - trimmed.length
+    const absLineStart = baseOffset + lineStart
+    const absLineEnd = baseOffset + lineEnd
 
     if (!hasNewline) cpFrozen = true
 
@@ -214,12 +254,12 @@ function scanStreamingMarkdown(text: string, initial: TailCheckpoint): Streaming
       hasNewline &&
       listIndent === 0 &&
       indent === 0 &&
-      lineStart > blockStart &&
+      absLineStart > blockStart &&
       CUTTABLE_LIST_ITEM.test(lineText) &&
-      !previousLineBlank(text, lineStart)
+      !prevLineBlank
     ) {
-      complete.push(text.slice(blockStart, lineStart))
-      blockStart = lineStart
+      cutOffsets.push(absLineStart)
+      blockStart = absLineStart
     }
 
     if (fence) {
@@ -233,14 +273,16 @@ function scanStreamingMarkdown(text: string, initial: TailCheckpoint): Streaming
         fence = null
       }
       if (trimmed.length > 0) lastNonBlankLine = lineText
+      if (hasNewline) prevLineBlank = isBlankSpacesTabs(lineText)
       if (!cpFrozen) {
-        cpCursor = lineEnd
+        cpLocalCursor = lineEnd
         cpFence = fence
         cpHtmlEnd = htmlEnd
         cpListIndent = listIndent
         cpInQuote = inQuote
         cpInIndented = inIndented
         cpLastNonBlankLine = lastNonBlankLine
+        cpPrevLineBlank = prevLineBlank
       }
       lineStart = lineEnd
       continue
@@ -249,14 +291,16 @@ function scanStreamingMarkdown(text: string, initial: TailCheckpoint): Streaming
     if (htmlEnd) {
       if (htmlEnd.test(lineText)) htmlEnd = undefined
       if (trimmed.length > 0) lastNonBlankLine = lineText
+      if (hasNewline) prevLineBlank = isBlankSpacesTabs(lineText)
       if (!cpFrozen) {
-        cpCursor = lineEnd
+        cpLocalCursor = lineEnd
         cpFence = fence
         cpHtmlEnd = htmlEnd
         cpListIndent = listIndent
         cpInQuote = inQuote
         cpInIndented = inIndented
         cpLastNonBlankLine = lastNonBlankLine
+        cpPrevLineBlank = prevLineBlank
       }
       lineStart = lineEnd
       continue
@@ -266,14 +310,16 @@ function scanStreamingMarkdown(text: string, initial: TailCheckpoint): Streaming
     if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
       fence = { marker: open[1][0], length: open[1].length }
       lastNonBlankLine = lineText
+      if (hasNewline) prevLineBlank = false
       if (!cpFrozen) {
-        cpCursor = lineEnd
+        cpLocalCursor = lineEnd
         cpFence = fence
         cpHtmlEnd = htmlEnd
         cpListIndent = listIndent
         cpInQuote = inQuote
         cpInIndented = inIndented
         cpLastNonBlankLine = lastNonBlankLine
+        cpPrevLineBlank = prevLineBlank
       }
       lineStart = lineEnd
       continue
@@ -283,14 +329,16 @@ function scanStreamingMarkdown(text: string, initial: TailCheckpoint): Streaming
     if (htmlTerminator) {
       if (!htmlTerminator.test(lineText)) htmlEnd = htmlTerminator
       lastNonBlankLine = lineText
+      if (hasNewline) prevLineBlank = false
       if (!cpFrozen) {
-        cpCursor = lineEnd
+        cpLocalCursor = lineEnd
         cpFence = fence
         cpHtmlEnd = htmlEnd
         cpListIndent = listIndent
         cpInQuote = inQuote
         cpInIndented = inIndented
         cpLastNonBlankLine = lastNonBlankLine
+        cpPrevLineBlank = prevLineBlank
       }
       lineStart = lineEnd
       continue
@@ -303,10 +351,10 @@ function scanStreamingMarkdown(text: string, initial: TailCheckpoint): Streaming
       let nextLineText = ''
       let nextHasNewline = false
       let foundNonBlank = false
-      while (scanPos < text.length) {
-        const nextNl = text.indexOf('\n', scanPos)
-        const nextEnd = nextNl !== -1 ? nextNl + 1 : text.length
-        const candidate = text.slice(scanPos, nextNl !== -1 ? nextNl : text.length)
+      while (scanPos < scanText.length) {
+        const nextNl = scanText.indexOf('\n', scanPos)
+        const nextEnd = nextNl !== -1 ? nextNl + 1 : scanText.length
+        const candidate = scanText.slice(scanPos, nextNl !== -1 ? nextNl : scanText.length)
         if (candidate.trim()) {
           nextLineText = candidate
           nextHasNewline = nextNl !== -1
@@ -353,19 +401,21 @@ function scanStreamingMarkdown(text: string, initial: TailCheckpoint): Streaming
         safe = false
       }
 
-      if (safe && lineEnd > blockStart) {
-        complete.push(text.slice(blockStart, lineEnd))
-        blockStart = lineEnd
+      if (safe && absLineEnd > blockStart) {
+        cutOffsets.push(absLineEnd)
+        blockStart = absLineEnd
       }
+      if (hasNewline) prevLineBlank = isBlankSpacesTabs(lineText)
       if (!nextHasNewline) cpFrozen = true
       if (!cpFrozen) {
-        cpCursor = lineEnd
+        cpLocalCursor = lineEnd
         cpFence = fence
         cpHtmlEnd = htmlEnd
         cpListIndent = listIndent
         cpInQuote = inQuote
         cpInIndented = inIndented
         cpLastNonBlankLine = lastNonBlankLine
+        cpPrevLineBlank = prevLineBlank
       }
       lineStart = lineEnd
       continue
@@ -395,33 +445,39 @@ function scanStreamingMarkdown(text: string, initial: TailCheckpoint): Streaming
       inIndented = indent >= 4
     }
 
+    if (hasNewline) prevLineBlank = false
     if (!cpFrozen) {
-      cpCursor = lineEnd
+      cpLocalCursor = lineEnd
       cpFence = fence
       cpHtmlEnd = htmlEnd
       cpListIndent = listIndent
       cpInQuote = inQuote
       cpInIndented = inIndented
       cpLastNonBlankLine = lastNonBlankLine
+      cpPrevLineBlank = prevLineBlank
     }
     lineStart = lineEnd
   }
 
+  const absCpCursor = baseOffset + cpLocalCursor
+  const trailingLen = scanText.length - cpLocalCursor
   const savedCheckpoint: TailCheckpoint =
-    cpCursor >= blockStart
+    absCpCursor >= blockStart
       ? {
-          cursor: cpCursor - blockStart,
+          cursor: absCpCursor - blockStart,
           fence: cpFence,
           htmlEnd: cpHtmlEnd,
           listIndent: cpListIndent,
           inQuote: cpInQuote,
           inIndented: cpInIndented,
           lastNonBlankLine: cpLastNonBlankLine,
-          hasRefDef: false
+          hasRefDef: false,
+          trailing: trailingLen <= MAX_TRAILING_CHARS ? scanText.slice(cpLocalCursor) : undefined,
+          prevLineBlank: cpPrevLineBlank
         }
       : freshCheckpoint(false)
 
-  if (complete.length === 0) {
+  if (cutOffsets.length === 0) {
     const split: StreamingMarkdownSplit = { blocks: [], tail: text }
     tailCheckpoints.set(split, savedCheckpoint)
     return split
@@ -429,8 +485,10 @@ function scanStreamingMarkdown(text: string, initial: TailCheckpoint): Streaming
 
   const blocks: string[] = []
   let current = ''
-  for (const block of complete) {
-    current += block
+  let prevCut = 0
+  for (const cut of cutOffsets) {
+    current += text.slice(prevCut, cut)
+    prevCut = cut
     if (current.length >= CHUNK_CHARS) {
       blocks.push(current)
       current = ''
@@ -1090,18 +1148,19 @@ const INDENTED_PAGE_LINES = 120
 /** The indented page each tail last drew, so its hidden-line count is kept while it grows. */
 const indentedTailCaches = new Map<
   string,
-  { fingerprint: TailFingerprint; lines: number; code: string; hiddenLines: number }
+  { fingerprint: TailFingerprint; lines: number; rawCode: string; hiddenLines: number }
 >()
 
-function indentedPageFrom(tail: string, lines: number): { code: string; hiddenLines: number } | null {
+function presentIndentedCode(rawCode: string): string {
+  return rawCode.endsWith('\n') ? rawCode.slice(0, -1) : rawCode
+}
+
+function indentedPageFrom(tail: string, lines: number): { rawCode: string; hiddenLines: number } | null {
   const hiddenLines = Math.max(0, lines - INDENTED_PAGE_LINES)
   const raw = hiddenLines > 0 ? lastLines(tail, INDENTED_PAGE_LINES) : tail
   const stripped = stripIndentedDelta(raw, true)
   if (stripped === null) return null
-  return {
-    code: stripped.endsWith('\n') ? stripped.slice(0, -1) : stripped,
-    hiddenLines
-  }
+  return { rawCode: stripped, hiddenLines }
 }
 
 export function indentedTailPage(tail: string, key?: string): { code: string; hiddenLines: number } | null {
@@ -1119,21 +1178,34 @@ export function indentedTailPage(tail: string, key?: string): { code: string; hi
     if (extra !== null) {
       const lines = lineCountAfterAppend(atLineStart, cached.lines, delta)
       const fingerprint = fingerprintAfter(cached.fingerprint, tail)
-      if (!atLineStart && !delta.includes('\n')) {
-        const code = cached.code + extra
-        const hiddenLines = cached.hiddenLines
-        rememberTail(indentedTailCaches, slot, { fingerprint, lines, code, hiddenLines })
-        return { code, hiddenLines }
+      const hiddenLines = Math.max(0, lines - INDENTED_PAGE_LINES)
+      const drop = hiddenLines - cached.hiddenLines
+      if (drop < INDENTED_PAGE_LINES) {
+        let rawCode = cached.rawCode + extra
+        if (drop > 0) {
+          let pos = 0
+          for (let i = 0; i < drop; i += 1) {
+            const nl = rawCode.indexOf('\n', pos)
+            if (nl < 0) {
+              pos = rawCode.length
+              break
+            }
+            pos = nl + 1
+          }
+          rawCode = rawCode.slice(pos)
+        }
+        rememberTail(indentedTailCaches, slot, { fingerprint, lines, rawCode, hiddenLines })
+        return { code: presentIndentedCode(rawCode), hiddenLines }
       }
       const page = indentedPageFrom(tail, lines)
       if (page) {
         rememberTail(indentedTailCaches, slot, {
           fingerprint,
           lines,
-          code: page.code,
+          rawCode: page.rawCode,
           hiddenLines: page.hiddenLines
         })
-        return page
+        return { code: presentIndentedCode(page.rawCode), hiddenLines: page.hiddenLines }
       }
     }
   }
@@ -1145,10 +1217,10 @@ export function indentedTailPage(tail: string, key?: string): { code: string; hi
   rememberTail(indentedTailCaches, slot, {
     fingerprint: fingerprintOf(tail),
     lines,
-    code: page.code,
+    rawCode: page.rawCode,
     hiddenLines: page.hiddenLines
   })
-  return page
+  return { code: presentIndentedCode(page.rawCode), hiddenLines: page.hiddenLines }
 }
 
 /**
@@ -1207,7 +1279,7 @@ export function getStreamingTailCacheStats(): StreamingTailCacheStats {
     for (const row of entry.table.rows) for (const cell of row) tableChars += cell.length
   }
   let pageChars = 0
-  for (const entry of indentedTailCaches.values()) pageChars += entry.code.length
+  for (const entry of indentedTailCaches.values()) pageChars += entry.rawCode.length
   return {
     slots: openFenceCaches.size + tableTailCaches.size + indentedTailCaches.size,
     sampleChars,

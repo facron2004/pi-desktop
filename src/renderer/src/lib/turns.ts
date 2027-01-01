@@ -52,13 +52,45 @@ export function orphanToolsForTurn(turn: Turn): ToolItem[] {
  * so no fork anchor can live in the hidden prefix. Goal rounds and steering
  * messages do not create anchors of their own.
  */
+const forkPromptsByTurns = new WeakMap<readonly Turn[], (UserItem | undefined)[]>()
+const MAX_FORK_LINEAGE_HOPS = 16
+
 export function forkPrompts(visibleTurns: readonly Turn[]): (UserItem | undefined)[] {
-  const next = new Array<UserItem | undefined>(visibleTurns.length)
+  const exact = forkPromptsByTurns.get(visibleTurns)
+  if (exact) return exact
+
+  // Streamed deltas replace only the trailing turn without changing any user
+  // prompt anchor; reuse the previous fork map in O(1) across those frames.
+  const length = visibleTurns.length
+  if (length > 0) {
+    let cursor = visibleTurns as Turn[]
+    let firstChanged = Number.POSITIVE_INFINITY
+    for (let hop = 0; hop < MAX_FORK_LINEAGE_HOPS; hop += 1) {
+      const change = turnChanges.get(cursor)
+      if (!change) break
+      if (change.firstChangedIndex < firstChanged) firstChanged = change.firstChangedIndex
+      if (firstChanged < length - 1) break
+      const base = change.base.deref()
+      if (!base || base.length !== length) break
+      const cached = forkPromptsByTurns.get(base)
+      if (cached) {
+        if (visibleTurns[length - 1].user === base[length - 1].user) {
+          forkPromptsByTurns.set(visibleTurns, cached)
+          return cached
+        }
+        break
+      }
+      cursor = base
+    }
+  }
+
+  const next = new Array<UserItem | undefined>(length)
   let pending: UserItem | undefined
-  for (let i = visibleTurns.length - 1; i >= 0; i--) {
+  for (let i = length - 1; i >= 0; i--) {
     next[i] = pending
     pending = visibleTurns[i].user ?? pending
   }
+  forkPromptsByTurns.set(visibleTurns, next)
   return next
 }
 

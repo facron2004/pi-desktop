@@ -227,8 +227,9 @@ interface ItemsDigest {
   transcriptModelMs: number
   timedOutput: number
   timedOutputMs: number
-  /** Positive output without a duration, indexed only by unambiguous timestamps. */
-  untimedOutputByTimestamp: Map<number, number | null>
+  /** Positive output without a duration, split across frozen prefix and live tail to avoid cloning on tail updates. */
+  baseUntimedOutputByTimestamp: ReadonlyMap<number, number | null> | null
+  tailUntimedOutputByTimestamp: Map<number, number | null>
   completedAssistantCount: number
   completedAssistantDurationCount: number
   subagents: SubagentUsage
@@ -241,6 +242,61 @@ function cloneDelegationScan(scan: DelegationUsageScan): DelegationUsageScan {
     usage: { ...scan.usage },
     workers: scan.workers.size > 0 ? new Map(scan.workers) : new Map()
   }
+}
+
+function isTerminalToolStatus(status: string): boolean {
+  return status === 'ok' || status === 'error' || status === 'aborted'
+}
+
+/**
+ * True when an in-place update to the final thread item cannot alter any
+ * field of `ItemsDigest` (streaming assistant text/thinking deltas, or running
+ * non-delegation tool output deltas).
+ */
+function isDigestUnchangedTailUpdate(
+  previous: ThreadItem | undefined,
+  next: ThreadItem | undefined
+): boolean {
+  if (!previous || !next || previous.kind !== next.kind) return false
+  if (previous.kind === 'assistant' && next.kind === 'assistant') {
+    return (
+      previous.streaming === true &&
+      next.streaming === true &&
+      previous.usage === next.usage &&
+      previous.model === next.model
+    )
+  }
+  if (previous.kind === 'tool' && next.kind === 'tool') {
+    if (isTerminalToolStatus(previous.status) || isTerminalToolStatus(next.status)) return false
+    if (previous.toolName !== next.toolName) return false
+    if (previous.toolName === 'subagent') return false
+    if (previous.toolName.startsWith('swarm_') && previous.details !== next.details) return false
+    return true
+  }
+  return false
+}
+
+function findUnchangedTailDigest(
+  items: readonly ThreadItem[],
+  toolDurationsMs: Record<string, number> | undefined,
+  toolRev: number
+): ItemsDigest | null {
+  const lastIndex = items.length - 1
+  if (lastIndex < 0) return null
+  const tailItem = items[lastIndex]
+  let cursor: readonly ThreadItem[] = items
+  for (let hop = 0; hop < 32; hop += 1) {
+    const link = previousThreadSnapshot(cursor)
+    if (!link || link.base.length !== items.length || link.firstChangedIndex < lastIndex) return null
+    cursor = link.base
+    const baseDigest = itemsDigestCache.get(cursor)
+    if (!baseDigest) continue
+    if (baseDigest.toolDurationsRef !== toolDurationsMs || baseDigest.toolDurationsRev !== toolRev) {
+      return null
+    }
+    return isDigestUnchangedTailUpdate(cursor[lastIndex], tailItem) ? baseDigest : null
+  }
+  return null
 }
 
 /**
@@ -373,6 +429,12 @@ function summarizeItems(
     return cached
   }
 
+  const unchanged = findUnchangedTailDigest(items, toolDurationsMs, toolRev)
+  if (unchanged) {
+    itemsDigestCache.set(items, unchanged)
+    return unchanged
+  }
+
   const reusable = findReusablePrefix(items, toolDurationsMs, toolRev)
 
   let input = reusable ? reusable.input : 0
@@ -412,10 +474,19 @@ function summarizeItems(
   let transcriptModelMs = reusable ? reusable.transcriptModelMs : 0
   let timedOutput = reusable ? reusable.timedOutput : 0
   let timedOutputMs = reusable ? reusable.timedOutputMs : 0
-  let untimedOutputByTimestamp = reusable
+  let baseUntimedOutputByTimestamp: ReadonlyMap<number, number | null> | null = reusable
     ? reusable.untimedOutputByTimestamp
-    : new Map<number, number | null>()
-  let untimedOutputOwned = !reusable
+    : null
+  let tailUntimedOutputByTimestamp = new Map<number, number | null>()
+  const materializeUntimedOutput = (): Map<number, number | null> => {
+    const merged = baseUntimedOutputByTimestamp
+      ? new Map(baseUntimedOutputByTimestamp)
+      : new Map<number, number | null>()
+    for (const [ts, value] of tailUntimedOutputByTimestamp) {
+      merged.set(ts, value)
+    }
+    return merged
+  }
   let completedAssistantCount = reusable ? reusable.completedAssistantCount : 0
   let completedAssistantDurationCount = reusable ? reusable.completedAssistantDurationCount : 0
   const subagents = reusable ? cloneDelegationScan(reusable.subagents) : createDelegationUsageScan()
@@ -472,9 +543,12 @@ function summarizeItems(
       // are starting a turn past index 0 (and not merely re-entering `reusable.endIndex`).
       if (index > 0 && (!reusable || index > reusable.endIndex)) {
         const mergedTimestamps = materializeUserTimestampCounts()
-        const frozenUntimed = untimedOutputOwned
-          ? (untimedOutputByTimestamp.size > 0 ? new Map(untimedOutputByTimestamp) : new Map<number, number | null>())
-          : untimedOutputByTimestamp
+        const frozenUntimed =
+          tailUntimedOutputByTimestamp.size > 0
+            ? materializeUntimedOutput()
+            : baseUntimedOutputByTimestamp
+              ? (baseUntimedOutputByTimestamp as Map<number, number | null>)
+              : new Map<number, number | null>()
         prefixBeforeLastUser = {
           endIndex: index,
           input,
@@ -502,8 +576,8 @@ function summarizeItems(
         }
         baseUserTimestampCounts = mergedTimestamps
         tailUserTimestampCounts = new Map()
-        untimedOutputByTimestamp = frozenUntimed
-        untimedOutputOwned = false
+        baseUntimedOutputByTimestamp = frozenUntimed
+        tailUntimedOutputByTimestamp = new Map()
         completedTurnsOwned = false
         tailCollidesWithCompletedTurnTimestamp = false
       }
@@ -559,13 +633,12 @@ function summarizeItems(
           currentTurnTimedOutput += produced
           currentTurnTimedMs += duration
         }
-        if (!untimedOutputOwned) {
-          untimedOutputByTimestamp = new Map(untimedOutputByTimestamp)
-          untimedOutputOwned = true
-        }
-        untimedOutputByTimestamp.set(
+        const seenBefore =
+          tailUntimedOutputByTimestamp.has(item.timestamp) ||
+          Boolean(baseUntimedOutputByTimestamp?.has(item.timestamp))
+        tailUntimedOutputByTimestamp.set(
           item.timestamp,
-          !duration && produced && !untimedOutputByTimestamp.has(item.timestamp) ? produced : null
+          !duration && produced && !seenBefore ? produced : null
         )
       } else {
         hasStreamingAssistant = true
@@ -612,7 +685,8 @@ function summarizeItems(
     transcriptModelMs,
     timedOutput,
     timedOutputMs,
-    untimedOutputByTimestamp,
+    baseUntimedOutputByTimestamp,
+    tailUntimedOutputByTimestamp,
     completedAssistantCount,
     completedAssistantDurationCount,
     subagents: finishDelegationUsage(subagents)
@@ -656,7 +730,8 @@ export function sessionMetrics(
     transcriptModelMs,
     timedOutput,
     timedOutputMs,
-    untimedOutputByTimestamp,
+    baseUntimedOutputByTimestamp,
+    tailUntimedOutputByTimestamp,
     completedAssistantCount,
     completedAssistantDurationCount,
     subagents
@@ -754,14 +829,7 @@ export function sessionMetrics(
   const measuredModelMs = modelAgg
     ? (modelAgg.hasTurnModelSamples ? modelAgg.turnModelSum : modelAgg.messageModelSum)
     : 0
-  const journalSpeedDurations = new Map<number, number | null>()
-  if (modelAgg && modelAgg.assistantDurationsByTs.size > 0 && untimedOutputByTimestamp.size > 0) {
-    for (const [timestamp, untimed] of untimedOutputByTimestamp) {
-      if (!untimed) continue
-      const duration = modelAgg.assistantDurationsByTs.get(timestamp)
-      if (duration !== undefined) journalSpeedDurations.set(timestamp, duration)
-    }
-  }
+  // Journal fallback durations are computed lazily below only when no turn window exists.
   const liveModelTime = run.modelTurnStartedAt !== undefined && !run.settled
     ? Math.max(0, monotonicNow() - run.modelTurnStartedAt)
     : 0
@@ -951,15 +1019,36 @@ export function sessionMetrics(
   // A journal can hold per-message durations whose transcript lost its own
   // (an older Pi wrote the session without them). They are the last resort, for
   // a conversation in which no turn produced a usable pair at all.
-  let fallbackOutput = timedOutput
-  let fallbackMs = timedOutputMs
-  for (const [timestamp, duration] of journalSpeedDurations) {
-    if (!duration) continue
-    fallbackOutput += untimedOutputByTimestamp.get(timestamp) ?? 0
-    fallbackMs += duration
+  let tps: number | null
+  if (speedMs > 0) {
+    tps = round(speedOutput / (speedMs / 1000))
+  } else {
+    let fallbackOutput = timedOutput
+    let fallbackMs = timedOutputMs
+    if (modelAgg && modelAgg.assistantDurationsByTs.size > 0) {
+      if (baseUntimedOutputByTimestamp && baseUntimedOutputByTimestamp.size > 0) {
+        for (const [timestamp, untimed] of baseUntimedOutputByTimestamp) {
+          if (!untimed || tailUntimedOutputByTimestamp.has(timestamp)) continue
+          const duration = modelAgg.assistantDurationsByTs.get(timestamp)
+          if (duration) {
+            fallbackOutput += untimed
+            fallbackMs += duration
+          }
+        }
+      }
+      if (tailUntimedOutputByTimestamp.size > 0) {
+        for (const [timestamp, untimed] of tailUntimedOutputByTimestamp) {
+          if (!untimed) continue
+          const duration = modelAgg.assistantDurationsByTs.get(timestamp)
+          if (duration) {
+            fallbackOutput += untimed
+            fallbackMs += duration
+          }
+        }
+      }
+    }
+    tps = fallbackMs > 0 ? round(fallbackOutput / (fallbackMs / 1000)) : null
   }
-  const fallbackTps = fallbackMs > 0 ? round(fallbackOutput / (fallbackMs / 1000)) : null
-  const tps = speedMs > 0 ? round(speedOutput / (speedMs / 1000)) : fallbackTps
 
   return {
     totalTokens,

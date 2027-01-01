@@ -14,12 +14,24 @@ function latestActivity(project: { lastOpenedAt: number; sessions: SessionMeta[]
   return latest
 }
 
+const ARCHIVE_KEY_CACHE_LIMIT = 16_384
+const archiveKeyStringCache = new Map<string, string>()
+
+function canonicalArchiveKey(file: string): string {
+  const cached = archiveKeyStringCache.get(file)
+  if (cached !== undefined) return cached
+  const key = archiveSessionKey(file)
+  if (archiveKeyStringCache.size >= ARCHIVE_KEY_CACHE_LIMIT) archiveKeyStringCache.clear()
+  archiveKeyStringCache.set(file, key)
+  return key
+}
+
 const archiveKeyCache = new WeakMap<SessionMeta, { file: string; key: string }>()
 
 function archiveKeyOf(session: SessionMeta): string {
   const cached = archiveKeyCache.get(session)
   if (cached && cached.file === session.file) return cached.key
-  const key = archiveSessionKey(session.file)
+  const key = canonicalArchiveKey(session.file)
   archiveKeyCache.set(session, { file: session.file, key })
   return key
 }
@@ -35,11 +47,12 @@ export function filterByArchive<Session extends SessionMeta>(
   mode: SidebarArchiveFilter
 ): Session[] {
   if (mode === 'all') return sessions.slice()
+  if (sessions.length === 0) return []
   if (archived.size === 0) return mode === 'archived' ? [] : sessions.slice()
   // Settings keeps the original spelling; compare canonicalised keys on both
   // sides so a backslash or drive-letter difference cannot hide an archive.
   const archivedKeys = new Set<string>()
-  for (const entry of archived) archivedKeys.add(archiveSessionKey(entry))
+  for (const entry of archived) archivedKeys.add(canonicalArchiveKey(entry))
   const wantArchived = mode === 'archived'
   return sessions.filter((session) => archivedKeys.has(archiveKeyOf(session)) === wantArchived)
 }
@@ -159,9 +172,19 @@ export function groupArchivedByProject<Session extends SessionMeta>(
     if (!orderRank.has(key)) orderRank.set(key, index)
   }
   const groups = new Map<string, ArchivedProjectGroup<Session>>()
+  const cwdKeyCache = new Map<string, string>()
   for (const session of sessions) {
     const finished = session.cwd
-    const key = finished ? normalisePathKey(finished) : ''
+    let key = ''
+    if (finished) {
+      const cachedKey = cwdKeyCache.get(finished)
+      if (cachedKey !== undefined) {
+        key = cachedKey
+      } else {
+        key = normalisePathKey(finished)
+        cwdKeyCache.set(finished, key)
+      }
+    }
     let group = groups.get(key)
     if (!group) {
       const named = finished ? options.projectName?.(finished) : undefined
@@ -175,11 +198,11 @@ export function groupArchivedByProject<Session extends SessionMeta>(
     group.sessions.push(session)
   }
   const decorated = [...groups.values()].map((group) => {
-    const sorted = flatSessions(group.sessions)
-    const newest = sorted[0] ? (sorted[0].updatedAt || sorted[0].createdAt || 0) : 0
+    group.sessions.sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0))
+    const newest = group.sessions[0] ? (group.sessions[0].updatedAt || group.sessions[0].createdAt || 0) : 0
     const rank = orderRank.get(group.key) ?? Number.POSITIVE_INFINITY
     return {
-      group: { ...group, sessions: sorted },
+      group,
       newest,
       rank
     }

@@ -67,6 +67,29 @@ export interface TreeStats {
   forkPoints: number
 }
 
+interface SearchRow {
+  title: string
+  prompt: string
+  label: string
+  detail: string
+}
+
+interface TreeIndex {
+  leafId: string | null
+  entries: number
+  forkPoints: number
+  branchIds: Set<string>
+  parents: Map<string, string>
+  active: Set<string>
+  tips: string[]
+  allRows: TreeRow[]
+  /** Index in `allRows` immediately after this row's descendant subtree. */
+  subtreeEnd: number[]
+  searchRows: SearchRow[] | null
+}
+
+const treeIndexCache = new WeakMap<SessionTree, TreeIndex>()
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object'
 }
@@ -139,74 +162,95 @@ export function normalizeTree(raw: unknown): SessionTree {
   return { roots, leafId: typeof data.leafId === 'string' ? data.leafId : null }
 }
 
-/** Every entry id on the path from the open leaf back to the root. */
-export function pathToLeaf(tree: SessionTree): Set<string> {
-  const parents = new Map<string, string | null>()
-  const stack: { node: SessionTreeNode; parent: string | null }[] = []
+const UNICODE_WS = /\s/
 
-  for (let i = tree.roots.length - 1; i >= 0; i--) {
-    stack.push({ node: tree.roots[i], parent: null })
+function isWhitespaceCode(code: number, text: string, index: number): boolean {
+  if (code <= 0x20) {
+    return code === 0x20 || code === 0x0a || code === 0x0d || code === 0x09 || code === 0x0c || code === 0x0b
   }
-
-  while (stack.length > 0) {
-    const { node, parent } = stack.pop()!
-    const id = node.entry.id
-    if (id) parents.set(id, parent)
-    const nextParent = id ?? parent
-    for (let i = node.children.length - 1; i >= 0; i--) {
-      stack.push({ node: node.children[i], parent: nextParent })
-    }
-  }
-
-  const active = new Set<string>()
-  let cursor = tree.leafId
-  while (cursor && !active.has(cursor)) {
-    active.add(cursor)
-    cursor = parents.get(cursor) ?? null
-  }
-  return active
+  if (code < 0xa0) return false
+  return UNICODE_WS.test(text[index])
 }
 
-/** Count the entries and the places where more than one branch continues. */
-export function treeStats(tree: SessionTree): TreeStats {
-  let entries = 0
-  let forkPoints = 0
-  const stack: SessionTreeNode[] = []
-
-  for (let i = tree.roots.length - 1; i >= 0; i--) {
-    stack.push(tree.roots[i])
-  }
-
-  while (stack.length > 0) {
-    const node = stack.pop()!
-    entries += 1
-    if (node.children.length > 1) forkPoints += 1
-    for (let i = node.children.length - 1; i >= 0; i--) {
-      stack.push(node.children[i])
+/**
+ * Collapse whitespace and truncate to `limit` without scanning beyond the
+ * first `limit + 1` collapsed characters. Matches `shorten(collapse(text), limit)`
+ * character-for-character while staying O(limit) on multi-kilobyte messages.
+ */
+function shortenBounded(text: string, limit: number): string {
+  let out = ''
+  let pendingSpace = false
+  let truncated = false
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    if (isWhitespaceCode(code, text, i)) {
+      if (out.length > 0) pendingSpace = true
+      continue
     }
+    if (pendingSpace) {
+      if (out.length >= limit) {
+        truncated = true
+        break
+      }
+      out += ' '
+      pendingSpace = false
+    }
+    if (out.length >= limit) {
+      truncated = true
+      break
+    }
+    out += text[i]
   }
-
-  return { entries, forkPoints }
+  if (!truncated) return out
+  return `${out.slice(0, limit - 1).trimEnd()}…`
 }
 
-/** Ids of every node that has children, so the tree can start fully open. */
-export function branchIds(tree: SessionTree): Set<string> {
-  const ids = new Set<string>()
-  const stack: SessionTreeNode[] = []
-
-  for (let i = tree.roots.length - 1; i >= 0; i--) {
-    stack.push(tree.roots[i])
-  }
-
-  while (stack.length > 0) {
-    const node = stack.pop()!
-    if (node.children.length > 0 && node.entry.id) ids.add(node.entry.id)
-    for (let i = node.children.length - 1; i >= 0; i--) {
-      stack.push(node.children[i])
+/**
+ * Bounded equivalent of `shorten(textOf(content), limit)` that avoids joining
+ * and collapsing multi-kilobyte assistant messages just to display a 150-char title.
+ */
+function shortenContent(content: unknown, limit: number): string {
+  if (typeof content === 'string') return shortenBounded(content, limit)
+  if (!Array.isArray(content)) return ''
+  let out = ''
+  let pendingSpace = false
+  let truncated = false
+  for (let b = 0; b < content.length; b += 1) {
+    const block = content[b]
+    if (!isRecord(block) || block.type !== 'text' || typeof block.text !== 'string' || block.text.length === 0) {
+      continue
     }
+    const text = block.text
+    if (out.length > 0) pendingSpace = true
+    for (let i = 0; i < text.length; i += 1) {
+      const code = text.charCodeAt(i)
+      if (isWhitespaceCode(code, text, i)) {
+        if (out.length > 0) pendingSpace = true
+        continue
+      }
+      if (pendingSpace) {
+        if (out.length >= limit) {
+          truncated = true
+          break
+        }
+        out += ' '
+        pendingSpace = false
+      }
+      if (out.length >= limit) {
+        truncated = true
+        break
+      }
+      out += text[i]
+    }
+    if (truncated) break
   }
+  if (!truncated) return out
+  return `${out.slice(0, limit - 1).trimEnd()}…`
+}
 
-  return ids
+function shortenCollapsed(clean: string, limit: number): string {
+  if (clean.length <= limit) return clean
+  return `${clean.slice(0, limit - 1).trimEnd()}…`
 }
 
 export function collapse(text: string): string {
@@ -214,23 +258,21 @@ export function collapse(text: string): string {
 }
 
 function shorten(text: string, limit: number): string {
-  const clean = collapse(text)
-  if (clean.length <= limit) return clean
-  return `${clean.slice(0, limit - 1).trimEnd()}…`
+  return shortenBounded(text, limit)
 }
 
 export function textOf(content: unknown): string {
   if (typeof content === 'string') return collapse(content)
   if (!Array.isArray(content)) return ''
-  return collapse(
-    content
-      .map((block) => {
-        if (!isRecord(block)) return ''
-        return block.type === 'text' && typeof block.text === 'string' ? block.text : ''
-      })
-      .filter(Boolean)
-      .join(' ')
-  )
+  let joined = ''
+  for (let i = 0; i < content.length; i += 1) {
+    const block = content[i]
+    if (!isRecord(block) || block.type !== 'text' || typeof block.text !== 'string' || block.text.length === 0) {
+      continue
+    }
+    joined = joined ? `${joined} ${block.text}` : block.text
+  }
+  return joined ? collapse(joined) : ''
 }
 
 interface Description {
@@ -246,11 +288,11 @@ export function describeEntry(entry: SessionEntry): Description | null {
     const message = entry.message
     if (message.role === 'user') {
       const text = textOf(message.content)
-      return { role: 'user', title: text ? shorten(text, 150) : 'Prompt', prompt: text }
+      return { role: 'user', title: text ? shortenCollapsed(text, 150) : 'Prompt', prompt: text }
     }
     if (message.role === 'assistant') {
-      const text = textOf(message.content)
-      return { role: 'assistant', title: text ? shorten(text, 150) : 'Reasoning' }
+      const title = shortenContent(message.content, 150)
+      return { role: 'assistant', title: title || 'Reasoning' }
     }
     if (message.role === 'toolResult') {
       return {
@@ -291,6 +333,169 @@ export function describeEntry(entry: SessionEntry): Description | null {
 }
 
 /**
+ * Single iterative DFS pass that derives every read-only projection of a
+ * `SessionTree` (stats, branch ids, parent pointers, active leaf path, branch
+ * tips, and flattened rows with O(1) subtree skip offsets).
+ */
+function buildTreeIndex(tree: SessionTree): TreeIndex {
+  let entries = 0
+  let forkPoints = 0
+  const branchSet = new Set<string>()
+  const parents = new Map<string, string>()
+  const tips: string[] = []
+  const seenTips = new Set<string>()
+  const allRows: TreeRow[] = []
+  const subtreeEnd: number[] = []
+
+  interface VisitFrame {
+    node: SessionTreeNode
+    depth: number
+    parentId: string | undefined
+    lastRowId: string | null
+  }
+
+  const stack: VisitFrame[] = []
+  const openRows: { rowIndex: number; targetStackLen: number }[] = []
+
+  for (let i = tree.roots.length - 1; i >= 0; i -= 1) {
+    stack.push({ node: tree.roots[i], depth: 0, parentId: undefined, lastRowId: null })
+  }
+
+  while (stack.length > 0) {
+    const frame = stack.pop()!
+    const remaining = stack.length
+    while (openRows.length > 0 && remaining < openRows[openRows.length - 1].targetStackLen) {
+      subtreeEnd[openRows.pop()!.rowIndex] = allRows.length
+    }
+
+    const { node, depth, parentId, lastRowId } = frame
+    entries += 1
+    const childCount = node.children.length
+    if (childCount > 1) forkPoints += 1
+
+    const rawId = node.entry.id
+    const id = rawId ?? ''
+    if (rawId) {
+      if (childCount > 0) branchSet.add(rawId)
+      if (parentId) parents.set(rawId, parentId)
+    }
+
+    const description = describeEntry(node.entry)
+    const nextRowId = id && description ? id : lastRowId
+
+    if (description) {
+      const rowIndex = allRows.length
+      allRows.push({
+        id,
+        depth,
+        role: description.role,
+        title: description.title,
+        detail: description.detail,
+        prompt: description.prompt,
+        active: false,
+        leaf: tree.leafId !== null && tree.leafId === id,
+        hasChildren: childCount > 0,
+        childrenOpen: false,
+        branch: childCount > 1,
+        label: node.label
+      })
+      subtreeEnd.push(rowIndex + 1)
+      openRows.push({ rowIndex, targetStackLen: remaining })
+    }
+
+    if (childCount === 0) {
+      if (nextRowId && !seenTips.has(nextRowId)) {
+        seenTips.add(nextRowId)
+        tips.push(nextRowId)
+      }
+      continue
+    }
+
+    const childDepth = description ? depth + 1 : depth
+    const nextParentId = rawId ?? parentId
+    for (let i = childCount - 1; i >= 0; i -= 1) {
+      stack.push({
+        node: node.children[i],
+        depth: childDepth,
+        parentId: nextParentId,
+        lastRowId: nextRowId
+      })
+    }
+  }
+
+  while (openRows.length > 0) {
+    subtreeEnd[openRows.pop()!.rowIndex] = allRows.length
+  }
+
+  const active = new Set<string>()
+  let cursor = tree.leafId
+  while (cursor && !active.has(cursor)) {
+    active.add(cursor)
+    cursor = parents.get(cursor) ?? null
+  }
+
+  if (active.size > 0) {
+    for (let i = 0; i < allRows.length; i += 1) {
+      if (active.has(allRows[i].id)) allRows[i].active = true
+    }
+  }
+
+  return {
+    leafId: tree.leafId,
+    entries,
+    forkPoints,
+    branchIds: branchSet,
+    parents,
+    active,
+    tips,
+    allRows,
+    subtreeEnd,
+    searchRows: null
+  }
+}
+
+function indexFor(tree: SessionTree): TreeIndex {
+  const cached = treeIndexCache.get(tree)
+  if (cached && cached.leafId === tree.leafId) return cached
+  const built = buildTreeIndex(tree)
+  treeIndexCache.set(tree, built)
+  return built
+}
+
+function searchRowsFor(index: TreeIndex): SearchRow[] {
+  if (index.searchRows) return index.searchRows
+  const rows = index.allRows
+  const built = new Array<SearchRow>(rows.length)
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]
+    built[i] = {
+      title: row.title.toLowerCase(),
+      prompt: row.prompt ? row.prompt.toLowerCase() : '',
+      label: row.label ? row.label.toLowerCase() : '',
+      detail: row.detail ? row.detail.toLowerCase() : ''
+    }
+  }
+  index.searchRows = built
+  return built
+}
+
+/** Every entry id on the path from the open leaf back to the root. */
+export function pathToLeaf(tree: SessionTree): Set<string> {
+  return new Set(indexFor(tree).active)
+}
+
+/** Count the entries and the places where more than one branch continues. */
+export function treeStats(tree: SessionTree): TreeStats {
+  const index = indexFor(tree)
+  return { entries: index.entries, forkPoints: index.forkPoints }
+}
+
+/** Ids of every node that has children, so the tree can start fully open. */
+export function branchIds(tree: SessionTree): Set<string> {
+  return new Set(indexFor(tree).branchIds)
+}
+
+/**
  * Flatten the tree into rows, in the order the tree is read.
  *
  * Metadata entries get no row of their own, but their children keep the depth
@@ -298,87 +503,36 @@ export function describeEntry(entry: SessionEntry): Description | null {
  * visual hole.
  */
 export function flattenTree(tree: SessionTree, expanded: ReadonlySet<string>): TreeRow[] {
-  const active = pathToLeaf(tree)
+  const { allRows, subtreeEnd } = indexFor(tree)
   const rows: TreeRow[] = []
-  const stack: { node: SessionTreeNode; depth: number }[] = []
+  let sawLeaf = false
+  let lastActiveRowIndex = -1
 
-  for (let i = tree.roots.length - 1; i >= 0; i--) {
-    stack.push({ node: tree.roots[i], depth: 0 })
-  }
-
-  while (stack.length > 0) {
-    const { node, depth } = stack.pop()!
-    const id = node.entry.id ?? ''
-    const description = describeEntry(node.entry)
-    const childrenOpen = expanded.has(id)
-    if (description) {
-      rows.push({
-        id,
-        depth,
-        role: description.role,
-        title: description.title,
-        detail: description.detail,
-        prompt: description.prompt,
-        active: active.has(id),
-        leaf: tree.leafId !== null && tree.leafId === id,
-        hasChildren: node.children.length > 0,
-        childrenOpen,
-        branch: node.children.length > 1,
-        label: node.label
-      })
-    }
-    if (description && node.children.length > 0 && !childrenOpen) continue
-    const childDepth = description ? depth + 1 : depth
-    for (let i = node.children.length - 1; i >= 0; i--) {
-      stack.push({ node: node.children[i], depth: childDepth })
+  for (let i = 0; i < allRows.length; ) {
+    const row = allRows[i]
+    const childrenOpen = expanded.has(row.id)
+    if (row.leaf) sawLeaf = true
+    if (row.active) lastActiveRowIndex = rows.length
+    rows.push({ ...row, childrenOpen })
+    if (row.hasChildren && !childrenOpen) {
+      i = subtreeEnd[i]
+    } else {
+      i += 1
     }
   }
 
   // The leaf itself can be a bookkeeping entry (a model or reasoning switch)
   // that has no row of its own; the last row on the active path is then the
   // tip the reader can see.
-  if (tree.leafId && !rows.some((row) => row.leaf)) {
-    for (let index = rows.length - 1; index >= 0; index -= 1) {
-      if (!rows[index].active) continue
-      rows[index] = { ...rows[index], leaf: true }
-      break
-    }
+  if (tree.leafId && !sawLeaf && lastActiveRowIndex >= 0) {
+    rows[lastActiveRowIndex] = { ...rows[lastActiveRowIndex], leaf: true }
   }
   return rows
 }
 
-/** The parent of every node that has an id, so a row can find its path. */
-function parentIds(tree: SessionTree): Map<string, string> {
-  const parents = new Map<string, string>()
-  const stack: { node: SessionTreeNode; parent: string | undefined }[] = []
-
-  for (let i = tree.roots.length - 1; i >= 0; i--) {
-    stack.push({ node: tree.roots[i], parent: undefined })
-  }
-
-  while (stack.length > 0) {
-    const { node, parent } = stack.pop()!
-    const id = node.entry.id
-    if (!id) {
-      // An entry without an id cannot be tracked; its children keep the
-      // closest ancestor that can be.
-      for (let i = node.children.length - 1; i >= 0; i--) {
-        stack.push({ node: node.children[i], parent })
-      }
-      continue
-    }
-    if (parent) parents.set(id, parent)
-    for (let i = node.children.length - 1; i >= 0; i--) {
-      stack.push({ node: node.children[i], parent: id })
-    }
-  }
-
-  return parents
-}
-
 /** The ids from a root down to `id`, the entry itself included. */
 export function pathToEntry(tree: SessionTree, id: string): string[] {
-  const parents = parentIds(tree)
+  const parents = indexFor(tree).parents
   const path: string[] = []
   let cursor: string | undefined = id
   while (cursor) {
@@ -396,39 +550,15 @@ export function pathToEntry(tree: SessionTree, id: string): string[] {
  * fallback the open leaf gets.
  */
 export function branchTips(tree: SessionTree): string[] {
-  const tips: string[] = []
-  const seen = new Set<string>()
-  const stack: { node: SessionTreeNode; lastRowId: string | null }[] = []
-
-  for (let i = tree.roots.length - 1; i >= 0; i--) {
-    stack.push({ node: tree.roots[i], lastRowId: null })
-  }
-
-  while (stack.length > 0) {
-    const { node, lastRowId } = stack.pop()!
-    const id = node.entry.id ?? ''
-    const rowId = id && describeEntry(node.entry) ? id : lastRowId
-    if (node.children.length === 0) {
-      if (rowId && !seen.has(rowId)) {
-        seen.add(rowId)
-        tips.push(rowId)
-      }
-      continue
-    }
-    for (let i = node.children.length - 1; i >= 0; i--) {
-      stack.push({ node: node.children[i], lastRowId: rowId })
-    }
-  }
-
-  return tips
+  return indexFor(tree).tips.slice()
 }
 
-function rowMatches(row: TreeRow, needle: string): boolean {
+function searchRowMatches(row: SearchRow, needle: string): boolean {
   return (
-    row.title.toLowerCase().includes(needle) ||
-    (row.prompt ?? '').toLowerCase().includes(needle) ||
-    (row.label ?? '').toLowerCase().includes(needle) ||
-    (row.detail ?? '').toLowerCase().includes(needle)
+    row.title.includes(needle) ||
+    (row.prompt !== '' && row.prompt.includes(needle)) ||
+    (row.label !== '' && row.label.includes(needle)) ||
+    (row.detail !== '' && row.detail.includes(needle))
   )
 }
 
@@ -453,16 +583,18 @@ export function filterTree(
   const needle = query.trim().toLowerCase()
   if (!needle) return { rows: flattenTree(tree, expanded), matched: true }
 
+  const index = indexFor(tree)
+  const { allRows, subtreeEnd, parents } = index
+  const searchRows = searchRowsFor(index)
+
   // Every row is tested, including the ones a fold hides: a match has to be
   // able to open its own path.
-  const allRows = flattenTree(tree, branchIds(tree))
   const matched = new Set<string>()
-  for (const row of allRows) {
-    if (rowMatches(row, needle)) matched.add(row.id)
+  for (let i = 0; i < searchRows.length; i += 1) {
+    if (searchRowMatches(searchRows[i], needle)) matched.add(allRows[i].id)
   }
   if (matched.size === 0) return { rows: [], matched: false }
 
-  const parents = parentIds(tree)
   const visible = new Set(matched)
   const openIds = new Set<string>()
   for (const id of matched) {
@@ -476,17 +608,42 @@ export function filterTree(
   }
 
   // Only the paths of the matches are open on top of the reader's folds.
-  const effective = new Set(expanded)
-  for (const id of openIds) effective.add(id)
-  const rows = flattenTree(tree, effective).filter((row) => visible.has(row.id))
+  const rows: TreeRow[] = []
+  let sawLeaf = false
+  let lastActiveAllIdx = -1
+  let lastActiveOutIdx = -1
+
+  for (let i = 0; i < allRows.length; ) {
+    const row = allRows[i]
+    const childrenOpen = openIds.has(row.id) || expanded.has(row.id)
+    if (row.leaf) sawLeaf = true
+    const isVisible = visible.has(row.id)
+    if (row.active) {
+      lastActiveAllIdx = i
+      lastActiveOutIdx = isVisible ? rows.length : -1
+    }
+    if (isVisible) {
+      rows.push({ ...row, childrenOpen })
+    }
+    if (row.hasChildren && !childrenOpen) {
+      i = subtreeEnd[i]
+    } else {
+      i += 1
+    }
+  }
+
+  if (tree.leafId && !sawLeaf && lastActiveAllIdx >= 0 && lastActiveOutIdx >= 0) {
+    rows[lastActiveOutIdx] = { ...rows[lastActiveOutIdx], leaf: true }
+  }
+
   // A matching branch can have every child filtered out. Its chevron then
   // reads as open although nothing is below it, so it says closed instead.
-  for (let index = 0; index < rows.length; index += 1) {
-    const row = rows[index]
+  for (let indexPos = 0; indexPos < rows.length; indexPos += 1) {
+    const row = rows[indexPos]
     if (!row.hasChildren) continue
-    const next = rows[index + 1]
+    const next = rows[indexPos + 1]
     const openBelow = Boolean(next && next.depth > row.depth)
-    if (row.childrenOpen !== openBelow) rows[index] = { ...row, childrenOpen: openBelow }
+    if (row.childrenOpen !== openBelow) rows[indexPos] = { ...row, childrenOpen: openBelow }
   }
   return { rows, matched: true }
 }

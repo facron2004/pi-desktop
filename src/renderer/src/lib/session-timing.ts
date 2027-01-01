@@ -90,6 +90,7 @@ interface GenerationIndex {
 const generationIndexes = new WeakMap<Record<string, number>, GenerationIndex>()
 const fieldRevisions = new WeakMap<Record<string, number>, number>()
 const idleCompactions = new WeakMap<Storage, Map<string, number>>()
+const storageSweepState = new WeakMap<Storage, { baseCount: number; lastLength: number }>()
 
 /** Monotonic revision of one timing map so caches detect in-place sample inserts. */
 export function timingFieldRevision(durations: Record<string, number> | undefined): number {
@@ -576,15 +577,6 @@ function readLegacySamples(store: Storage, key: string, record: SessionTimingRec
   }
 }
 
-function storedVersion(raw: string | null): number {
-  if (!raw) return 1
-  try {
-    const value = JSON.parse(raw) as { modelTimingVersion?: unknown }
-    return typeof value.modelTimingVersion === 'number' ? value.modelTimingVersion : 1
-  } catch {
-    return 1
-  }
-}
 
 function durationsOf(value: unknown): Record<string, number> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
@@ -624,6 +616,7 @@ function recordOf(value: unknown): SessionTimingRecord {
   }
 }
 
+
 function isTimingBaseKey(key: string): boolean {
   return (
     key.startsWith(STORAGE_PREFIX) &&
@@ -662,12 +655,17 @@ export function pruneSessionTimingStorage(
         companionsByBase.set(base, list)
       }
       list.push(candidate)
-    } else if (isTimingBaseKey(candidate)) {
+    } else {
       baseKeys.push(candidate)
     }
   }
   const limit = Math.max(1, maxSessions)
-  if (baseKeys.length <= limit) return 0
+  if (baseKeys.length <= limit) {
+    if (limit === MAX_STORED_TIMING_SESSIONS) {
+      storageSweepState.set(store, { baseCount: baseKeys.length, lastLength: store.length })
+    }
+    return 0
+  }
 
   const hotKeys = new Set<string>()
   if (protectKey) hotKeys.add(protectKey)
@@ -700,15 +698,26 @@ export function pruneSessionTimingStorage(
     if (excess <= 0) break
     if (base !== protectKey) evict(base)
   }
+  if (limit === MAX_STORED_TIMING_SESSIONS) {
+    storageSweepState.set(store, { baseCount: baseKeys.length - removed, lastLength: store.length })
+  }
   return removed
 }
 
 function writeRecord(store: Storage, key: string, record: SessionTimingRecord): void {
+  const state = storageSweepState.get(store)
+  if (state && store.getItem(key) === null) state.baseCount += 1
   if (store.length > STORAGE_SWEEP_THRESHOLD) {
-    try {
-      pruneSessionTimingStorage(MAX_STORED_TIMING_SESSIONS, key, store)
-    } catch {
-      /* ignore sweep failures */
+    if (
+      !state ||
+      state.baseCount >= MAX_STORED_TIMING_SESSIONS ||
+      store.length > state.lastLength + MAX_JOURNAL_SAMPLES
+    ) {
+      try {
+        pruneSessionTimingStorage(MAX_STORED_TIMING_SESSIONS, key, store)
+      } catch {
+        /* ignore sweep failures */
+      }
     }
   }
   const payload = JSON.stringify({ ...record, modelTimingVersion: MODEL_TIMING_VERSION })
@@ -723,22 +732,31 @@ function writeRecord(store: Storage, key: string, record: SessionTimingRecord): 
   }
 }
 
+function parseStoredPayload(raw: string | null): { parsed: unknown; version: number } {
+  if (!raw) return { parsed: undefined, version: 1 }
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    const version =
+      parsed && typeof parsed === 'object' && typeof (parsed as { modelTimingVersion?: unknown }).modelTimingVersion === 'number'
+        ? (parsed as { modelTimingVersion: number }).modelTimingVersion
+        : 1
+    return { parsed, version }
+  } catch {
+    return { parsed: undefined, version: 1 }
+  }
+}
+
 function readStoredRecord(
   store: Storage,
   key: string,
   raw: string | null
-): { record: SessionTimingRecord; journalCount: number } {
-  let record: SessionTimingRecord
-  try {
-    record = recordOf(raw ? JSON.parse(raw) : undefined)
-  } catch {
-    record = recordOf(undefined)
-  }
+): { record: SessionTimingRecord; version: number; journalCount: number } {
+  const { parsed, version } = parseStoredPayload(raw)
+  const record = recordOf(parsed)
 
   let journalCount = 0
-  if (!raw) return { record, journalCount }
+  if (!raw) return { record, version, journalCount }
   try {
-    const version = storedVersion(raw)
     // v9 already wrote the indexed journal, so its samples have to be folded
     // into the snapshot before they can be discarded with the upgrade.
     if (version >= 9) journalCount = readJournalSamples(store, key, record)
@@ -747,7 +765,7 @@ function readStoredRecord(
   } catch {
     // A readable snapshot remains useful if the browser cannot enumerate keys.
   }
-  return { record, journalCount }
+  return { record, version, journalCount }
 }
 
 function readTimingEntry(store: Storage, sessionKey: string): MemoryTimingEntry {
@@ -759,9 +777,9 @@ function readTimingEntry(store: Storage, sessionKey: string): MemoryTimingEntry 
   try {
     const key = storageKey(sessionKey)
     const raw = store.getItem(key)
-    version = storedVersion(raw)
     const loaded = readStoredRecord(store, key, raw)
     record = loaded.record
+    version = loaded.version
     journalCount = loaded.journalCount
   } catch {
     record = recordOf(undefined)

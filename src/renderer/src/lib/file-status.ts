@@ -87,16 +87,22 @@ export function fileChangeIndex(git: GitStatus | undefined, root: string): FileC
     // returns, so the index is keyed the same way.
     files.set(normalisePathKey(absolute), { path: absolute, kind })
 
-    const segments = absolute.replace(/\\/g, '/').split('/')
-    segments.pop()
-    let current = segments.join('/')
-    while (current && normalisePathKey(current).length >= floor.length) {
-      const key = normalisePathKey(current)
+    // Walk up by cutting at the last separator instead of splitting and
+    // re-joining every ancestor: the same folders, fewer intermediate arrays.
+    // The path is slash-normalised once, so the folder key only has to drop
+    // trailing separators and lowercase, exactly as normalisePathKey does.
+    let current = absolute.replace(/\\/g, '/')
+    let cut = current.lastIndexOf('/')
+    current = cut >= 0 ? current.slice(0, cut) : ''
+    while (current) {
+      const key = current.replace(/\/+$/, '').toLowerCase()
+      if (key.length < floor.length) break
       const previous = folders.get(key)
       if (!previous || KIND_PRIORITY[kind] > KIND_PRIORITY[previous]) folders.set(key, kind)
       if (key === floor) break
-      segments.pop()
-      current = segments.join('/')
+      cut = current.lastIndexOf('/')
+      if (cut < 0) break
+      current = current.slice(0, cut)
     }
   }
   return { files, folders }

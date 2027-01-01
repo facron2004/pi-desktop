@@ -2,7 +2,7 @@
  * The one Markdown pipeline, with the parse cached per answer.
  *
  * `react-markdown` builds a fresh `unified` processor and parses the whole
- * document **on every render** 鈥?its comment about array identity is the array
+ * document **on every render** — its comment about array identity is the array
  * of plugins, not a cache. A reopened conversation renders every settled answer
  * again, so a 400-turn remount paid the parse 400 times even though none of the
  * text had changed; typing in the in-thread search paid it again for every
@@ -42,11 +42,17 @@ const MAX_CACHED_TREES = 1_000
 /** A tree this large is parsed again rather than kept: one answer must not fill the cache. */
 const MAX_CACHEABLE_CHARS = 200_000
 
-/** The mdast鈫抙ast pipeline unified's generics describe for this stack. */
+/** The mdast→hast pipeline unified's generics describe for this stack. */
 type MarkdownProcessor = Processor<Root, Root, Root, undefined, undefined>
 
+interface CachedTree {
+  tree: Root
+  chars: number
+  plainParagraphs?: readonly string[]
+}
+
 const processors = new WeakMap<PluggableList, MarkdownProcessor>()
-const trees = new Map<string, { tree: Root; chars: number }>()
+const trees = new Map<string, CachedTree>()
 let cachedChars = 0
 let parses = 0
 let hits = 0
@@ -61,8 +67,77 @@ let hits = 0
  */
 const GFM_SYNTAX_RE = /[|~]|\[[ xX]\]|\[\^|(?:www\.|https?:\/\/|mailto:|xmpp:|@)/i
 
+/**
+ * Characters that can trigger any CommonMark inline construct, HTML entity,
+ * backslash escape, fenced code block, blockquote, line-ending normalization,
+ * tab expansion, or NUL replacement.
+ */
+const PLAIN_DISALLOWED_RE = /[*_`~[\]<>\\&!\r\t\0]/
+
+/**
+ * Line-level patterns that can trigger CommonMark block constructs (indented
+ * code, ATX/setext headings, thematic breaks, unordered/ordered lists) or
+ * leading/trailing space trimming and hard line breaks.
+ */
+const PLAIN_LINE_BLOCK_RE = /(?:^|\n)(?:[ #\-+=]|\d{1,9}[.)](?: |\n|$))| (?:\n|$)/
+
 export function needsGfmParser(text: string): boolean {
   return GFM_SYNTAX_RE.test(text)
+}
+
+/**
+ * Fast-path parser for plain prose when no remark plugins are active.
+ * Returns the paragraph texts if CommonMark is guaranteed to parse `text`
+ * exclusively into plain `<p>` elements, or null to fall back to unified.
+ */
+function tryPlainParagraphs(text: string): string[] | null {
+  if (PLAIN_DISALLOWED_RE.test(text) || PLAIN_LINE_BLOCK_RE.test(text)) return null
+  let start = 0
+  let end = text.length
+  while (start < end && text.charCodeAt(start) === 10) start += 1
+  while (end > start && text.charCodeAt(end - 1) === 10) end -= 1
+  if (start >= end) return []
+  const body = start === 0 && end === text.length ? text : text.slice(start, end)
+  if (!body.includes('\n\n')) return [body]
+  return body.split(/\n{2,}/)
+}
+
+function buildPlainTree(paragraphs: readonly string[]): Root {
+  const children: Root['children'] = []
+  for (let i = 0; i < paragraphs.length; i += 1) {
+    if (i > 0) children.push({ type: 'text', value: '\n' })
+    children.push({
+      type: 'element',
+      tagName: 'p',
+      properties: {},
+      children: [{ type: 'text', value: paragraphs[i] }]
+    })
+  }
+  return { type: 'root', children }
+}
+
+function postPlain(
+  tree: Root,
+  paragraphs: readonly string[],
+  components: Components | undefined
+): ReactElement {
+  if (paragraphs.length === 0) return jsx(Fragment, {}) as ReactElement
+  const P = components?.p ?? 'p'
+  if (paragraphs.length === 1) {
+    return jsx(Fragment, {
+      children: jsx(P, { node: tree.children[0], children: paragraphs[0] }, 'p-0')
+    }) as ReactElement
+  }
+  const children: (string | ReactElement)[] = new Array(paragraphs.length * 2 - 1)
+  for (let i = 0; i < paragraphs.length; i += 1) {
+    if (i > 0) children[i * 2 - 1] = '\n'
+    children[i * 2] = jsx(
+      P,
+      { node: tree.children[i * 2], children: paragraphs[i] },
+      `p-${i}`
+    ) as ReactElement
+  }
+  return jsxs(Fragment, { children }) as ReactElement
 }
 
 /** The renderer pipeline's counters, for the unit tests and the perf gate. */
@@ -109,7 +184,7 @@ function processorFor(remarkPlugins: PluggableList): MarkdownProcessor {
     .use(remarkParse)
     .use(remarkPlugins)
     // The options `react-markdown` passes: raw HTML has to survive the
-    // mdast鈫抙ast step for `post` to turn it into text.
+    // mdast→hast step for `post` to turn it into text.
     .use(remarkRehype, { allowDangerousHtml: true }) as unknown as MarkdownProcessor
   processors.set(remarkPlugins, created)
   return created
@@ -171,7 +246,7 @@ function post(tree: Root, components: Components | undefined): ReactElement {
 }
 
 /** The hast tree for one document, parsed once and kept for the next render when `keep` is set. */
-function treeFor(text: string, remarkPlugins: PluggableList, keep: boolean): Root {
+function treeFor(text: string, remarkPlugins: PluggableList, keep: boolean): CachedTree {
   const key = `${pluginSetId(remarkPlugins)}\u0000${text}`
   const cached = trees.get(key)
   if (cached) {
@@ -179,25 +254,32 @@ function treeFor(text: string, remarkPlugins: PluggableList, keep: boolean): Roo
     trees.delete(key)
     trees.set(key, cached)
     hits += 1
-    return cached.tree
+    return cached
   }
-  const processor = processorFor(remarkPlugins)
-  const file = new VFile({ value: text })
-  const tree = processor.runSync(processor.parse(file), file) as unknown as Root
-  sanitizeTree(tree)
+  let entry: CachedTree
+  const plainParagraphs = remarkPlugins.length === 0 ? tryPlainParagraphs(text) : null
+  if (plainParagraphs !== null) {
+    entry = { tree: buildPlainTree(plainParagraphs), chars: text.length, plainParagraphs }
+  } else {
+    const processor = processorFor(remarkPlugins)
+    const file = new VFile({ value: text })
+    const tree = processor.runSync(processor.parse(file), file) as unknown as Root
+    sanitizeTree(tree)
+    entry = { tree, chars: text.length }
+  }
   parses += 1
   if (keep && text.length <= MAX_CACHEABLE_CHARS) {
-    trees.set(key, { tree, chars: text.length })
+    trees.set(key, entry)
     cachedChars += text.length
     while (trees.size > MAX_CACHED_TREES || cachedChars > MAX_CACHED_CHARS) {
       const oldest = trees.keys().next().value
       if (oldest === undefined) break
-      const entry = trees.get(oldest)
-      if (entry) cachedChars -= entry.chars
+      const evicted = trees.get(oldest)
+      if (evicted) cachedChars -= evicted.chars
       trees.delete(oldest)
     }
   }
-  return tree
+  return entry
 }
 
 /**
@@ -217,7 +299,10 @@ export function renderMarkdown(
   components: Components | undefined,
   keep = true
 ): ReactElement {
-  if (!text) return post({ type: 'root', children: [] }, components)
-  return post(treeFor(text, remarkPlugins, keep), components)
+  if (!text) return jsx(Fragment, {}) as ReactElement
+  const entry = treeFor(text, remarkPlugins, keep)
+  if (entry.plainParagraphs !== undefined) {
+    return postPlain(entry.tree, entry.plainParagraphs, components)
+  }
+  return post(entry.tree, components)
 }
-

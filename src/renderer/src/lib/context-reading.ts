@@ -1,6 +1,6 @@
 import type { AgentMessage, ContextBreakdown, ModelInfo, SessionStats } from '@shared/types'
 import { contextSystem } from '@shared/context-system'
-import type { ThreadItem } from './thread'
+import { previousThreadSnapshot, type ThreadItem } from './thread'
 
 /**
  * The one context-window reading the usage line and the context panel share.
@@ -267,6 +267,129 @@ export function parseRequestContextBreakdown(value: string | undefined): Context
   }
 }
 
+interface TranscriptUsageSummary {
+  input: number
+  output: number
+  cacheRead: number
+  cacheWrite: number
+  total: number
+  newestContext: number | null
+}
+
+const usageSummaryByItems = new WeakMap<readonly ThreadItem[], TranscriptUsageSummary>()
+const MAX_USAGE_LINEAGE_HOPS = 16
+
+function newestPositiveContext(items: readonly ThreadItem[], fromIndex: number): number | null {
+  for (let index = fromIndex; index >= 0; index -= 1) {
+    const item = items[index]
+    if (item.kind !== 'assistant' || !item.usage) continue
+    if (item.usage.totalTokens > 0) return item.usage.totalTokens
+  }
+  return null
+}
+
+function transcriptUsageSummary(items: readonly ThreadItem[]): TranscriptUsageSummary {
+  const exact = usageSummaryByItems.get(items)
+  if (exact) return exact
+
+  // Walk recent reducer lineage so streaming deltas and appended turns update
+  // transcript usage totals in O(1) instead of rescanning the whole thread.
+  let cursor: readonly ThreadItem[] = items
+  let firstChanged = Number.POSITIVE_INFINITY
+  let base: readonly ThreadItem[] | undefined
+  let baseSummary: TranscriptUsageSummary | undefined
+  for (let hop = 0; hop < MAX_USAGE_LINEAGE_HOPS; hop += 1) {
+    const step = previousThreadSnapshot(cursor)
+    if (!step) break
+    if (step.firstChangedIndex < firstChanged) firstChanged = step.firstChangedIndex
+    cursor = step.base
+    const hit = usageSummaryByItems.get(cursor)
+    if (hit) {
+      base = cursor
+      baseSummary = hit
+      break
+    }
+  }
+
+  if (base && baseSummary) {
+    if (firstChanged >= base.length && items.length >= base.length) {
+      let input = baseSummary.input
+      let output = baseSummary.output
+      let cacheRead = baseSummary.cacheRead
+      let cacheWrite = baseSummary.cacheWrite
+      let total = baseSummary.total
+      let newestContext = baseSummary.newestContext
+      let changed = false
+      for (let index = base.length; index < items.length; index += 1) {
+        const item = items[index]
+        if (item.kind !== 'assistant' || !item.usage) continue
+        const usage = item.usage
+        input += usage.input
+        output += usage.output
+        cacheRead += usage.cacheRead
+        cacheWrite += usage.cacheWrite
+        total += usage.totalTokens
+        if (usage.totalTokens > 0) newestContext = usage.totalTokens
+        changed = true
+      }
+      const summary = changed
+        ? { input, output, cacheRead, cacheWrite, total, newestContext }
+        : baseSummary
+      usageSummaryByItems.set(items, summary)
+      return summary
+    }
+    if (items.length === base.length && firstChanged === items.length - 1) {
+      const prevItem = base[firstChanged]
+      const nextItem = items[firstChanged]
+      const prevUsage = prevItem?.kind === 'assistant' ? prevItem.usage : undefined
+      const nextUsage = nextItem?.kind === 'assistant' ? nextItem.usage : undefined
+      if (prevUsage === nextUsage) {
+        usageSummaryByItems.set(items, baseSummary)
+        return baseSummary
+      }
+      const input = baseSummary.input - (prevUsage?.input ?? 0) + (nextUsage?.input ?? 0)
+      const output = baseSummary.output - (prevUsage?.output ?? 0) + (nextUsage?.output ?? 0)
+      const cacheRead = baseSummary.cacheRead - (prevUsage?.cacheRead ?? 0) + (nextUsage?.cacheRead ?? 0)
+      const cacheWrite = baseSummary.cacheWrite - (prevUsage?.cacheWrite ?? 0) + (nextUsage?.cacheWrite ?? 0)
+      const total = baseSummary.total - (prevUsage?.totalTokens ?? 0) + (nextUsage?.totalTokens ?? 0)
+      let newestContext: number | null
+      if (nextUsage && nextUsage.totalTokens > 0) {
+        newestContext = nextUsage.totalTokens
+      } else if (!prevUsage || prevUsage.totalTokens <= 0) {
+        newestContext = baseSummary.newestContext
+      } else {
+        newestContext = newestPositiveContext(items, firstChanged - 1)
+      }
+      const summary = { input, output, cacheRead, cacheWrite, total, newestContext }
+      usageSummaryByItems.set(items, summary)
+      return summary
+    }
+  }
+
+  let input = 0
+  let output = 0
+  let cacheRead = 0
+  let cacheWrite = 0
+  let total = 0
+  let newestContext: number | null = null
+  for (const item of items) {
+    if (item.kind !== 'assistant' || !item.usage) continue
+    const usage = item.usage
+    input += usage.input
+    output += usage.output
+    cacheRead += usage.cacheRead
+    cacheWrite += usage.cacheWrite
+    total += usage.totalTokens
+    // The newest message is the closest thing the transcript knows to "what
+    // the last request actually put in the window". A message that reported
+    // zero usage (a failed or cut-off answer) cannot erase a real reading.
+    if (usage.totalTokens > 0) newestContext = usage.totalTokens
+  }
+  const summary = { input, output, cacheRead, cacheWrite, total, newestContext }
+  usageSummaryByItems.set(items, summary)
+  return summary
+}
+
 export function contextReading(input: {
   stats?: SessionStats
   items: readonly ThreadItem[]
@@ -290,28 +413,16 @@ export function contextReading(input: {
   let newestContext: number | null = null
 
   if (!hasStats) {
-    for (const item of items) {
-      if (item.kind !== 'assistant' || !item.usage) continue
-      const usage = item.usage
-      inputTokens += usage.input
-      outputTokens += usage.output
-      cacheRead += usage.cacheRead
-      cacheWrite += usage.cacheWrite
-      total += usage.totalTokens
-      // The newest message is the closest thing the transcript knows to "what
-      // the last request actually put in the window". A message that reported
-      // zero usage (a failed or cut-off answer) cannot erase a real reading.
-      if (usage.totalTokens > 0) newestContext = usage.totalTokens
-    }
+    const summary = transcriptUsageSummary(items)
+    inputTokens = summary.input
+    outputTokens = summary.output
+    cacheRead = summary.cacheRead
+    cacheWrite = summary.cacheWrite
+    total = summary.total
+    newestContext = summary.newestContext
   } else if (reportedTokens === null) {
-    for (let index = items.length - 1; index >= 0; index -= 1) {
-      const item = items[index]
-      if (item.kind !== 'assistant' || !item.usage) continue
-      if (item.usage.totalTokens > 0) {
-        newestContext = item.usage.totalTokens
-        break
-      }
-    }
+    const cached = usageSummaryByItems.get(items)
+    newestContext = cached ? cached.newestContext : newestPositiveContext(items, items.length - 1)
   }
 
   const totals = hasStats
