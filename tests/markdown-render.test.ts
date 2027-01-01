@@ -272,3 +272,63 @@ test('plain-paragraph fast path matches react-markdown across prose and CommonMa
     assert.equal(warm, ref, `warm mismatch for ${JSON.stringify(sample)}`)
   }
 })
+
+test('simple headings, bullet lists, inline code and bold match react-markdown', () => {
+  const tick = String.fromCharCode(96)
+  const t = (value: string) => value.replaceAll('@', tick)
+  const cases = [
+    'Open @src/a.ts@ and read it.',
+    '@code@',
+    '@code@@other@ and @third@.',
+    '**Bold** and **重点**。中文（**内容**）结束。',
+    '# One\n\n## Two @file.ts@\n\n### Three\n\n#### Four\n\n##### Five\n\n###### Six **bold**',
+    '- first @a@\n- **second** item\n- third',
+    '\n\n## Heading\n\nParagraph with @code@.\nContinued **bold** line.\n\n\n- item\n\n',
+    '- first @a@\n\n- second',
+    '- first\n- second\n\n- third **bold**',
+    '- first\n\nParagraph between lists.\n\n- second',
+    'Heading with closing # #',
+    '####### Seven',
+    '# Heading\nfollowing paragraph',
+    '- item\n  - nested',
+    '- item\nparagraph continuation',
+    '- - nested list',
+    '- # heading inside item',
+    '- ---',
+    '- ===',
+    'Paragraph\n- list\n\n@code@',
+    'Paragraph\n===\n\nMore @code@',
+    '@unclosed',
+    '@@double@@',
+    '@ padded @ and @ leading@ and @trailing @',
+    '@multi\nline@',
+    '**unclosed',
+    '***triple***',
+    'word**bold**word',
+    '** bold ** and **bold**',
+    'a **bold *nested*** text',
+    '**outer @code@**',
+    '@code**@ **bold**',
+    '**first****second**',
+    '***',
+    'heading\n---',
+    'Use @code@ and [link](https://example.com).',
+    'Use **bold** | table',
+    'Line @code@\r\nnext',
+    'Trailing @code@ ',
+    'Emoji 😀 @代码@ and **加粗**。'
+  ].map(t)
+  const custom: Components = {
+    ...components,
+    code: ({ children }) => createElement('code', { 'data-cls': 'custom-code' }, children),
+    strong: ({ children }) => createElement('strong', { 'data-cls': 'custom-strong' }, children)
+  }
+  for (const sample of cases) {
+    resetMarkdownRenderCache()
+    const ref = drawReference(sample, [], custom)
+    assert.equal(draw(sample, [], custom, false), ref, 'uncached mismatch for ' + JSON.stringify(sample))
+    assert.equal(draw(sample, [], custom, true), ref, 'cold mismatch for ' + JSON.stringify(sample))
+    assert.equal(draw(sample, [], custom, true), ref, 'cached mismatch for ' + JSON.stringify(sample))
+    assert.equal(draw(sample, plugins, custom, false), drawReference(sample, plugins, custom), 'plugin mismatch for ' + JSON.stringify(sample))
+  }
+})

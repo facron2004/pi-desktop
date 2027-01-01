@@ -152,13 +152,25 @@ interface MutableFolder {
   files: ChangedFileNode[]
 }
 
+/**
+ * The folder map key of one path segment.
+ *
+ * A segment cut at '/' holds no '/', so normalisePathKey only has work to do
+ * when the segment carries a backslash or ends in one; otherwise lowercasing
+ * is the whole normalisation.
+ */
+function segmentKey(name: string): string {
+  if (name.includes('\\') || name.endsWith('/')) return normalisePathKey(name)
+  return name.toLowerCase()
+}
+
 function folderFor(
   parent: MutableFolder,
   name: string,
   path: string,
   initialChange: FileChangeKind
 ): MutableFolder {
-  const key = normalisePathKey(name)
+  const key = segmentKey(name)
   const existing = parent.folders.get(key)
   if (existing) return existing
   const created: MutableFolder = { name, path, change: initialChange, folders: new Map(), files: [] }
@@ -200,22 +212,31 @@ export function changedFileTree(
   if (!root || index.files.size === 0) return []
   const needle = filter.trim().toLowerCase()
   const rootKey = normalisePathKey(root)
+  const trimmedRoot = root.replace(/[\\/]+$/, '')
+  const rootPrefix = `${rootKey}/`
   const base: MutableFolder = { name: '', path: root, change: 'modified', folders: new Map(), files: [] }
 
   for (const [key, entry] of index.files) {
-    if (!key.startsWith(`${rootKey}/`)) continue
+    if (!key.startsWith(rootPrefix)) continue
     const absolute = entry.path
-    const relative = absolute.slice(root.replace(/[\\/]+$/, '').length + 1)
+    const relative = absolute.slice(trimmedRoot.length + 1)
     if (needle && !relative.toLowerCase().includes(needle)) continue
-    const segments = relative.split('/')
-    const name = segments.pop() ?? relative
+    // Walk the '/' separators directly instead of splitting the relative path
+    // into an array: the segments, and the file name after the last one, are
+    // the same strings split('/') and pop() produce.
     let parent = base
-    let path = root.replace(/[\\/]+$/, '')
-    for (const segment of segments) {
+    let path = trimmedRoot
+    let start = 0
+    let slash = relative.indexOf('/')
+    while (slash >= 0) {
+      const segment = relative.slice(start, slash)
       path = `${path}/${segment}`
       parent = folderFor(parent, segment, path, entry.kind)
       parent.change = strongest(parent.change, entry.kind)
+      start = slash + 1
+      slash = relative.indexOf('/', start)
     }
+    const name = relative.slice(start)
     parent.files.push({ kind: 'file', name, path: absolute, change: entry.kind })
   }
   return finishFolder(base)

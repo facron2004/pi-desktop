@@ -31,7 +31,7 @@ import { toJsxRuntime } from 'hast-util-to-jsx-runtime'
 import { visit } from 'unist-util-visit'
 import { urlAttributes } from 'html-url-attributes'
 import { VFile } from 'vfile'
-import type { Root } from 'hast'
+import type { Element, Root } from 'hast'
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime'
 import type { ReactElement } from 'react'
 import type { Components } from 'react-markdown'
@@ -100,6 +100,113 @@ function tryPlainParagraphs(text: string): string[] | null {
   const body = start === 0 && end === text.length ? text : text.slice(start, end)
   if (!body.includes('\n\n')) return [body]
   return body.split(/\n{2,}/)
+}
+
+const SIMPLE_DISALLOWED_RE = /[_~[\]<>\\&!\r\t\0]/
+const SIMPLE_LINE_BLOCK_RE = /(?:^|\n)(?:[ #\-+=]|\d{1,9}[.)](?: |\n|$))/
+
+function simpleElement(tagName: string, children: Element['children']): Element {
+  return { type: 'element', tagName, properties: {}, children }
+}
+
+function wordChar(code: number): boolean {
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code > 127
+}
+
+const BOLD_NEIGHBOUR_PUNCTUATION = new Set(['。', '，', '、', '；', '：', '！', '？', '（', '）', '「', '」', '《', '》'])
+
+function boldNeighbourBlocks(text: string, index: number): boolean {
+  return wordChar(text.charCodeAt(index)) && !BOLD_NEIGHBOUR_PUNCTUATION.has(text[index]!)
+}
+
+/** Simple inline code and non-nested bold. Anything ambiguous uses unified. */
+function simpleInline(text: string): Element['children'] | null {
+  let tick = text.indexOf('`')
+  let star = text.indexOf('*')
+  if (tick < 0 && star < 0) return [{ type: 'text', value: text }]
+  const out: Element['children'] = []
+  let at = 0
+  while (at < text.length) {
+    if (tick >= 0 && tick < at) tick = text.indexOf('`', at)
+    if (star >= 0 && star < at) star = text.indexOf('*', at)
+    const next = tick < 0 ? star : star < 0 ? tick : Math.min(tick, star)
+    if (next < 0) {
+      out.push({ type: 'text', value: text.slice(at) })
+      break
+    }
+    if (next > at) out.push({ type: 'text', value: text.slice(at, next) })
+    if (next === tick) {
+      const end = text.indexOf('`', next + 1)
+      if (end <= next + 1 || text.charCodeAt(end + 1) === 96) return null
+      const code = text.slice(next + 1, end)
+      if (code.includes('\n') || code.includes('*') || code.charCodeAt(0) === 32 || code.charCodeAt(code.length - 1) === 32) return null
+      out.push(simpleElement('code', [{ type: 'text', value: code }]))
+      at = end + 1
+    } else {
+      if (text.charCodeAt(next + 1) !== 42) return null
+      const end = text.indexOf('**', next + 2)
+      if (end <= next + 2) return null
+      const inner = text.slice(next + 2, end)
+      if (inner.includes('*') || inner.includes('`') || inner.includes('\n')) return null
+      if (!boldNeighbourBlocks(inner, 0) || !boldNeighbourBlocks(inner, inner.length - 1)) return null
+      if (next > 0 && boldNeighbourBlocks(text, next - 1)) return null
+      if (end + 2 < text.length && (boldNeighbourBlocks(text, end + 2) || text.charCodeAt(end + 2) === 42)) return null
+      out.push(simpleElement('strong', [{ type: 'text', value: inner }]))
+      at = end + 2
+    }
+  }
+  return out
+}
+
+/**
+ * Common answers made of prose, inline code, bold, headings and flat bullet
+ * lists. Blocks must be separated by a blank line; mixed or nested blocks,
+ * and every unsupported construct, keep the unified pipeline.
+ */
+function trySimpleBlocks(text: string): Root | null {
+  if (text.length > MAX_CACHEABLE_CHARS || SIMPLE_DISALLOWED_RE.test(text) || / (?:\n|$)/.test(text)) return null
+  let start = 0
+  let end = text.length
+  while (start < end && text.charCodeAt(start) === 10) start += 1
+  while (end > start && text.charCodeAt(end - 1) === 10) end -= 1
+  if (start >= end) return null
+  const blocks = text.slice(start, end).split(/\n{2,}/)
+  const children: Root['children'] = []
+  for (const block of blocks) {
+    if (children.length) children.push({ type: 'text', value: '\n' })
+    if (block.charCodeAt(0) === 35) {
+      let level = 0
+      while (block.charCodeAt(level) === 35) level += 1
+      if (level > 6 || block.charCodeAt(level) !== 32 || block.includes('\n')) return null
+      const heading = block.slice(level + 1)
+      if (!heading || (!wordChar(heading.charCodeAt(0)) && heading.charCodeAt(0) !== 96)) return null
+      if (heading.includes('#')) return null
+      const inline = simpleInline(heading)
+      if (!inline) return null
+      children.push(simpleElement('h' + level, inline))
+    } else if (block.startsWith('- ')) {
+      // Adjacent bullet lists separated by blank lines form one loose list,
+      // whose items contain paragraphs. Leave that layout to unified.
+      const previous = children[children.length - 2]
+      if (previous && previous.type === 'element' && previous.tagName === 'ul') return null
+      const items: Element['children'] = [{ type: 'text', value: '\n' }]
+      for (const line of block.split('\n')) {
+        if (!line.startsWith('- ')) return null
+        const item = line.slice(2)
+        if (!item || SIMPLE_LINE_BLOCK_RE.test(item)) return null
+        const inline = simpleInline(item)
+        if (!inline) return null
+        items.push(simpleElement('li', inline), { type: 'text', value: '\n' })
+      }
+      children.push(simpleElement('ul', items))
+    } else {
+      if (SIMPLE_LINE_BLOCK_RE.test(block)) return null
+      const inline = simpleInline(block)
+      if (!inline) return null
+      children.push(simpleElement('p', inline))
+    }
+  }
+  return { type: 'root', children }
 }
 
 function buildPlainTree(paragraphs: readonly string[]): Root {
@@ -258,8 +365,11 @@ function treeFor(text: string, remarkPlugins: PluggableList, keep: boolean): Cac
   }
   let entry: CachedTree
   const plainParagraphs = remarkPlugins.length === 0 ? tryPlainParagraphs(text) : null
+  const simpleTree = remarkPlugins.length === 0 && plainParagraphs === null ? trySimpleBlocks(text) : null
   if (plainParagraphs !== null) {
     entry = { tree: buildPlainTree(plainParagraphs), chars: text.length, plainParagraphs }
+  } else if (simpleTree !== null) {
+    entry = { tree: simpleTree, chars: text.length }
   } else {
     const processor = processorFor(remarkPlugins)
     const file = new VFile({ value: text })

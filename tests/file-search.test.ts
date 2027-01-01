@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import fsPromises from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -208,6 +210,74 @@ test('the text search reads the kept walk instead of the directories', async () 
     assert.deepEqual(seen.sort(), ['README.md', 'src/main.ts', 'src/renderer/App.tsx', 'src/renderer/store.ts'])
     assert.equal(walked.complete, true)
   } finally {
+    invalidateFileSearchWalk()
+    cleanup()
+  }
+})
+
+test('every size of result page keeps sorted names, sizes and deleted files', async t => {
+  const { root, cleanup } = fixture()
+  const original = fsPromises.stat
+  let active = 0
+  let peak = 0
+  let calls = 0
+  let cancelOnStat = false
+  let cancelled = false
+  const tracked = t.mock.method(fsPromises, 'stat', (async (target: string) => {
+    active += 1
+    calls += 1
+    peak = Math.max(peak, active)
+    if (cancelOnStat) cancelled = true
+    try {
+      if (String(target).includes('page-000-')) await new Promise(resolve => setImmediate(resolve))
+      return await original(target)
+    } finally {
+      active -= 1
+    }
+  }) as typeof fsPromises.stat)
+  syncBuiltinESMExports()
+  try {
+    for (let i = 0; i < 200; i++) {
+      writeFileSync(path.join(root, 'page-' + String(i).padStart(3, '0') + '-中文.txt'), 'x'.repeat(i))
+    }
+    invalidateFileSearchWalk()
+    await walkProjectFiles(root, () => true, { keep: true })
+    const expected = new Map<string, number | undefined>()
+    for (let i = 0; i < 200; i++) {
+      const file = path.join(root, 'page-' + String(i).padStart(3, '0') + '-中文.txt')
+      expected.set(file, i)
+    }
+    const deleted = [...expected.keys()][0]!
+    rmSync(deleted)
+    expected.set(deleted, undefined)
+
+    for (const limit of [1, 8, 12, 16, 17, 50, 200]) {
+      calls = 0
+      peak = 0
+      const result = await searchWorkspaceFiles(root, 'page-', { limit })
+      assert.equal(result.entries.length, limit)
+      assert.equal(result.truncated, limit < 200)
+      assert.equal(calls, limit)
+      assert.ok(peak <= 16, 'at most sixteen sizes are read at once')
+      if (limit === 12) assert.equal(peak, 12, 'the composer page is read in one batch')
+      assert.deepEqual(result.entries.map(entry => entry.path), result.entries.map(entry => entry.path).sort((a, b) => a.localeCompare(b)))
+      for (const entry of result.entries) {
+        assert.deepEqual(entry, { name: path.basename(entry.path), path: entry.path, kind: 'file', size: expected.get(entry.path) })
+      }
+    }
+
+    for (const limit of [12, 200]) {
+      calls = 0
+      cancelled = false
+      cancelOnStat = true
+      const result = await searchWorkspaceFiles(root, 'page-', { limit, superseded: () => cancelled })
+      assert.deepEqual(result, { entries: [], truncated: false })
+      assert.equal(calls, limit === 12 ? 12 : 1, 'a superseded page starts no further size reads')
+      assert.equal(active, 0)
+    }
+  } finally {
+    tracked.mock.restore()
+    syncBuiltinESMExports()
     invalidateFileSearchWalk()
     cleanup()
   }

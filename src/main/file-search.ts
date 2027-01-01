@@ -25,7 +25,7 @@ const MAX_SEARCH_DEPTH = 12
 const MAX_PROJECT_SEARCH_ENTRIES = 50_000
 const MAX_SEARCH_RESULTS = 200
 /** How many matches get a `stat` at once for their size. */
-const SEARCH_STAT_CONCURRENCY = 8
+const SEARCH_STAT_CONCURRENCY = 16
 /** How many directories a workspace walk opens at once. */
 const WALK_DIR_CONCURRENCY = 8
 /** How long a complete walk answers queries in memory. */
@@ -330,23 +330,44 @@ export async function searchWorkspaceFiles(
 
 /** The matches, with the size the picker shows, in path order. */
 async function toResult(chosen: ProjectFile[], truncated: boolean, superseded?: () => boolean): Promise<FileSearchResult> {
-  const results: FileEntry[] = []
-  for (let start = 0; start < chosen.length; start += SEARCH_STAT_CONCURRENCY) {
-    const page = chosen.slice(start, start + SEARCH_STAT_CONCURRENCY)
-    const sizes = await Promise.all(
-      page.map(async (entry) => {
-        try {
-          return (await stat(entry.full)).size
-        } catch {
-          return undefined
+  const read = async (entry: ProjectFile): Promise<FileEntry> => {
+    let size: number | undefined
+    try {
+      size = (await stat(entry.full)).size
+    } catch {
+      size = undefined
+    }
+    return { name: entry.name, path: entry.full, kind: 'file', size }
+  }
+  let results: FileEntry[]
+  let cancelled = false
+  if (chosen.length <= SEARCH_STAT_CONCURRENCY) {
+    // The composer's usual twelve matches fit in a single batch.
+    results = await Promise.all(chosen.map(read))
+  } else {
+    // Refill a slot as soon as its file is sized instead of waiting for the
+    // slowest file of a batch. Each worker writes its own index.
+    const sized: FileEntry[] = new Array(chosen.length)
+    results = sized
+    let next = 0
+    const worker = async (): Promise<void> => {
+      while (next < chosen.length && !cancelled) {
+        if (superseded?.()) {
+          cancelled = true
+          return
         }
-      })
-    )
-    if (superseded?.()) return { entries: [], truncated: false }
-    for (let index = 0; index < page.length; index += 1) {
-      results.push({ name: page[index]!.name, path: page[index]!.full, kind: 'file', size: sizes[index] })
+        const index = next++
+        sized[index] = await read(chosen[index]!)
+      }
+    }
+    try {
+      await Promise.all(Array.from({ length: SEARCH_STAT_CONCURRENCY }, worker))
+    } catch (error) {
+      cancelled = true
+      throw error
     }
   }
+  if (cancelled || (chosen.length > 0 && superseded?.())) return { entries: [], truncated: false }
   // The walk follows the disk, which has no order of its own.
   results.sort((left, right) => left.path.localeCompare(right.path))
   return { entries: results, truncated }
