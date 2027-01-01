@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, X } from 'lucide-react'
+import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { relativePath, resolveAgainst } from '../../lib/path'
 import type { InspectorRequest } from '@shared/types'
 import type { FileChange } from '../../lib/changes'
@@ -151,8 +151,14 @@ export function FileChangeRow({
   )
 }
 
-/** One preview for the whole list. Swapping files replaces its contents. */
-export function FileChangePreview({ change, onClose }: { change: FileChange; onClose?: () => void }) {
+/**
+ * One preview for the whole list. Swapping files replaces its contents.
+ *
+ * The card is hover-driven: leaving the row (with a grace period for the gap),
+ * scrolling, resizing, Escape or a press elsewhere all close it, so it carries
+ * no close button of its own.
+ */
+export function FileChangePreview({ change }: { change: FileChange }) {
   const t = useT()
   const [page, setPage] = useState(0)
   const workspace = useAppStore((state) => state.workspace?.path)
@@ -184,17 +190,6 @@ export function FileChangePreview({ change, onClose }: { change: FileChange; onC
           {stats.added > 0 ? <span className="file-changes__add">+{stats.added}</span> : null}
           {stats.removed > 0 ? <span className="file-changes__del">-{stats.removed}</span> : null}
         </span>
-        {onClose ? (
-          <button
-            type="button"
-            className="icon-btn file-change__preview-close"
-            aria-label={t('Close')}
-            title={t('Close')}
-            onClick={onClose}
-          >
-            <X size={13} aria-hidden="true" />
-          </button>
-        ) : null}
       </div>
       <div key={`${change.path}:${currentPage}`} className="file-change__preview-code" onWheel={(event) => event.stopPropagation()}>
         {visibleRows.map((line, index) => (

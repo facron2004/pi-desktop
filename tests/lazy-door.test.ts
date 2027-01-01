@@ -86,7 +86,7 @@ test('every lazy surface goes through the door, not React.lazy', () => {
     'InspectorPanel',
     'TerminalPanel',
     'BrowserView',
-    'ImageViewer',
+    'ImageCanvas',
     'SwarmPanel',
     'ScheduledTasksDialog',
     'Marketplace'

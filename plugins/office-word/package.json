@@ -2,7 +2,7 @@
   "name": "@facron2004/pi-office-word",
   "version": "1.0.1",
   "displayName": "Word 文档",
-  "description": "Python · 读取、生成与修改 Word .docx：标题、表格、图片、页眉页脚、中文字体，写入后重新打开校验。",
+  "description": "Python · Read, create and edit Word .docx files: headings, tables, images, headers and Chinese fonts, reopened to check the write.",
   "keywords": [
     "pi-package",
     "office",
@@ -33,6 +33,7 @@
   ],
   "pi": {
     "displayName": "Word 文档",
+    "annotation": "需要 Python · 读取、生成与修改 Word .docx：标题、表格、图片、页眉页脚、中文字体，写入后重新打开校验。",
     "icon": "./icon.svg",
     "category": "office",
     "skills": [

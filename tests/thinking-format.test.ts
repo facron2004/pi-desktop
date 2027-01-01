@@ -6,7 +6,9 @@ import {
   THINKING_WRAP_MAX_CHARS,
   createThinkingSplitter,
   joinedThinkingLength,
+  parseThinkingCodeStep,
   parseThinkingInline,
+  parseThinkingProseBlocks,
   splitThinkingParagraphs,
   thinkingInlinePlainText,
   wrapLongThinkingParagraph
@@ -39,6 +41,110 @@ test('a single huge run with no blank lines is broken into readable steps withou
     assert.ok(chunk.length <= THINKING_WRAP_MAX_CHARS, `chunk stays bounded (${chunk.length})`)
     assert.ok(chunk.length >= 100, `chunk is not a tiny fragment (${chunk.length})`)
   }
+})
+
+test('fenced code is one literal step: blank lines, indentation and long lines stay inside it', () => {
+  const code = 'const a = 1\n\n    if (a) {\n      run(a)\n    }'
+  const long = `const long = '${'x'.repeat(420)}'`
+  const text = [
+    'The check is in `file.ts`, then the fence:',
+    '```ts',
+    code,
+    '```',
+    'After the fence, prose continues.',
+    '',
+    '~~~',
+    'tilde fence with ``` inside and ' + long,
+    '~~~'
+  ].join('\n')
+  const steps = splitThinkingParagraphs(text)
+  assert.deepEqual(steps, [
+    'The check is in `file.ts`, then the fence:',
+    `\`\`\`ts\n${code}\n\`\`\``,
+    'After the fence, prose continues.',
+    `~~~\ntilde fence with \`\`\` inside and ${long}\n~~~`
+  ])
+  assert.deepEqual(parseThinkingCodeStep(steps[1]), { language: 'ts', code })
+  assert.deepEqual(parseThinkingCodeStep(steps[3]), {
+    language: '',
+    code: `tilde fence with \`\`\` inside and ${long}`
+  })
+  assert.equal(parseThinkingCodeStep(steps[0]), null)
+  assert.equal(parseThinkingCodeStep(steps[2]), null)
+})
+
+test('an unclosed fence streams as code and is never soft-wrapped', () => {
+  const long = `const line = '${'x'.repeat(500)}'`
+  const steps = splitThinkingParagraphs(`Intro\n\`\`\`js\n${long}\n\nconst more = 1`)
+  assert.deepEqual(steps, ['Intro', `\`\`\`js\n${long}\n\nconst more = 1`])
+  assert.deepEqual(parseThinkingCodeStep(steps[1]), {
+    language: 'js',
+    code: `${long}\n\nconst more = 1`
+  })
+})
+
+test('the incremental splitter keeps fence steps literal and matches a fresh split at every budget', () => {
+  const parts = [
+    'First prose paragraph with `rpc-client.ts` and enough words to stay readable.',
+    '```ts\nconst a = 1\n\nconst b = 2\n',
+    '    const c = 3\n```\nAfter the fence.\n\n- one `a`\n- two\n  - nested\n\n```bash\necho "hi"\n```',
+    '\n\nClosing prose.\n~~~\nunclosed tilde fence'
+  ]
+  const joined = parts.join('\n\n')
+  const full = splitThinkingParagraphs(joined)
+  assert.ok(full.some((step) => step.startsWith('```ts')), 'the fixture keeps a fenced step')
+  assert.ok(full.some((step) => step.startsWith('~~~')), 'the fixture keeps the unclosed fence')
+  const splitter = createThinkingSplitter()
+  const frozen: string[] = []
+  for (let budget = 0; budget <= joined.length; budget += 1) {
+    const steps = splitter.advance(parts, budget)
+    assert.deepEqual(
+      steps,
+      splitThinkingParagraphs(joined.slice(0, budget)),
+      `fence steps differ from a fresh split at budget ${budget}`
+    )
+    for (let index = 0; index < steps.length - 1; index += 1) {
+      if (index < frozen.length) {
+        assert.equal(steps[index], frozen[index], `step ${index} changed at budget ${budget}`)
+      } else {
+        frozen[index] = steps[index]
+      }
+    }
+    assert.ok(steps.length >= frozen.length - 1, 'steps do not drop while the stretch grows')
+  }
+  assert.deepEqual(splitter.advance(parts, joinedThinkingLength(parts)), full)
+})
+
+test('prose steps split into paragraphs and real lists without touching plain multiline text', () => {
+  assert.deepEqual(parseThinkingProseBlocks('Read this first.\n  Keep the indent.\n1.5 is not a list'), [
+    { kind: 'paragraph', text: 'Read this first.\n  Keep the indent.\n1.5 is not a list' }
+  ])
+  assert.deepEqual(
+    parseThinkingProseBlocks('Lead-in:\n- one `code`\n- two\n  - nested\nAfter the list.'),
+    [
+      { kind: 'paragraph', text: 'Lead-in:' },
+      {
+        kind: 'list',
+        ordered: false,
+        items: [
+          { text: 'one `code`', depth: 0 },
+          { text: 'two', depth: 0 },
+          { text: 'nested', depth: 1 }
+        ]
+      },
+      { kind: 'paragraph', text: 'After the list.' }
+    ]
+  )
+  assert.deepEqual(parseThinkingProseBlocks('1. first\n2. second\n   continued'), [
+    {
+      kind: 'list',
+      ordered: true,
+      items: [
+        { text: 'first', depth: 0 },
+        { text: 'second\ncontinued', depth: 0 }
+      ]
+    }
+  ])
 })
 
 test('soft wrap does not mistake file extensions or decimals for sentence ends', () => {
@@ -228,6 +334,10 @@ test('ThinkingBlock wires the reveal cursor, incremental splitter, scroll-follow
   assert.doesNotMatch(item, /thinkingPreview/)
   assert.match(item, /const disclosureKey = `thinking-\$\{rowId\}`/)
   assert.match(item, /className="thinking__text"/)
+  assert.match(item, /parseThinkingCodeStep\(/)
+  assert.match(item, /parseThinkingProseBlocks\(/)
+  assert.match(item, /className="thinking__list"/)
+  assert.match(item, /className="thinking__codeblock"/)
   assert.match(item, /stickToBottomRef\.current = body\.scrollHeight - body\.scrollTop - body\.clientHeight < 48/)
 
   // The disclosure button leads with the thinking glyph, keeps its one label
@@ -237,11 +347,11 @@ test('ThinkingBlock wires the reveal cursor, incremental splitter, scroll-follow
   const headEnd = item.indexOf('</button>', headStart)
   assert.ok(headStart !== -1 && headEnd !== -1, 'the thinking head button exists')
   const headMarkup = item.slice(headStart, headEnd)
-  assert.match(headMarkup, /<Brain[\s\S]*className="thinking__icon"/)
+  assert.match(headMarkup, /<span className="thinking__icon" aria-hidden="true">[\s\S]*<Brain size=\{14\}/)
   assert.match(headMarkup, /<ChevronRight[\s\S]*className="caret"/)
   assert.match(headMarkup, /thinking__title/)
   assert.doesNotMatch(item, /thinking__preview/)
-  assert.ok(headMarkup.indexOf('<Brain') < headMarkup.indexOf('thinking__title'))
+  assert.ok(headMarkup.indexOf('thinking__icon') < headMarkup.indexOf('thinking__title'))
   assert.ok(headMarkup.indexOf('thinking__title') < headMarkup.indexOf('<ChevronRight'))
 
   const hook = read('src/renderer/src/hooks/useThinkingReveal.ts')
@@ -262,12 +372,27 @@ test('thinking styles keep the compact paragraph rhythm and gutter rule without 
   assert.match(body, /border-left: 2px solid var\(--border-default\);/)
   assert.match(body, /gap: var\(--sp-3\);/)
   assert.match(body, /overflow: auto;/)
+  assert.match(body, /scrollbar-gutter: stable;/)
+  assert.match(body, /line-height: 1\.7;/)
+  assert.match(body, /color: var\(--text-secondary\);/)
   const text = blockOf('.thinking__text')
   assert.match(text, /margin: 0;/)
   assert.match(text, /white-space: pre-wrap;/)
   assert.doesNotMatch(css, /\.thinking__preview/)
   assert.match(blockOf('.thinking__code'), /font-family: var\(--font-mono\);/)
-  assert.match(blockOf('.thinking__strong'), /color: var\(--text-secondary\);/)
+  assert.match(blockOf('.thinking__strong'), /color: var\(--text\);/)
+  const codeblock = blockOf('.thinking__codeblock')
+  assert.match(codeblock, /background: var\(--code-block-surface\);/)
+  assert.match(codeblock, /font-family: var\(--font-mono\);/)
+  assert.match(codeblock, /white-space: pre-wrap;/)
+  const list = blockOf('.thinking__list')
+  assert.match(list, /padding-left: 1\.25em;/)
+  assert.match(blockOf('.thinking__item'), /white-space: pre-wrap;/)
+  const iconSlot = blockOf('.thinking__icon')
+  assert.match(iconSlot, /display: inline-grid;/)
+  assert.match(iconSlot, /place-items: center;/)
+  assert.match(iconSlot, /width: 16px;/)
+  assert.match(iconSlot, /height: 16px;/)
   assert.match(css, /\.thinking__head \.caret \{\s*color: var\(--text-faint\);/)
   const streamCss = read('src/renderer/src/styles/conversation-stream.css')
   assert.doesNotMatch(

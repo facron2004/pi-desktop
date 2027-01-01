@@ -219,8 +219,19 @@ What that buys, and what it costs:
   characters have all already arrived — so a step that was drawn never re-wraps
   when more deltas come. Inline marks are only `` `code` ``, `**bold**` and
   `~~strike~~` (never `*italic*`, which mangles globs and `snake_case`), and
-  plain segments keep their exact characters. Collapsed, the row is only its
-  head: a `Brain` glyph rather than a bare disclosure arrow, one label, and the
+  plain segments keep their exact characters. Fenced code blocks are steps of
+  their own: their blank lines and indentation are literal, they never
+  soft-wrap, and an open fence continues across a part boundary (the join's
+  `\n\n` stays literal code) while its separator is included exactly when the
+  budget reaches it, so every prefix still matches a fresh split. Bullet and
+  numbered lines of a prose step draw as lists with a hanging indent and quiet
+  markers (leading indentation nests them); a fenced step draws as the app's
+  code block (mono, code scale and surface, no toolbar) and an unclosed fence
+  streams as code. The body uses `--text-secondary` at 1.7 leading and keeps
+  its scrollbar gutter reserved while it grows, so crossing the cap never
+  reflows lines already read. Collapsed, the row is only its
+  head: a `Brain` glyph in the same 16px slot as a `ProcessTrail` row rather
+  than a bare disclosure arrow, one label on the shared label column, and the
   state caret at the end. There is no preview text beside it; the thoughts
   appear in the `.thinking__body` only after opening. Open, the capped body
   follows the bottom only while the reader stays near it and never fights an
@@ -384,7 +395,7 @@ while it reads and a broken-image or file-type mark if it cannot. The size is
 `fs:fileSize` — the same workspace/external doors as the Files read, answering
 `stats.size` without the bytes, so a 400 MB PDF costs a stat rather than a
 read. A press opens the file in the right panel (`openProducedFile`) — a
-picture in Images with that picture selected, a document in the Files viewer
+picture in Canvas with that picture imported, a document in the Files viewer
 where Markdown is rendered — and the card is a glance, not a second viewer.
 `tests/file-change-summary.test.ts` holds the filter, the cards, the opener and
 the placement; `tests/task-panel.test.ts` holds the projection, the name set
@@ -536,11 +547,15 @@ under a repository and finds both changed files and a painted diff.
 
 **A drawer tab must have a panel view, and must not duplicate one.** The same
 rule retired the Inspector's **Browser** and **Images** tabs: both rendered the
-very components the panel already shows as pages of their own (`BrowserView` and
-`ImageViewer`), so inside the panel they were a second, unreachable copy of the
-same screens. The drawer now carries only Changes, Files and Review; everything
-else is the panel's page. `tests/diff-fold.test.ts` holds the tab union to those
-three and refuses a browser or picture pane in the Inspector.
+very components the panel already shows as pages of their own, so inside the
+panel they were a second, unreachable copy of the same screens. The drawer now
+carries only Changes, Files and Review; everything else is the panel's page.
+The standalone Images page has since retired too: Canvas is the one picture
+surface, `ProjectPictures.tsx` keeps the project strip it shares, and a
+produced picture opens Canvas through `{ tab: 'canvas', image }` and is
+imported there. The Images page, its View-menu row and the `open-images` chord
+are gone. `tests/diff-fold.test.ts` holds the tab union to those three;
+`tests/tab-focus.test.ts` holds the stylesheet imports.
 
 **A page that did not load says which page and why, and offers a retry.** The
 Browser pane used to print only "That page did not load": no URL, no reason,
@@ -607,13 +622,12 @@ page whose script posts to its parent and animates on
 `tests/html-preview.test.ts` holds the store, the address rules and the wiring.
 
 **The stylesheet a surface needs is part of its audit.** The accessibility probe
-now walks the Browser and Images pages too (both read zero on every check:
-unnamed controls, unlabeled fields, broken ARIA references, duplicate ids,
-missing alt, low contrast, listbox/combobox semantics, focus inside
-`aria-hidden`), and it asks a canary of each page: `.browser-bar` and
-`.image-viewer__stage` must compute `display: flex`. A page can be present,
+now walks the Browser page too (it reads zero on every check: unnamed controls,
+unlabeled fields, broken ARIA references, duplicate ids, missing alt, low
+contrast, listbox/combobox semantics, focus inside `aria-hidden`), and it asks
+the canary `.browser-bar` to compute `display: flex`. A page can be present,
 labelled, keyboard-complete and still run completely unstyled — that is exactly
-how those two ran — and no ARIA check would notice. The sweep for orphaned
+how it ran — and no ARIA check would notice. The sweep for orphaned
 stylesheets has no other hit: `startup.css` and `tokens.css` look unimported but
 are linked from `index.html` for the screen that paints before React.
 
@@ -2175,6 +2189,23 @@ on that icon, and a run or a save does not rename it. Deleting one keeps the que
 *Deleting…* until the task is gone; Cancel does not hide that question
 while the delete is still in flight.
 
+**A pinned model the app no longer offers is not passed to Pi.** Pi's CLI
+accepts an unknown id under a configured provider as a custom model, so a task
+pinned to a removed or disabled model would keep calling it instead of failing.
+Before a run, `ScheduledTaskService` asks `listAvailableModelSpecs`
+(`src/main/model-availability.ts`) for the models this app can start: a
+configured provider's current enabled models, Pi-managed runtime models and
+Pi's bundled catalog — a configured provider's own list wins over a stale
+runtime copy. A pinned spec outside that set falls back to the app default, and
+if that is gone too the run starts on the first model the app can actually use
+— a concrete id, so a hot conversation cannot keep the old one just because no
+`model` flag was passed. An unreadable catalog or an empty reading leaves the
+pin untouched. The
+form labels an unavailable pin *Unavailable* and says runs use the app default
+until another is chosen. `tests/scheduled-tasks.test.ts` and
+`tests/model-catalog.test.ts` hold the fallback chain, the source split and the
+helper.
+
 **A task either starts a new conversation per run or continues one.** A run used
 to mint a fresh `draft:` key every time, so a daily review could never remember
 yesterday's numbers. `ScheduledTaskInput.sessionMode` is now the task's own
@@ -2476,62 +2507,24 @@ both sides of the guard (fields keep the chords, the composer does not).
 rename, the task prompt and the composer, so the blocked and the allowed sides
 are measured, not assumed.
 
-**A picture can leave the page.** The Images stage holds the bytes and used to
-offer one action: reveal the file in the file manager. The meta line now carries
-*Save a copy* (`fs:saveImage` writes the bytes it already has — `lib/image-data.ts`
-splits the data URL and `tests/image-data.test.ts` pins it), *Open the picture*
-(`shell.openPath`, with a failure toast), and *Reveal in the file manager*; the
-reveal icon is a folder now so the three do not read alike. All three are
-labelled controls in the Tab order. While the save dialog is open the control
-reads *Saving…* (`aria-busy`) and returns to *Save a copy* when it comes back;
-the lightbox's *Save* does the same, then *Saved* once the file is written.
-A picture the model produced in the transcript uses that same wait: *Saving…*
-while the dialog is open, then *Saved*.
-Copying the picture reads *Copying…* while the PNG is drawn for the clipboard,
-then *Copy image* again.
-Measured with
-`output/audit/check-images-states.mjs`: the labels read `Save a copy / Open the
-picture / Reveal in the file manager` and each takes focus; the same run also
-shows a broken file naming itself in the meta line and retrying
-(`errorReturned: true`), and the arrow keys moving selection, preview and focus
-from `broken.png` to `ok.png` (`keyboardMoved: true`). The save and open clicks
-themselves are not driven by the audit — one opens a native dialog and the other
-launches the OS viewer — so they ride on the bridge calls the chat's picture
-already uses.
+**Pictures live in the Canvas, not a separate viewer page.** The standalone
+Images page and its zoom/pan/copy/save stage retired once Canvas owned pictures.
+`ProjectPictures.tsx` keeps the project picture hook and thumbnail strip Canvas
+uses: one `fs:listImages` walk up to 1,000 pictures, a 60-thumbnail window with
+Load more, lazy per-thumbnail reads (1 MB cap, IntersectionObserver), a roving
+Tab stop and a broken-thumbnail fallback. The strip is a named group of
+Add-to-canvas buttons, not a listbox; the arrow keys move its one Tab stop
+without adding items. `ImageCanvas` is the only surface that draws a picture at
+full size. A produced picture opens Canvas through `{ tab: 'canvas', image }`
+(`openProducedFile`), and `ImageCanvas` imports that picture once the board is
+ready; each request carries a sequence so asking again while Canvas is open
+adds it again instead of being swallowed by a mount-only ref.
 
 **A panel page loads its own stylesheet.** `browser-and-images.css` was imported
-only by `InspectorPanel`, which no longer renders the Browser or Images pages —
-so both ran in the tools panel with none of their rules: a raw `<img>` instead of
-a fitted picture on a checkerboard, and an unstyled address bar. Each view now
-imports what it draws (`ImageViewer`, `BrowserView`), the way the terminal
-imports `terminal.css`, and the Inspector's import is gone. Found by measuring a
-1200×800 picture in a 519px stage: it was painted at its natural width with
-`max-width: none` and the stage computed `display: block`/`grid`, meaning no rule
-had matched at all. After the move the same run reads `stageDisplay: "flex"`,
-`imgMaxWidth: "100%"`, `fitWidth: 487` and `sheetCount: 3`. The stage is flex,
-not grid, because a grid track is sized by the picture itself, so `max-width:
-100%` against it resolves to nothing.
-`tests/tab-focus.test.ts` holds both imports (and refuses the Inspector's).
-
-**A picture can be zoomed.** The Images stage drew every screenshot at fit and
-there was no way to read the text inside one. The meta line now carries zoom
-out, a `Fit`/percentage button and zoom in (`ZOOM_STEPS` 0.25…4), and the stage
-is a focusable group whose `+`/`=` zoom in, `-` zoom out and `0` return to fit;
-a zoomed picture is an explicit pixel size laid out from the top-left so the
-stage's scrollbars (or the arrow keys) can pan it. A new selection starts fit
-again. Measured with `output/audit/check-images-states.mjs` on the same
-1200×800 picture: it renders as 487px inside a 519px stage, `+` makes
-it 1800px with the label `150%` and `scrollable: true`, and `0` returns it to 487
-labelled `Fit` (`keyboardZoomed: true`, `resetToFit: true`).
-
-The pointer's half arrived with the same vocabulary: a drag on the stage pans a
-picture that is zoomed past its box, the wheel zooms around the pointer, the bar
-copies the image (`Copy image`, with a toast saying it did) and the stage shows a
-loading spinner until the bytes arrive. A picture whose data cannot be read
-offers `Could not open the picture` beside `Try again` instead of an empty stage,
-and an SVG is never offered by the save path (it is markup, not a bitmap). A
-selection narrower than 360px wraps the bar instead of clipping its controls;
-`tests/ux-term-browser-wave4.test.ts` holds the arithmetic and the guards.
+only by `InspectorPanel`, which no longer renders the Browser page or the
+retired Images page. `ProjectPictures.tsx` and `BrowserView.tsx` import what
+they draw, and the Inspector's import is gone. `tests/tab-focus.test.ts` holds
+both imports and refuses the Inspector's.
 
 **Both lists are two popups of one combobox, and the relations follow the
 state.** While a list is open the box carries `aria-expanded="true"`, an
@@ -2540,11 +2533,9 @@ state.** While a list is open the box carries `aria-expanded="true"`, an
 list); when both lists are closed all three are gone, so nothing points at a
 widget that is not there. The command palette and the file mention list are the
 two cases; on the mention side `.mention` is the listbox and `.mention__list` is
-only its scroller. The picture strip is the third listbox in the app: named,
-every thumb an `option` with `aria-selected`, and one Tab stop with arrow
-navigation. `output/audit/check-a11y.mjs` measures the composer in all three
-states, and `tests/ui-regressions.mjs` asserts the relations for `/` and `@`,
-the closed state, and the picture strip.
+only its scroller. The Canvas picture strip is a group of Add-to-canvas buttons
+with one Tab stop, not a listbox; `tests/ui-regressions.mjs` asserts the
+relations for `/` and `@`, the closed state, and the strip's keyboard walk.
 
 **A command row is a name and its sentence, nothing else.** The `/` list used to
 reserve a shared name column — so every description started on one vertical line —
@@ -4551,8 +4542,9 @@ so the shop shows a single `Product Manager Suite` card instead of five);
 `hithink-finance` CLI, with the API-key setup above); `plugins/gmail` (one
 skill wrapped around the `gmcli` CLI, which owns OAuth and every Gmail call);
 `plugins/office-word`,
-`plugins/office-excel` and `plugins/office-powerpoint` (three separate packages,
-one skill each — `python-docx`, `openpyxl`, `python-pptx` — with read-first,
+`plugins/office-excel`, `plugins/office-powerpoint` and `plugins/office-pdf`
+(four separate packages, one skill each — `python-docx`, `openpyxl`,
+`python-pptx`, `pypdf` — with read-first,
 new-file and verify-after-write rules; each carries a scoped name,
 `publishConfig` for `npm.pkg.github.com` and `repository.directory` so it can be
 published to GitHub Packages); and `plugins/xiaohongshu` / `plugins/douyin`
@@ -5031,21 +5023,14 @@ the side surfaces (sidebar, tools panel, task panel), the panel pages (side chat
 through terminal), the two desk pages (scheduled tasks, marketplace) and the
 conversation tools (session tree, search, compact). Terminal closes the page
 group — it is a page you open — and Compact joins the tree and search without a
-trailing section of its own. Measured with
-`output/audit/check-menu-groups.mjs`: three separators and group sizes 3 / 9 / 2 /
-3, with `Hide sidebar` first, `Terminal` last but one, `Scheduled tasks` after the
-second divider and `Compact` closing the menu.
+trailing section of its own.
 
 **The View menu is the index of every page, and every row names its chord.**
-After the page chords landed, the menu still listed only Review changes,
-Project files, Browser and Music; Images, Swarm, the scheduled tasks page and
-the marketplace were reachable by chord or palette but not visible here. All
-eight are rows now, each with `chord('open-…')`, and each calls the shell opener
-the page's other doors call (`openImages`, `openSwarm`, `openScheduledTasks`,
-`openMarketplace`). Measured with `output/audit/check-menu-toggles.mjs`: the
-rows read `Images Ctrl+Alt+I`, `Swarm Ctrl+Alt+S`, `Scheduled tasks
-Ctrl+Shift+S`, `Plugin and skill marketplace Ctrl+Shift+M`, and the Images row
-opens the images view (`data-view="images"`).
+Rows cover the panel pages that have a chord — Review changes, Review, Commands,
+Project files, Browser, Swarm and Terminal — plus the scheduled-tasks and
+marketplace desk pages (`openSwarm`, `openScheduledTasks`, `openMarketplace`).
+The retired Images page is no longer a row or a chord: Canvas is its picture
+successor and is opened from the panel's start page.
 
 **The four page rows of the View menu have chords too.** Review changes
 (`Ctrl+Shift+R`), Project files (`Ctrl+Shift+E`), Browser (`Ctrl+Alt+B`) and
@@ -5079,13 +5064,11 @@ it. Measured with `output/audit/check-review-chord.mjs`: the chord selects
 `data-view="review"`, the card reads `Ctrl+Alt+R`, and after rebinding it to
 `Ctrl+Alt+G` both the card and the menu row follow.
 
-**The other two panel pages have chords as well.** Images (`Ctrl+Alt+I`) and
-Swarm (`Ctrl+Alt+S`) complete the strip: with Review changes, Project files,
-Browser, Music, Side chat and Terminal, every panel page now has a key of its
-own. They are not View-menu rows, so the shortcut list is where they are
-discoverable; `openImages`/`openSwarm` are in the keydown effect's dependencies.
-Measured by the same `output/audit/check-page-chords.mjs` (all six page views
-selected) and pinned by the same test.
+**Swarm has a chord as well.** `Ctrl+Alt+S` (`open-swarm`) completes the strip
+with Review changes, Project files, Browser, Side chat and Terminal; `openSwarm`
+is in the keydown effect's dependencies and the View menu names its chord.
+Images retired with its `Ctrl+Alt+I` chord; Canvas stays a panel page without a
+chord of its own. Pinned by `tests/page-chords-wave22.test.ts`.
 
 **The two desk pages have chords, and they toggle.** Scheduled tasks
 (`Ctrl+Shift+S`) and the plugin marketplace (`Ctrl+Shift+M`) sit beside the
@@ -5240,23 +5223,23 @@ land on a composer or rail the panel covers. The title bar, the sidebar and the
 panel's own escape routes stay live; restoring or closing the panel releases the
 conversation again.
 
-Files, File changes, Swarm, Terminal, Browser and Images are pages, not a fixed
-function tab bar. Selecting a card on the new-tab page turns that tab into the
-chosen page; opening a view elsewhere adds or focuses its page tab.
+Side chat, Session context, Files, File changes, Review, Swarm, Terminal,
+Browser, Canvas and Commands are pages, not a fixed function tab bar. Selecting
+a card on the new-tab page turns that tab into the chosen page; opening a view
+elsewhere adds or focuses its page tab.
 `Files` and `File changes` are split views: the preview or diff is the page and
 a 236px project tree (Files) or a 220px changed-file list (File changes) sits on
 its right, as MCode's file panel and review panel do. A subagent is not a page:
 the left sidebar does not contain subagent status, and a child opens under its
 conversation in the conversation area.
-The Images page lists at most 1,000 pictures after scanning at most 100,000
-directory entries; a newer image-list request in the same window supersedes
-the previous walk.
+The Canvas's project picture strip lists at most 1,000 pictures after scanning
+at most 100,000 directory entries; a newer image-list request in the same
+window supersedes the previous walk.
 
-**A read failure offers a retry.** The file viewer, the picture stage and the
-session-tree dialog each put a *Try again* button beside the error; a refresh
-token re-runs the same read instead of making the reader close and reopen the
-page. The retry does not guess another source — it asks the same file, picture
-or tree again.
+**A read failure offers a retry.** The file viewer and the session-tree dialog
+each put a *Try again* button beside the error; a refresh token re-runs the
+same read instead of making the reader close and reopen the page. The retry
+does not guess another source — it asks the same file or tree again.
 
 **A file outside the project opens when the reader names it.** Pi writes
 extensions under the user's home and helper files under the app's data folder,
@@ -5306,14 +5289,14 @@ privileges a junction does not), the shell-spelling wiring, the reasons, the
 prefix strip and the wire shape.
 
 **An empty page names the action that fills it.** The Files page, its text
-search, the Images page and the scheduled-task page carry an *Open project*
-button that calls `pickWorkspace()`, because a page that says a project is
-needed has to offer the door, not only the reason. The message and the button
-are one empty state, not a toast or a link to Settings.
+search and the scheduled-task page carry an *Open project* button that calls
+`pickWorkspace()`, because a page that says a project is needed has to offer the
+door, not only the reason. The message and the button are one empty state, not
+a toast or a link to Settings.
 
-**The picture strip is one listbox Tab stop.** Its thumbnails are
-`role="option"` buttons with a roving tab index (the active picture), and
-Up/Down/Left/Right/Home/End move the selection and the preview. A requested
+**The Canvas picture strip is one Tab stop.** Its thumbnails are Add-to-canvas
+buttons in a named group with a roving tab index (the active picture), and
+Up/Down/Left/Right/Home/End move focus without adding items. A requested
 picture outside the rendered slice leaves the first thumbnail as the way in.
 
 The docked panel defaults to 520px and can be dragged between 360 and 760px;
@@ -5347,8 +5330,8 @@ appear in the conversation as the tool's result.
   image folder (`settings.imageOutputDir`, `output/generated` by default) — the
   folder is resolved against the workspace root, and an absolute path, a drive
   letter or a `..` segment is refused when the setting is saved as well as when
-  a picture is written — so the picture immediately shows up in the Images page
-  and can be referenced with `@`. Names are slugified from the prompt plus a
+  a picture is written — so the picture immediately shows up in the Canvas
+  picture strip and can be referenced with `@`. Names are slugified from the prompt plus a
   timestamp and random suffix. The same choice reaches the agent's own tool:
   the runtime passes it to the child as `PI_DESKTOP_IMAGE_OUTPUT_DIR`, which
   the static extension reads at call time (a subagent inherits it), so the
@@ -5433,6 +5416,12 @@ beside `--graph-lane-*` rather than that palette, whose light values were tuned
 for 2px lanes. The active step is the one chip fully lit (full-strength ring,
 18% wash, 600 weight); a done step goes back to the one grey filled disc, the
 same way its text dims, because colour belongs to work still open.
+**The active step breathes.** It carries the same slow opacity pulse as a
+running status lamp (`task-step-breathe`, 1.6 s ease-in-out, 1 → 0.55 → 1), so
+the row and its lit chip dim together and the reader can see which step is
+moving without a second spinner. It animates only while `data-active` is set
+(which the rail sets only while the run streams), and
+`prefers-reduced-motion: reduce` stills it at full opacity.
 `tests/task-panel.test.ts` holds the rank attribute and the declarations.
 
 **A command is an object, not a row that expires.** The registry still holds
@@ -5603,10 +5592,12 @@ SQL a cylinder, Markdown `M↓`, shell a terminal prompt, an image a photo frame
 and plain text a folded page. `FileIcon` keeps one exhaustive
 `Record<FileTone, ReactNode>` glyph table; `tokens.css` gives every tone a
 brighter dark-theme ink and a deeper light-theme ink (the frameless marks clear
-3:1 on their own chrome, and the JS/TS squares and Rust gear clear 4.5:1
-between their fill and glyph ink; the yellow JavaScript square has its own dark
-rim so it still reads on white), and `tests/ux-visual-wave2.test.ts` holds the
-table, both palettes and the ink bindings. Rows stay 27px with the change mark on the right. Only the changed
+3:1 on their own chrome, and the JS/TS squares clear 4.5:1 between their fill
+and glyph ink; the yellow JavaScript square has its own dark rim so it still
+reads on white). Rust wears the official gear-and-R logo (`lib/rust-mark.ts`,
+Simple Icons, CC0): its R and bolt holes are cut out so the row surface shows
+through the rust fill. `tests/ux-visual-wave2.test.ts` holds the table, both
+palettes and the ink bindings. Rows stay 27px with the change mark on the right. Only the changed
 index tints names — modified blue, added green, deleted struck through —
 because `All files` is for browsing, not reviewing. Folders in either index
 wear a small dot for the strongest change below them; files wear the language
@@ -6076,6 +6067,20 @@ rather than zero. The card takes the pointer (its link is pressed), so
 inside the card does not dismiss it. `tests/pull-request.test.ts` holds the
 counts query and parser, the per-folder probe, the page read, the backfill, the
 repository reading and the wiring.
+
+**A created pull request's pages are read before the card opens, and the card
+title carries the last change.** The sidebar used to ask only for the newest
+page until a row was hovered, so the first hover card of a multi-PR
+conversation showed one full row above a stack of bare repository links while
+the remaining `gh pr view` calls ran behind one completion. All pages are now
+requested when the row mounts (newest first, in batches that publish as each
+answers). A hover revalidates stale pages and retries a transient failure, and
+never re-probes fresh ones. A page-specific failure holds that page alone —
+sign-in still holds its host and
+`gh-missing` still holds the machine — so one unreadable PR cannot blank its
+neighbours. The hover card's title prints the conversation's `updatedAt` at its
+right as a relative reading (`formatRelativeTime`: just now, minutes, hours,
+days, then the date), ticking while the card stays open.
 
 ## MCP
 
@@ -6601,6 +6606,100 @@ on `pi-desktop-goal` (JSON `{text,status,summary,elapsedMs,runStartedAt}`). `Goa
 projects that status and sends `/desktop-goal pause|resume|clear|edit` back
 through the store.
 
+**Goal Mode runs until the reader stops it.** A normal `/goal <objective>` or
+a goal started from the menu stays active across completed rounds. When Pi
+has no continuation pending, `agent_before_settle` adds one hidden reminder.
+There is no round limit. After consecutive rounds with no new evidence,
+`agent_start` waits up to 60 seconds inside the next run. The abort signal, user input and goal controls release that wait. A
+timer must never start a run. Stop, a standalone “停” and `/goal pause` leave
+the goal paused until a resume. Permission refusals, missing required input
+and terminal errors can still block the goal.
+
+**A goal should advance on evidence.** `src/main/pi/goal-progress.ts` runs
+in the extension and matches tool results to calls by id. The repeat guard
+uses a bounded set of recent digests. The same check with unchanged output, a checklist
+update and a byte-identical write cannot reset the delay. A real edit makes
+subsequent verification useful again. `tool_call` interrupts rapid repeats
+even within a single tool loop. A user instruction, new evidence or the
+cooldown allows another check. Repeated milestone reports without new work
+return `unchanged`. A hidden reminder identifies the current checklist step
+by number and directs the next round to a different approach. Keep raw
+arguments and tool output out of reminders and preserve the long prompt
+prefix tested by `scripts/perf/model-prefix.mjs`.
+
+**Recover from stalls independently of the review interval.**
+`src/main/pi/goal-recovery.ts` counts consecutive completed goal rounds.
+Two failed, duplicate or empty rounds trigger a diagnosis. Three active
+rounds with outstanding work and no observed resolution also trigger one.
+A different read alone cannot unlock a rapid duplicate during recovery.
+A fix can be checked immediately, but an unresolved failure survives the
+edit. Rechecking the original operation successfully, closing a gap with
+fresh evidence or completing a verified step clears the streak.
+
+Use the same hidden continuation for the diagnosis, the alternative
+test and the regular review. At four rounds, prefer an independent open
+item or a minimal failing case. At six, revisit prerequisites. Record at
+most two approaches ruled out by new evidence. Treat these as observations.
+Pause, compaction and branch replay retain the streak. New user directions
+supersede it. Existing permission, stopping and backoff rules still apply.
+
+**Verify the method before giving it credit.**
+`src/main/pi/goal-methods.ts` keeps one pending method and up to six
+effective and six ineffective methods on the private goal checkpoint.
+`desktop_goal_finish.method` identifies the approach and its success
+criterion. A fresh read or shell check supports a reported result. Select
+the decisive tool call with `checkId` if multiple checks ran together.
+An edit invalidates earlier observations and parallel checks cannot verify
+that edit. An intervening edit cancels automatic attribution.
+
+Set `recheck` only if rerunning the sole failed operation is itself the
+acceptance test. The extension compares its private operation key, so a
+different green check cannot pass it. Never project the key or raw tool
+results. A permission refusal leaves the trial undecided. On recovery,
+keep the method history even after the stall clears, and omit previously
+disproved proposals. A fresh verification may revise an earlier verdict.
+Keep historical records scoped to this objective and branch.
+
+**The goal remembers its own branch.** `src/main/pi/goal-memory.ts` keeps
+the four latest distinct results, open issues, unresolved checks and the
+next proposed action and verification. An intermediate `desktop_goal_finish`
+with `status: progress` may leave steps open. Only a matching successful
+check retires a recorded failure. The next round weighs outstanding
+verification, failures and checklist priority, then redirects a stalled
+attempt toward an independent step. New user directions take precedence.
+
+Updated records travel in the existing hidden continuation's
+`details.goalRound`. Mode checkpoints retain the private goal and the
+accepted checklist, which also replays from successful `desktop_todo`
+results. Pause and resume preserve those records. An edited or new
+objective starts clean. Keep the public status limited to the existing
+fields. With the original long prompt in view, preserve the prefix and use
+the recorded turns and a short focus hint. After compaction, on resume
+or with a short objective, supply the bounded projection once in the
+current goal context. Treat its text as prior observations only.
+
+**Every three completed goal rounds, reassess the direction.**
+`src/main/pi/goal-review.ts` compares the open checklist, reported issues,
+failures and rounds with fresh tool evidence. The first round supplies the
+initial comparison. Later comparisons start at the previous review. An
+unverified edit, an outstanding failure, repeated work or a persistent
+high-priority gap changes the prompt for the next action. These are signals
+for the model to compare with the actual objective and user corrections.
+A checklist count alone cannot prove progress or completion.
+
+Only a completed goal continuation advances the cycle. The existing hidden
+reminder asks for a brief assessment and action in the same round. A
+`desktop_goal_finish` progress report can include `alignment` and a
+corrected `next` with its `verify` check. An accepted off-track assessment
+redirects the following round. Keep the action, its check and the first
+reported gap until the next review, even when ordinary reports propose
+other work. Match that gap anywhere in the unresolved list and look for
+the prior leading requirement anywhere in the open checklist. A missing
+label is no proof of success. A new user direction supersedes the plan.
+The usual evidence and stop rules still apply. Preserve the cycle in `details.goalRound` across compaction, pause
+and branch replay. Keep prior long-prompt reminders stable and restore a
+missing review instruction once if compaction removed it.
+
 **The bar carries two controls beside an editable objective, and opens
 nothing.** Pause/resume and delete are the whole actions row; there is no
 details popover and no fourth icon. The objective is the editor the way the
@@ -6659,10 +6758,11 @@ statement is not a header to dismiss, so the row offers no bin and no button of
 its own; it retires when the extension reports the next goal (or
 `/desktop-goal clear` runs). `blocked` deliberately keeps its bar — a blocker
 is a question (resume it, clear it), not an outcome.
-`desktop_goal_finish` returns `terminate: true` for the same reason: the model has
-just stated the outcome, and a request after it produced a second message about
-work already declared done. Only an *outcome* terminates; the auto-continue path
-still asks the model to keep working.
+`desktop_goal_finish` closes its tool batch with `terminate: true`. A verified
+completion reports `progress` for a continuous goal, preserving the objective
+and clock for the next round. `/goal complete` ends it explicitly.
+`/goal --once <objective>` stores `stopWhenDone` on the goal so a verified
+completion ends it automatically even after a resume.
 
 Swarm Mode is a team of persistent workers: the main chat leads, `swarm_spawn`
 starts a worker, `swarm_task` queues work on one, `swarm_message` talks to it,

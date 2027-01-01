@@ -2,7 +2,7 @@
   "name": "@facron2004/pi-hithink-ifind",
   "version": "1.0.1",
   "displayName": "同花顺 iFinD",
-  "description": "API Key · A 股行情、财报、估值、指数、基金、龙虎榜与特色数据：10 个技能围绕 hithink-finance CLI。",
+  "description": "API key · A-share quotes, financials, valuation, indexes, funds and special datasets, in ten skills around the hithink-finance CLI.",
   "keywords": [
     "pi-package",
     "finance",
@@ -38,6 +38,7 @@
   ],
   "pi": {
     "displayName": "同花顺 iFinD",
+    "annotation": "API Key · A 股行情、财报、估值、指数、基金、龙虎榜与特色数据：10 个技能围绕 hithink-finance CLI。",
     "icon": "./icon.svg",
     "category": "finance",
     "skills": [

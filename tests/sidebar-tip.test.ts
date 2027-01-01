@@ -67,6 +67,38 @@ test('the conversation card is a fixed, compact size', () => {
   assert.match(base, /max-width:\s*320px;/)
 })
 
+test('the conversation card puts its last change at the title right and ticks it', () => {
+  const component = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/SidebarTip.tsx'),
+    'utf8'
+  )
+  assert.match(component, /updatedAt\?: number/)
+  assert.match(component, /formatRelativeTime\(when, language, now\)/)
+  assert.match(component, /useNow\(30_000, when !== undefined\)/)
+  assert.match(component, /className="sidebar-tip__title-text">\{title\}/)
+  assert.match(component, /className="sidebar-tip__time" dateTime=\{new Date\(when\)\.toISOString\(\)\}/)
+
+  const sidebar = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/Sidebar.tsx'),
+    'utf8'
+  )
+  assert.equal((sidebar.match(/updatedAt=\{session\.updatedAt\}/g) ?? []).length, 2,
+    'both the pull-request and the ordinary conversation card show the row last change')
+
+  const css = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/styles/sidebar-tip.css'),
+    'utf8'
+  )
+  const title = extractBlock(css, '.sidebar-tip__title {')
+  assert.match(title, /display:\s*flex;/)
+  assert.match(title, /justify-content:\s*space-between;/)
+  assert.match(extractBlock(css, '.sidebar-tip__title-text {'), /text-overflow:\s*ellipsis;/)
+  const time = extractBlock(css, '.sidebar-tip__time {')
+  assert.match(time, /flex:\s*0 0 auto;/)
+  assert.match(time, /white-space:\s*nowrap;/)
+  assert.match(time, /color:\s*var\(--text-tertiary\);/)
+})
+
 test('arriving on the card cancels the close its row scheduled', () => {
   // A row's `mouseleave` schedules the 120 ms close. Reaching the row again or
   // reaching the card is the reader taking the card, not leaving it, so that

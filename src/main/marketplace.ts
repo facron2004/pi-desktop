@@ -18,6 +18,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { app } from 'electron'
+import { findOfficialListing } from '@shared/official-catalog'
 import { isValidNpmPackageName, marketplaceEntryKeys } from '@shared/marketplace'
 import type {
   CreateResourceInput,
@@ -2642,6 +2643,26 @@ export async function installMarketplaceEntry(
     }
     // A local package is not in the catalog; the id is resolved against the
     // folder this build scanned, so the renderer still never names a path.
+    if (id.trim().toLowerCase().startsWith('official:')) {
+      const listing = findOfficialListing(id)
+      if (!listing) throw new Error(`Unknown official package: ${id}`)
+      const source = listing.install.trim()
+      const kind = installSourceKind(source)
+      if (!kind) {
+        throw new Error(`Official package ${listing.id} has an unsupported install source.`)
+      }
+      if (kind === 'skills') return await installSkillCollection(source)
+      const result = await runPiCli(['install', source], {
+        cwd: options.cwd && options.cwd.trim() ? options.cwd : undefined,
+        customPiPath: options.customPiPath,
+        timeoutMs: INSTALL_TIMEOUT_MS,
+        onOutput: options.onProgress
+      })
+      return {
+        ok: result.code === 0,
+        output: `${result.stdout}\n${result.stderr}`.trim()
+      }
+    }
     if (id.trim().toLowerCase().startsWith('local:')) {
       const local = await findLocalPackage(id)
       if (!local) throw new Error(`Unknown local package: ${id}`)

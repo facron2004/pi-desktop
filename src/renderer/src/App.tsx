@@ -29,6 +29,7 @@ import { Sidebar } from './components/Sidebar'
 import { Composer } from './components/Composer'
 import { AppToast } from './components/AppToast'
 import { UpdateResultDialog } from './components/UpdateResultDialog'
+import { UpdateShutdownOverlay } from './components/UpdateShutdownOverlay'
 import { ConversationMenu } from './components/ConversationMenu'
 import { HoverTip } from './components/HoverTip'
 import { OverlayLoading } from './components/OverlayLoading'
@@ -46,11 +47,13 @@ import {
   appUpdateInstall,
   availableAppUpdate,
   checkForAppUpdates,
+  isAppUpdateRestarting,
   restoreDownloadedAppUpdate,
   restorePersistedAppUpdate,
   runAutomaticAppUpdateCheck,
   runAutomaticPiCliUpdateCheck,
   startAppUpdateDownload,
+  subscribeAppUpdateInstall,
   subscribeAvailableAppUpdate,
   UPDATE_CHECK_TICK_MS
 } from './lib/app-update'
@@ -106,10 +109,6 @@ const SettingsScreen = lazyDoor(
 )
 const BrowserView = lazyDoor(
   () => import('./components/BrowserView').then((m) => ({ default: m.BrowserView })),
-  <FeatureLoading />
-)
-const ImageViewer = lazyDoor(
-  () => import('./components/ImageViewer').then((m) => ({ default: m.ImageViewer })),
   <FeatureLoading />
 )
 const ImageCanvas = lazyDoor(
@@ -353,6 +352,13 @@ export default function App() {
   // The sidebar icon and the automatic download both read this; the shared
   // module owns the reading, this is only the renderer's subscription to it.
   const [availableUpdate, setAvailableUpdate] = useState(() => availableAppUpdate())
+  // The centered strip shown from the restart click until the window closes.
+  // A failed restart returns the record to `ready`, and the strip is gone at
+  // once — the popover then carries the reason and the retry.
+  const [updateShutdownStage, setUpdateShutdownStage] = useState<'preparing' | 'installing' | null>(() => {
+    const stage = appUpdateInstall()?.stage
+    return isAppUpdateRestarting(stage) ? (stage as 'preparing' | 'installing') : null
+  })
   const deskPage = useAppStore((state) => state.deskPage)
   const setDeskPage = useAppStore((state) => state.setDeskPage)
   // Keep requests in order until the terminal accepts or rejects the write.
@@ -365,11 +371,11 @@ export default function App() {
   // two loads instead of one the page already shows.
   const [browserUrl, setBrowserUrl] = useState<{ url: string; seq: number } | null>(null)
   const browserSeqRef = useRef(0)
-  // The picture the Images page was asked to show. `seq` makes asking for the
-  // same picture twice select it again even if the reader moved away.
-  const [imageRequest, setImageRequest] = useState<{ path: string; seq: number } | null>(null)
-  const [canvasImage, setCanvasImage] = useState<{ workspace?: string; path: string } | null>(null)
-  const imageSeqRef = useRef(0)
+  // The picture an artifact, deliverable or file card asked the Canvas to import.
+  // `seq` makes asking for the same picture again add it again even while the
+  // Canvas is already open.
+  const [canvasImage, setCanvasImage] = useState<{ workspace?: string; path: string; seq: number } | null>(null)
+  const canvasSeqRef = useRef(0)
   // A contextual open request for Side Chat (`Ask Side Chat`, `/side`, presets).
   const [sideChatRequest, setSideChatRequest] = useState<SideChatOpenRequest | null>(null)
   const sideChatSeqRef = useRef(0)
@@ -550,7 +556,48 @@ export default function App() {
     void restoreDownloadedAppUpdate()
   }, [])
 
+  // The previous launch wrote an update attempt before it quit. `updated` is
+  // the new version starting up (the progress strip is already gone); `failed`
+  // is the old version coming back after an installer that did not finish.
+  useEffect(() => {
+    let active = true
+    const pending = window.pi.app.updateOutcome?.()
+    if (!pending) return
+    void pending
+      .then((outcome) => {
+        if (!active || !outcome) return
+        if (outcome.kind === 'updated') {
+          showToast(
+            t('Updated to Pi Desktop v{version}. See what changed in About.').replace(
+              '{version}',
+              () => outcome.version
+            )
+          )
+          return
+        }
+        showToast(
+          t('The update did not finish. Pi Desktop is still on v{version}.').replace(
+            '{version}',
+            () => outcome.fromVersion
+          ),
+          'warning'
+        )
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [showToast, t])
+
   useEffect(() => subscribeAvailableAppUpdate(setAvailableUpdate), [])
+  useEffect(
+    () =>
+      subscribeAppUpdateInstall((install) => {
+        const stage = install?.stage
+        setUpdateShutdownStage(isAppUpdateRestarting(stage) ? (stage as 'preparing' | 'installing') : null)
+      }),
+    []
+  )
 
   useEffect(() => {
     // Automatic checking is the reader's choice. With it off, only the manual
@@ -626,7 +673,7 @@ export default function App() {
     }).then((result) => {
       if (!active) return
       if (result.success) {
-        showToast(t('Update downloaded. Restart from the icon beside Settings.'))
+        showToast(t('Update downloaded. Restart from the update bar.'))
         return
       }
       // A dismissed release has no card to carry the failure, and nothing
@@ -905,7 +952,6 @@ export default function App() {
   const openFiles = useCallback(() => openInspector('files'), [openInspector])
   const openBrowser = useCallback(() => openInspector('browser'), [openInspector])
   const openSwarm = useCallback(() => openInspector('swarm'), [openInspector])
-  const openImages = useCallback(() => openInspector('images'), [openInspector])
   const openReview = useCallback(() => openInspector('review'), [openInspector])
   /**
    * One command's input and output, in the tool panel.
@@ -1076,7 +1122,6 @@ export default function App() {
   useEffect(() => {
     filesFileRef.current = null
     setInspectorFile(null)
-    setImageRequest(null)
   }, [workspace?.path])
   useEffect(() => {
     if (panelView !== 'canvas') setCanvasImage(null)
@@ -1490,11 +1535,6 @@ export default function App() {
         openBrowser()
         return
       }
-      if (matches('open-images')) {
-        event.preventDefault()
-        openImages()
-        return
-      }
       if (matches('open-swarm')) {
         event.preventDefault()
         openSwarm()
@@ -1660,13 +1700,20 @@ export default function App() {
         setChangesOpen(true)
         return
       }
-      if (request?.tab === 'images') {
-        // A deliverable picture goes to the renderer, not the Files viewer.
+      if (request?.tab === 'canvas') {
+        // A deliverable picture goes to the Canvas and is imported there, not
+        // to the Files viewer and not to the retired Images page.
         if (request.image) {
-          imageSeqRef.current += 1
-          setImageRequest({ path: request.image, seq: imageSeqRef.current })
+          canvasSeqRef.current += 1
+          setCanvasImage({
+            workspace: useAppStore.getState().workspace?.path,
+            path: request.image,
+            seq: canvasSeqRef.current
+          })
+        } else {
+          setCanvasImage(null)
         }
-        handlePanelViewChange('images')
+        handlePanelViewChange('canvas')
         setChangesOpen(true)
         return
       }
@@ -1756,7 +1803,6 @@ export default function App() {
     openChanges,
     openFiles,
     openBrowser,
-    openImages,
     openSwarm,
     openReview,
     openCommands,
@@ -1841,9 +1887,6 @@ export default function App() {
         case 'open-browser':
           openBrowser()
           break
-        case 'open-images':
-          openImages()
-          break
         case 'open-swarm':
           openSwarm()
           break
@@ -1902,7 +1945,6 @@ export default function App() {
     openReview,
     openFiles,
     openBrowser,
-    openImages,
     openSwarm,
     toggleTerminal,
     openScheduledTasks,
@@ -1959,7 +2001,6 @@ export default function App() {
         onOpenCommands={openCommands}
         onOpenFiles={openFiles}
         onOpenBrowser={openBrowser}
-        onOpenImages={openImages}
         onOpenSwarm={openSwarm}
         onOpenScheduledTasks={openScheduledTasks}
         onOpenMarketplace={openMarketplace}
@@ -2296,16 +2337,12 @@ export default function App() {
                     }}
                   />
                 ) : null
-              ) : panelView === 'images' ? (
-                <ImageViewer request={imageRequest} onAddToCanvas={(path) => {
-                  setCanvasImage({ workspace: workspace?.path, path })
-                  handlePanelViewChange('canvas')
-                }} />
               ) : panelView === 'canvas' ? (
                 <ImageCanvas
                   key={workspace?.path}
                   workspace={workspace?.path}
                   initialImage={canvasImage && canvasImage.workspace === workspace?.path ? canvasImage.path : null}
+                  initialSeq={canvasImage && canvasImage.workspace === workspace?.path ? canvasImage.seq : 0}
                   onSent={() => {
                     if (inspectorOverlay || panelMaximized) closeChanges()
                   }}
@@ -2469,6 +2506,7 @@ export default function App() {
           </div>
         </div>
       ) : null}
+      {updateShutdownStage ? <UpdateShutdownOverlay stage={updateShutdownStage} /> : null}
       <UpdateResultDialog />
       <HoverTip />
       <AppToast />

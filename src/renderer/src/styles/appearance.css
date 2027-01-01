@@ -1394,6 +1394,14 @@
   background: var(--border-soft);
 }
 
+.settings-upgrade-detail {
+  margin: -4px var(--sp-5) var(--sp-3);
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: var(--leading-small);
+  overflow-wrap: anywhere;
+}
+
 /* A version check that could not answer. Without this the failure looked
    exactly like "you are up to date", because nothing was drawn at all. */
 .settings-about-error {

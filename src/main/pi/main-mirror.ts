@@ -153,6 +153,7 @@ function extractToolResultText(result: unknown): string {
   if (typeof result === 'string') return result
   if (!result || typeof result !== 'object') return ''
   const rec = result as Record<string, unknown>
+  if (typeof rec.content === 'string') return rec.content
   if (Array.isArray(rec.content)) {
     const text = extractTextFromContent(rec.content)
     if (text) return text
@@ -302,10 +303,6 @@ function parseColdMessages(messages: readonly AgentMessage[]): {
             }
             toolById.set(block.id, toolCall)
             current.tools.push(toolCall)
-            if (block.name === 'desktop_todo') {
-              const parsedTodos = parseDesktopTodos(args)
-              if (parsedTodos) todos = parsedTodos
-            }
           }
         }
       }
@@ -313,8 +310,12 @@ function parseColdMessages(messages: readonly AgentMessage[]): {
     }
     if (msg.role === 'toolResult' && typeof msg.toolCallId === 'string') {
       const existing = toolById.get(msg.toolCallId)
+      if (existing && TERMINAL_TOOL_STATUSES.has(existing.status)) continue
       const output = extractTextFromContent(msg.content).slice(0, MAX_CACHED_TOOL_OUTPUT_CHARS)
       const isError = msg.isError === true
+      if (!isError && (existing?.toolName ?? msg.toolName) === 'desktop_todo') {
+        todos = parseDesktopTodos(msg.details) ?? parseDesktopTodos(existing?.args) ?? todos
+      }
       if (existing) {
         existing.finalOutput = output
         existing.isError = isError
@@ -495,6 +496,29 @@ export class MainConversationMirror {
     return tool
   }
 
+  // A call is visible while it runs. Its effects enter the digest only once,
+  // on the first successful result, whichever of Pi's two events arrives first.
+  private finishTool(
+    state: LiveMainState, id: string, name: unknown, result: unknown, isError: boolean, durationMs?: number
+  ): void {
+    const previous = state.toolById.get(id)
+    if (previous && TERMINAL_TOOL_STATUSES.has(previous.status)) return
+    const tool = this.upsertTool(state, id, {
+      toolName: typeof name === 'string' ? name : undefined,
+      status: isError ? 'error' : 'ok',
+      finalOutput: extractToolResultText(result).slice(0, MAX_CACHED_TOOL_OUTPUT_CHARS),
+      isError,
+      durationMs
+    })
+    if (isError) return
+    if (tool.toolName === 'desktop_todo') {
+      const details = (result as { details?: unknown } | undefined)?.details
+      state.todos = parseDesktopTodos(details) ?? parseDesktopTodos(tool.args) ?? state.todos
+    }
+    const edited = extractEditedFilePath(tool.toolName, tool.args)
+    if (edited) state.sessionChangedFiles.add(edited)
+  }
+
   /** Feed a single Pi event directly (also callable in unit tests). */
   applyEvent(ownerId: string, event: PiEvent): void {
     if (!ownerId || isSideSessionKey(ownerId)) return
@@ -582,28 +606,13 @@ export class MainConversationMirror {
                 if (block.type === 'toolCall') {
                   const args = block.arguments && typeof block.arguments === 'object' ? block.arguments : {}
                   this.upsertTool(state, block.id, { toolName: block.name, args, status: 'proposed' })
-                  if (block.name === 'desktop_todo') {
-                    const parsed = parseDesktopTodos(args)
-                    if (parsed) state.todos = parsed
-                  }
                 }
               }
             }
             state.activeAssistantBlocks.clear()
           }
         } else if (msg.role === 'toolResult' && typeof msg.toolCallId === 'string' && event.type === 'message_end') {
-          const output = extractTextFromContent(msg.content).slice(0, MAX_CACHED_TOOL_OUTPUT_CHARS)
-          const isError = msg.isError === true
-          const tool = this.upsertTool(state, msg.toolCallId, {
-            toolName: typeof msg.toolName === 'string' ? msg.toolName : undefined,
-            status: isError ? 'error' : 'ok',
-            finalOutput: output,
-            isError
-          })
-          if (!isError) {
-            const edited = extractEditedFilePath(tool.toolName, tool.args)
-            if (edited) state.sessionChangedFiles.add(edited)
-          }
+          this.finishTool(state, msg.toolCallId, msg.toolName, msg, msg.isError === true)
         }
         break
       }
@@ -653,10 +662,6 @@ export class MainConversationMirror {
             const args = call.arguments && typeof call.arguments === 'object' ? (call.arguments as Record<string, unknown>) : {}
             const toolName = typeof call.name === 'string' ? call.name : 'tool'
             this.upsertTool(state, call.id, { toolName, args, status: 'proposed' })
-            if (toolName === 'desktop_todo') {
-              const parsed = parseDesktopTodos(args)
-              if (parsed) state.todos = parsed
-            }
           }
         } else if (subType === 'error') {
           const err = typeof sub.error === 'string' ? sub.error : 'Provider stream error'
@@ -671,10 +676,6 @@ export class MainConversationMirror {
         const toolName = typeof event.toolName === 'string' ? event.toolName : 'tool'
         const args = event.args && typeof event.args === 'object' ? (event.args as Record<string, unknown>) : {}
         this.upsertTool(state, toolCallId, { toolName, args, status: 'running' })
-        if (toolName === 'desktop_todo') {
-          const parsed = parseDesktopTodos(args)
-          if (parsed) state.todos = parsed
-        }
         break
       }
       case 'tool_execution_update': {
@@ -692,20 +693,8 @@ export class MainConversationMirror {
       case 'tool_execution_end': {
         const toolCallId = typeof event.toolCallId === 'string' ? event.toolCallId : ''
         if (!toolCallId) break
-        const isError = event.isError === true
-        const output = extractToolResultText(event.result).slice(0, MAX_CACHED_TOOL_OUTPUT_CHARS)
         const durationMs = typeof event.durationMs === 'number' ? event.durationMs : undefined
-        const tool = this.upsertTool(state, toolCallId, {
-          toolName: typeof event.toolName === 'string' ? event.toolName : undefined,
-          status: isError ? 'error' : 'ok',
-          finalOutput: output,
-          isError,
-          durationMs
-        })
-        if (!isError) {
-          const edited = extractEditedFilePath(tool.toolName, tool.args)
-          if (edited) state.sessionChangedFiles.add(edited)
-        }
+        this.finishTool(state, toolCallId, event.toolName, event.result, event.isError === true, durationMs)
         break
       }
       case 'extension_ui_request': {

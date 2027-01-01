@@ -1,0 +1,226 @@
+.update-tip {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+
+.update-tip__phase {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.update-tip__phase-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.update-tip__detail {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: var(--leading-small);
+  overflow-wrap: anywhere;
+}
+
+.update-tip__percent {
+  flex: 0 0 auto;
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--leading-small);
+}
+
+.update-tip[data-phase='error'] .update-tip__detail {
+  color: var(--status-danger);
+}
+
+.update-tip__track {
+  height: 4px;
+  overflow: hidden;
+  border-radius: var(--r-full);
+  background: color-mix(in srgb, var(--text-primary) 10%, transparent);
+}
+
+.update-tip__fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width var(--dur-fast) linear;
+}
+
+.update-tip[data-phase='error'] .update-tip__fill {
+  background: var(--status-danger);
+}
+
+.update-tip__track[data-indeterminate='true'] .update-tip__fill {
+  width: 34%;
+  animation: update-tip-slide 1.25s ease-in-out infinite;
+}
+
+.update-tip__notes-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding-top: var(--sp-3);
+  border-top: 1px solid var(--border-soft);
+}
+
+.update-tip__notes-title {
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  line-height: var(--leading-small);
+}
+
+.update-tip__notes-version {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: var(--r-full);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-family: var(--font-mono);
+  font-size: var(--text-assist);
+  line-height: var(--leading-assist);
+}
+
+.update-tip__notes {
+  min-width: 0;
+  max-height: 188px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding: var(--sp-3);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--r-md);
+  background: var(--surface-sunken);
+  color: var(--text-secondary);
+  font-family: var(--font-reading);
+  font-size: var(--text-xs);
+  line-height: 1.65;
+}
+
+.update-tip__notes:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -1px;
+}
+
+.update-tip__notes .md {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.65;
+}
+
+.update-tip__notes .md > *:first-child {
+  margin-top: 0;
+}
+
+.update-tip__notes .md > *:last-child {
+  margin-bottom: 0;
+}
+
+.update-tip__notes .md p {
+  margin: 0 0 0.55em;
+}
+
+.update-tip__notes .md h1,
+.update-tip__notes .md h2,
+.update-tip__notes .md h3,
+.update-tip__notes .md h4,
+.update-tip__notes .md h5,
+.update-tip__notes .md h6 {
+  margin: 0.85em 0 0.35em;
+  color: var(--text-primary);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.update-tip__notes .md h2 {
+  font-size: var(--text-sm);
+}
+
+.update-tip__notes .md ul,
+.update-tip__notes .md ol {
+  margin: 0 0 0.55em;
+  padding-left: 1.25em;
+}
+
+.update-tip__notes .md li {
+  margin: 0.2em 0;
+}
+
+.update-tip__notes .md strong {
+  color: var(--text-primary);
+}
+
+.update-tip__empty {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--text-xs);
+  line-height: var(--leading-small);
+}
+
+.update-tip__empty p {
+  margin: 0;
+}
+
+.update-tip__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+}
+
+.update-tip__actions .btn {
+  flex: 0 0 auto;
+}
+
+.update-tip__actions .btn.update-tip__action[data-busy='true'] {
+  opacity: 1;
+  cursor: default;
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.update-tip__spin {
+  animation: update-tip-spin 1s linear infinite;
+}
+
+@keyframes update-tip-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes update-tip-slide {
+  from {
+    transform: translateX(-110%);
+  }
+  to {
+    transform: translateX(310%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .update-tip__spin {
+    animation: none;
+  }
+
+  .update-tip__track[data-indeterminate='true'] .update-tip__fill {
+    width: 100%;
+    animation: none;
+    opacity: 0.6;
+  }
+}

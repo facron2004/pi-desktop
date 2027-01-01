@@ -6,6 +6,22 @@ import { normalisePathKey } from './path'
 export type PullRequestView = Omit<GitPullRequest, 'state'> & { state?: GitPullRequest['state'] }
 export type PullRequestChipState = GitPullRequest['state'] | 'draft'
 
+/** Same page regardless of scheme, host casing or a trailing slash. */
+function pullRequestUrlKey(url: string): string {
+  const raw = url.trim()
+  try {
+    const parsed = new URL(raw)
+    return `${parsed.host}${parsed.pathname.replace(/\/+$/, '')}`.toLowerCase()
+  } catch {
+    return raw.replace(/\/+$/, '').toLowerCase()
+  }
+}
+
+function pullRequestRepoNumberKey(url: string, number: number): string {
+  const repo = pullRequestRepoOf(url)
+  return repo ? `${repo.toLowerCase()}#${number}` : ''
+}
+
 /** A successful create proves submission, even before GitHub answers.
  * Only a reading of that exact page can supply its current state. */
 export function createdPullRequestViews(
@@ -14,10 +30,28 @@ export function createdPullRequestViews(
   branch?: Pick<GitPullRequestReading, 'pullRequest' | 'status'>
 ): PullRequestView[] {
   const views: PullRequestView[] = []
+  const byUrl = new Map<string, GitPullRequestReading>()
+  const byRepoNumber = new Map<string, GitPullRequestReading>()
+  for (const [url, reading] of Object.entries(readings)) byUrl.set(pullRequestUrlKey(url), reading)
+  for (const reading of byUrl.values()) {
+    const pr = reading.status === 'found' ? reading.pullRequest : undefined
+    if (!pr) continue
+    const key = pullRequestRepoNumberKey(pr.url, pr.number)
+    if (key && !byRepoNumber.has(key)) byRepoNumber.set(key, reading)
+  }
   for (const entry of entries) {
-    const reading = entry.url ? readings[entry.url] : branch
+    const reading = entry.url
+      ? readings[entry.url] ??
+        byUrl.get(pullRequestUrlKey(entry.url)) ??
+        byRepoNumber.get(pullRequestRepoNumberKey(entry.url, entry.number))
+      : branch
     const pr = reading?.status === 'found' ? reading.pullRequest : undefined
-    if (pr?.number === entry.number && (!entry.url || pr.url.toLowerCase() === entry.url.toLowerCase())) {
+    if (
+      pr?.number === entry.number &&
+      (!entry.url ||
+        pullRequestUrlKey(pr.url) === pullRequestUrlKey(entry.url) ||
+        pullRequestRepoNumberKey(pr.url, pr.number) === pullRequestRepoNumberKey(entry.url, entry.number))
+    ) {
       views.push(pr)
     } else if (entry.url && pullRequestRepoOf(entry.url)) {
       views.push({ number: entry.number, url: entry.url, title: '', isDraft: false })

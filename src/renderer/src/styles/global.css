@@ -3164,6 +3164,15 @@ transition: background var(--dur-fast) var(--ease);
   flex: 0 0 auto;
 }
 
+/* Same 16px glyph slot as ProcessTrail, so thought and tool rows share one
+   icon centre and one label column. */
+.thinking__icon {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+}
+
 .thinking__head .caret {
   color: var(--text-faint);
 }
@@ -3194,11 +3203,14 @@ transition: background var(--dur-fast) var(--ease);
   gap: var(--sp-3);
   padding: var(--sp-1) var(--sp-4) var(--sp-3);
   overflow: auto;
+  /* Keep the scrollbar's gutter reserved while reasoning grows: a row that
+     crosses the cap must not reflow the lines already being read. */
+  scrollbar-gutter: stable;
   overscroll-behavior: contain;
   overflow-wrap: anywhere;
   font-size: var(--text-small);
-  line-height: 1.65;
-  color: var(--text-tertiary);
+  line-height: 1.7;
+  color: var(--text-secondary);
   user-select: text;
   /* A quote mark in the gutter is what separates a reasoning step from the
      answer without giving it a box of its own. */
@@ -3219,18 +3231,65 @@ transition: background var(--dur-fast) var(--ease);
   padding: 1px var(--sp-1);
   border-radius: var(--r-xs);
   background: var(--surface-sunken);
-  color: var(--text-secondary);
+  color: var(--text);
   font-family: var(--font-mono);
   font-size: 0.92em;
 }
 
 .thinking__strong {
   font-weight: var(--weight-semibold);
-  color: var(--text-secondary);
+  color: var(--text);
 }
 
 .thinking__del {
   color: var(--text-tertiary);
+}
+
+/* A fenced code block inside reasoning is literal code, not prose: it uses
+   the answer's code scale and surface, but no toolbar, so reasoning stays a
+   reading column rather than a second document. */
+.thinking__codeblock {
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-sm);
+  background: var(--code-block-surface);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-code-block);
+  line-height: var(--leading-code-block);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 2;
+  user-select: text;
+}
+
+.thinking__codeblock code {
+  font-family: inherit;
+}
+
+/* Lists in reasoning keep a hanging indent and quiet markers, with leading
+   indentation carrying the nest depth. */
+.thinking__list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding-left: 1.25em;
+}
+
+.thinking__list[data-ordered='true'] {
+  padding-left: 1.6em;
+}
+
+.thinking__item {
+  margin-left: calc(var(--thinking-depth, 0) * 1.15em);
+  padding-left: 0.1em;
+  white-space: pre-wrap;
+}
+
+.thinking__item::marker {
+  color: var(--text-faint);
 }
 
 .thinking__body:focus-visible {
@@ -6724,7 +6783,6 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 
   /* Same gutter as the composer, so the jump controls stay centred on its box. */
   .main__stage:has(.task-rail) .scroll-jumps {
-    left: var(--sp-2);
     right: var(--sp-4);
   }
 }

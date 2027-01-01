@@ -252,7 +252,6 @@ test('Settings gating holds across App shortcuts/events, Launcher actions, and A
     "t('Commands')",
     "t('Project files')",
     "t('Browser')",
-    "t('Images')",
     "t('Swarm')",
     "t('Terminal')",
     "t('Scheduled tasks')",
@@ -832,7 +831,7 @@ test('CommandOutput renders a single toggle without a leading caret and persists
   assert.match(commandOutput, /writeToolOpen\(threadKey, item\.id, next\)/)
 })
 
-test('FileChangeSummary diff preview uses an accessible non-tooltip region with pin/focus restore controls', () => {
+test('FileChangeSummary diff preview uses an accessible non-tooltip region and closes without a manual button', () => {
   const summary = read('src/renderer/src/components/FileChangeSummary.tsx')
   const row = read('src/renderer/src/components/conversation/FileChangeRow.tsx')
 
@@ -845,10 +844,13 @@ test('FileChangeSummary diff preview uses an accessible non-tooltip region with 
   assert.match(summary, /const previewTriggerRef = useRef<HTMLButtonElement \| null>\(null\)/)
   assert.match(summary, /if \(restoreFocus\) \{[\s\S]{0,120}?requestAnimationFrame\(\(\) => trigger\?\.focus\(\)\)/)
   assert.match(summary, /if \(event\.key !== 'Escape'\) return\s*event\.preventDefault\(\)\s*closePreview\(pinned\)/)
-  assert.match(summary, /<FileChangePreview key=\{hovered\.path\} change=\{hovered\} onClose=\{\(\) => closePreview\(true\)\} \/>/)
+  assert.match(summary, /<FileChangePreview key=\{hovered\.path\} change=\{hovered\} \/>/)
 
   assert.doesNotMatch(row, /file-change__preview-toggle|<Eye[\s>]/)
-  assert.match(row, /className="icon-btn file-change__preview-close"/)
+  // The preview is hover-driven (leave, scroll, Escape, a press elsewhere all
+  // close it), so it carries no close button of its own.
+  assert.doesNotMatch(row, /file-change__preview-close/)
+  assert.doesNotMatch(row, /onClose/)
 })
 
 test('Assistant images keep their transcript anchors without an inspect button', () => {
@@ -979,7 +981,6 @@ test('24px WCAG pointer target locks hold while preserved 20px inline-row contro
   for (const [css, selector] of [
     [streamCss, '.assistant__usage {'],
     [streamCss, '.file-change__main {'],
-    [streamCss, '.file-change__preview-close {'],
     [streamCss, '.run-status__stop {'],
     [streamCss, '.run-status__jump {'],
     [globalCss, '.assistant__image figcaption .ghost-btn {'],

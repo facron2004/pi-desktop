@@ -13,7 +13,6 @@ import {
   Files,
   GitCompare,
   Globe,
-  Images,
   Layers,
   List,
   Maximize2,
@@ -39,7 +38,7 @@ import { Popover } from './Popover'
  * The pages follow MCode's workspace panel: the header is a strip of
  * fixed-width page tabs, and `+` creates a new "start from here" tab.
  */
-export type ToolPanelView = 'side-chat' | 'context' | 'files' | 'changes' | 'review' | 'swarm' | 'terminal' | 'browser' | 'images' | 'canvas' | 'commands' | 'start'
+export type ToolPanelView = 'side-chat' | 'context' | 'files' | 'changes' | 'review' | 'swarm' | 'terminal' | 'browser' | 'canvas' | 'commands' | 'start'
 
 interface ToolTab {
   id: string
@@ -77,7 +76,6 @@ const TABS: {
     icon: GitCompare
   },
   { view: 'swarm', label: 'Swarm', description: 'The worker team of this conversation', icon: Network },
-  { view: 'images', label: 'Images', description: 'Pictures in this project', icon: Images },
   { view: 'canvas', label: 'Canvas', description: 'Arrange images, files, text and comments', icon: PanelsTopLeft },
   {
     view: 'commands',
@@ -96,7 +94,6 @@ const PAGE_SHORTCUT: Partial<Record<Exclude<ToolPanelView, 'start'>, ShortcutId>
   browser: 'open-browser',
   changes: 'open-changes',
   review: 'open-review',
-  images: 'open-images',
   swarm: 'open-swarm',
   commands: 'open-commands'
 }

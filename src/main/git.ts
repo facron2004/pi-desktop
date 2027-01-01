@@ -2823,6 +2823,19 @@ async function readBranchesFromGit(root: string): Promise<GitBranches> {
   // HEAD) falls back to the process rather than guessing.
   const dirs = await gitDirectoryFor(root)
   const fromHead = dirs ? await branchFromHeadFiles(dirs) : undefined
+  // A checkout with linked worktrees pays a second process for
+  // `git worktree list`, and that list does not depend on the branch refs.
+  // Start it beside `for-each-ref` instead of after it. A checkout without a
+  // linked worktree answers from disk, so it starts nothing extra.
+  const linkedWorktrees = dirs
+    ? readdir(path.join(dirs.commonDir, 'worktrees')).then(
+        (names) => names.length,
+        () => 0
+      )
+    : Promise.resolve(0)
+  const listedPromise = dirs
+    ? linkedWorktrees.then((linked) => (linked > 0 ? git(root, ['worktree', 'list', '--porcelain']) : undefined))
+    : undefined
   const [worktreeRoot, refs, currentOut] = await Promise.all([
     findGitWorktreeRoot(root),
     git(root, [
@@ -2862,7 +2875,7 @@ async function readBranchesFromGit(root: string): Promise<GitBranches> {
   const fromDisk = dirs ? await worktreesFromDisk(dirs, currentRoot, current) : undefined
   const worktrees: GitWorktree[] = fromDisk ?? []
   if (!fromDisk) {
-    const listed = await git(root, ['worktree', 'list', '--porcelain'])
+    const listed = (await listedPromise) ?? (await git(root, ['worktree', 'list', '--porcelain']))
     if (listed.code !== 0) {
       throw new Error(cleanError(listed.stderr) || 'Could not read branches and worktrees.')
     }

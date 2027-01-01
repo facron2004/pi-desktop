@@ -12,6 +12,9 @@ import {
 import { createPortal } from 'react-dom'
 import { Clock, Folder } from 'lucide-react'
 import { windowShellBottom } from '../lib/hover-tip'
+import { useNow } from '../hooks/useNow'
+import { formatRelativeTime } from '../lib/format'
+import { useAppStore } from '../store/useAppStore'
 import {
   decidePointerMoveDismiss,
   decideScrollDismiss,
@@ -477,11 +480,17 @@ interface SidebarTipProps {
   anchor: HTMLElement
   /** What the row is: the conversation's or the project's name. */
   title: string
+  /** When the row's subject last changed; drawn at the title's right as a relative reading. */
+  updatedAt?: number
   rows: SidebarTipRow[]
   /** Conversation cards use compact icon rows; other cards keep label/value rows. */
-  variant?: 'default' | 'conversation' | 'pull-request'
+  variant?: 'default' | 'conversation' | 'pull-request' | 'update'
   /** Called if the anchor disappears or scrolls out of view while mounted. */
   onDismiss?: () => void
+  /** Pointer entered the card; interactive variants use this to keep it open. */
+  onMouseEnter?: () => void
+  /** Pointer left the card; interactive variants use this to start their close grace. */
+  onMouseLeave?: () => void
   /**
    * The hover state's card ref. A card that takes the pointer (a rich card
    * with scrolling and buttons) must register here so the watcher treats a
@@ -502,9 +511,12 @@ export const SIDEBAR_TIP_ID = 'sidebar-tip'
 export function SidebarTip({
   anchor,
   title,
+  updatedAt,
   rows,
   variant = 'default',
   onDismiss,
+  onMouseEnter,
+  onMouseLeave,
   cardRef,
   children
 }: SidebarTipProps) {
@@ -512,6 +524,12 @@ export function SidebarTip({
   const onDismissRef = useRef(onDismiss)
   onDismissRef.current = onDismiss
   const [position, setPosition] = useState<{ left: number; top: number } | null>(null)
+  const language = useAppStore((state) => state.settings.language ?? 'en')
+  const when = typeof updatedAt === 'number' && Number.isFinite(updatedAt) && updatedAt > 0
+    ? updatedAt
+    : undefined
+  const now = useNow(30_000, when !== undefined)
+  const updatedLabel = when !== undefined ? formatRelativeTime(when, language, now) : ''
 
   // The caller's ref is the one the watcher reads; the panel is what it must
   // point at, so it is wired through here rather than replaced.
@@ -578,16 +596,25 @@ export function SidebarTip({
       id={SIDEBAR_TIP_ID}
       className={`sidebar-tip${variant === 'conversation' ? ' sidebar-tip--conversation' : ''}${
         variant === 'pull-request' ? ' sidebar-tip--pull-request' : ''
-      }`}
+      }${variant === 'update' ? ' sidebar-tip--update' : ''}`}
       role="tooltip"
-      data-interactive={variant === 'pull-request' ? 'true' : undefined}
+      data-interactive={variant === 'pull-request' || variant === 'update' ? 'true' : undefined}
+      onMouseEnter={onMouseEnter}
+      onMouseLeave={onMouseLeave}
       style={{
         left: position?.left ?? 0,
         top: position?.top ?? 0,
         visibility: position ? 'visible' : 'hidden'
       }}
     >
-      <div className="sidebar-tip__title">{title}</div>
+      <div className="sidebar-tip__title">
+        <span className="sidebar-tip__title-text">{title}</span>
+        {when !== undefined && updatedLabel ? (
+          <time className="sidebar-tip__time" dateTime={new Date(when).toISOString()}>
+            {updatedLabel}
+          </time>
+        ) : null}
+      </div>
       {rows.length > 0 ? (
         <dl className="sidebar-tip__rows">
           {rows.map((row) => (

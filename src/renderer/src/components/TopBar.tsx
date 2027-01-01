@@ -125,6 +125,10 @@ export const ModelPicker = memo(function ModelPicker({
 
   const [configuredThinkingLevels, setConfiguredThinkingLevels] = useState<string[]>([])
   const [configuredLevelsLoading, setConfiguredLevelsLoading] = useState(false)
+  // A provider tool (magpie) can rewrite `models.json` while the app runs, so
+  // opening the picker re-asks the local catalogue for the current model.
+  const [catalogReload, setCatalogReload] = useState(0)
+  const catalogModelRef = useRef<string | null>(null)
   // A row is one line now; its parameters live only in this card. The global
   // title-tip is suppressed inside an open popover, so a native title cannot
   // carry them — a card owned by this picker is the only place they show.
@@ -186,7 +190,11 @@ export const ModelPicker = memo(function ModelPicker({
   ])
   useEffect(() => {
     let cancelled = false
-    setConfiguredThinkingLevels([])
+    const modelKey = currentModel ? `${currentModel.provider}\n${currentModel.id}` : null
+    if (catalogModelRef.current !== modelKey) {
+      catalogModelRef.current = modelKey
+      setConfiguredThinkingLevels([])
+    }
     // A live process reported the levels through `get_state` — and only a
     // non-empty list proves it did. An empty one is either a conversation Pi
     // has not started or a `piState` this picker painted to answer a click
@@ -228,7 +236,7 @@ export const ModelPicker = memo(function ModelPicker({
     return () => {
       cancelled = true
     }
-  }, [currentModel?.provider, currentModel?.id, thinkingLevels.length])
+  }, [currentModel?.provider, currentModel?.id, thinkingLevels.length, catalogReload])
 
   const availableThinkingLevels = preferredThinkingLevels(thinkingLevels, configuredThinkingLevels)
   // Before a runtime exists, use the exact level list resolved from Pi's model
@@ -495,6 +503,7 @@ export const ModelPicker = memo(function ModelPicker({
               setModelQuery('')
               setShowModels(false)
               setRecency(readModelRecency())
+              setCatalogReload((value) => value + 1)
             }
             toggle(e)
           }}

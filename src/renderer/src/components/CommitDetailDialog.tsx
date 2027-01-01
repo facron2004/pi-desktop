@@ -31,6 +31,13 @@ type FileDiffState = GitCommitFileDiff | 'loading' | 'error'
 const FILTER_THRESHOLD = 6
 
 /**
+ * The empty file list while the commit's reading is still in flight. A
+ * module-level array keeps the `useMemo` deps stable, so `visibleFiles` and
+ * `totals` are not recomputed on every render of a loading dialog.
+ */
+const NO_FILES: GitCommitFile[] = []
+
+/**
  * One commit, read-only: its message, the files it touched and their diffs.
  *
  * The history list in the commit dialog is the way in; nothing here changes
@@ -222,7 +229,7 @@ export function CommitDetailDialog({ hash, onClose }: { hash: string; onClose: (
     }
   }, [copyingPatch, currentHash, detail, showToast, t])
 
-  const files = detail?.files ?? []
+  const files = detail?.files ?? NO_FILES
 
   const visibleFiles = useMemo(() => {
     const needle = filter.trim().toLowerCase()

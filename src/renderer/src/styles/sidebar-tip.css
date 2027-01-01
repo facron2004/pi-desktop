@@ -25,18 +25,50 @@
   color: var(--text-primary);
 }
 
+/* A card that carries its own controls takes the pointer; the pull-request and
+   update variants are the two cards that do. */
+.sidebar-tip[data-interactive='true'] {
+  pointer-events: auto;
+}
+
+.sidebar-tip__rich {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
 .sidebar-tip__title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  min-width: 0;
   font-size: var(--text-small);
   font-weight: var(--font-weight-ui);
   line-height: var(--leading-body);
-  /* A long conversation name is the one thing that may be cut: the rest of the
-     card is the answer, the title only says which row it is. */
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
   padding-bottom: var(--sp-2);
   margin-bottom: var(--sp-2);
   border-bottom: 1px solid var(--border-subtle);
+}
+
+/* A long conversation name is the one thing that may be cut: the rest of the
+   card is the answer, the title only says which row it is. The relative time
+   sits on the title's right and never gives up its place or wraps. */
+.sidebar-tip__title-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-tip__time {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+  font-weight: var(--weight-ui);
+  line-height: var(--leading-assist);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .sidebar-tip__rows {
@@ -125,4 +157,53 @@
 .sidebar-tip--conversation .sidebar-tip__value {
   color: var(--text-secondary);
   overflow-wrap: anywhere;
+}
+
+/* The update card: a glance at the offered release, with room for its note
+   and the action that installs it. It is wider than the list cards because the
+   release content is prose, not a two-line summary. */
+.sidebar-tip--update {
+  width: calc(388px * var(--font-scale, 1));
+  max-width: min(calc(388px * var(--font-scale, 1)), calc(100vw - 24px));
+  display: flex;
+  flex-direction: column;
+  padding: var(--sp-4);
+  border-color: var(--border-default);
+  border-radius: var(--r-lg);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-lg);
+}
+
+.sidebar-tip--update .sidebar-tip__title {
+  padding-bottom: var(--sp-2);
+  margin-bottom: var(--sp-2);
+  font-size: var(--text-small);
+  font-weight: var(--weight-semibold);
+  line-height: var(--leading-small);
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+.sidebar-tip--update .sidebar-tip__title-text {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+.sidebar-tip--update .sidebar-tip__rows {
+  gap: var(--sp-1);
+}
+
+.sidebar-tip--update .sidebar-tip__row {
+  grid-template-columns: 84px minmax(0, 1fr);
+}
+
+.sidebar-tip--update .sidebar-tip__value {
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.sidebar-tip--update .sidebar-tip__rich {
+  margin-top: var(--sp-3);
 }

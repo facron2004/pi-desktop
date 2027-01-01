@@ -256,7 +256,7 @@ test('DiffView/ReviewView gap toggling, BrowserView listener re-attach, ToolPane
   const inspectorSource = read('src/renderer/src/components/InspectorPanel.tsx')
   assert.match(inspectorSource, /type Tab = 'changes' \| 'files' \| 'review'/)
   assert.doesNotMatch(inspectorSource, /tab === 'browser'|tab === 'images'/)
-  assert.doesNotMatch(inspectorSource, /<BrowserView|<ImageViewer/)
+  assert.doesNotMatch(inspectorSource, /<BrowserView|<ImageCanvas/)
 
   const browserView = read('src/renderer/src/components/BrowserView.tsx')
   assert.match(browserView, /\[syncNavigation,\s*requestSeq\]/)

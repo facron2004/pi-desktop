@@ -202,6 +202,69 @@ test('MainConversationMirror tracks live mid-stream events, bounds digest <= 320
   await supervisor.stop()
 })
 
+test('the side chat keeps the last successful checklist in live events and saved sessions', async t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'pi-side-progress-'))
+  const supervisor = new SessionSupervisor(() => new FakeRuntime())
+  const mirror = new MainConversationMirror({ supervisor, getSessionRoots: () => [root] })
+  t.after(async () => {
+    mirror.dispose()
+    await supervisor.stop()
+    rmSync(root, { recursive: true, force: true })
+  })
+  const key = 'draft:confirmed-plan'
+  const call = (id: string, text: string) => ({
+    type: 'toolCall', id, name: 'desktop_todo',
+    arguments: { items: [{ text, status: 'completed' }] }
+  })
+  const result = (id: string, isError: boolean) => ({
+    role: 'toolResult', toolCallId: id, toolName: 'desktop_todo', isError, content: []
+  })
+  const assistant = (block: ReturnType<typeof call>) => ({ role: 'assistant', content: [block] })
+  const first = call('1', 'Verified first')
+  const rejected = call('2', 'Rejected update')
+  const proposed = call('3', 'Never executed')
+  const messages = [
+    { role: 'user', content: 'Verify the export' },
+    assistant(first), result('1', false), assistant(rejected), result('2', true), assistant(proposed)
+  ]
+  const check = async (session: string) => {
+    const plan = await mirror.inspectConversation(session, { view: 'plan' })
+    assert.match(plan.text, /Verified first/)
+    assert.doesNotMatch(plan.text, /Rejected update|Never executed/)
+  }
+  for (const message of messages.slice(0, 3)) mirror.applyEvent(key, { type: 'message_end', message })
+  mirror.applyEvent(key, { type: 'message_update', assistantMessageEvent: { type: 'toolcall_end', toolCall: rejected } })
+  await check(key)
+  mirror.applyEvent(key, { type: 'tool_execution_start', toolCallId: '2', toolName: rejected.name, args: rejected.arguments })
+  await check(key)
+  mirror.applyEvent(key, { type: 'tool_execution_end', toolCallId: '2', toolName: rejected.name, isError: true })
+  for (const message of messages.slice(3)) mirror.applyEvent(key, { type: 'message_end', message })
+  await check(key)
+  // A duplicate result cannot rehabilitate the failed update, even if late
+  // events disagree. A result-only call can still supply a recorded list.
+  mirror.applyEvent(key, { type: 'message_end', message: result('2', false) })
+  await check(key)
+  mirror.applyEvent(key, { type: 'message_end', message: {
+    ...result('4', false), content: 'Recorded export', details: call('4', 'Verified export').arguments
+  } })
+  assert.match((await mirror.inspectConversation(key, { view: 'plan' })).text, /Verified export/)
+  assert.match((await mirror.inspectConversation(key, { view: 'tool', toolCallId: '4' })).text, /Recorded export/)
+  mirror.applyEvent(key, { type: 'message_end', message: result('1', false) })
+  assert.match((await mirror.inspectConversation(key, { view: 'plan' })).text, /Verified export/)
+  const dir = path.join(root, encodeWorkspaceDir(root))
+  mkdirSync(dir, { recursive: true })
+  const file = path.join(dir, 'verified.jsonl')
+  const timestamp = new Date().toISOString()
+  writeFileSync(file, [
+    { type: 'session', version: 3, id: 'verified', cwd: root, timestamp },
+    ...messages.map((message, i) => ({
+      type: 'message', id: 'm' + i, parentId: i ? 'm' + (i - 1) : null, timestamp,
+      message: { ...message, timestamp: Date.now() }
+    }))
+  ].map(entry => JSON.stringify(entry)).join('\n') + '\n')
+  await check(file)
+})
+
 test('MainConversationMirror joins the live blocks of a streaming answer when a reader asks', async () => {
   const supervisor = new SessionSupervisor(() => new FakeRuntime())
   const mirror = new MainConversationMirror({ supervisor })

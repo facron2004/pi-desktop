@@ -1,0 +1,54 @@
+{
+  "name": "@facron2004/pi-office-pdf",
+  "version": "1.0.0",
+  "displayName": "PDF 文档",
+  "description": "Python · Read, split, merge and write PDF files: page counts, text extraction, metadata and a reopen check. It does not invent a layout it cannot render.",
+  "keywords": [
+    "pi-package",
+    "office",
+    "pdf",
+    "document",
+    "文档",
+    "办公"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "author": {
+    "name": "Facron"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/facron2004/pi-desktop.git",
+    "directory": "plugins/office-pdf"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://npm.pkg.github.com"
+  },
+  "files": [
+    "skills",
+    "README.md",
+    "icon.svg"
+  ],
+  "pi": {
+    "displayName": "PDF 文档",
+    "annotation": "需要 Python · 读取、拆分、合并与生成 PDF：页数、文字、元数据，写完重新打开校验。不能渲染的版式不要假装已经排好。",
+    "icon": "./icon.svg",
+    "category": "office",
+    "skills": [
+      "./skills"
+    ],
+    "tags": [
+      "pypdf",
+      "需要 Python",
+      "写入后校验"
+    ]
+  },
+  "homepage": "https://github.com/facron2004/pi-desktop/tree/main/plugins/office-pdf",
+  "bugs": {
+    "url": "https://github.com/facron2004/pi-desktop/issues"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

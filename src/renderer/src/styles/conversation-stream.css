@@ -1680,12 +1680,6 @@ button.tool-link__target {
   background: var(--surface-canvas);
 }
 
-.file-change__preview-close {
-  flex: 0 0 auto;
-  width: var(--ctl-xs);
-  height: var(--ctl-xs);
-}
-
 .file-change__preview-id {
   display: flex;
   min-width: 0;

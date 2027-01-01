@@ -18,7 +18,7 @@ import { exportBoard, importItem, readBoard, saveBoard } from '../lib/image-canv
 import { CanvasLabel, NoteEditor, openCanvasFile, type EditorTarget, type Note } from './CanvasNotes'
 import { CanvasSend } from './CanvasSend'
 import { ColorButton } from './ColorPicker'
-import { ProjectPictureStrip, useProjectPictures } from './ImageViewer'
+import { ProjectPictureStrip, useProjectPictures } from './ProjectPictures'
 import { Popover } from './Popover'
 import '../styles/image-canvas.css'
 
@@ -92,9 +92,10 @@ function offset(node: HTMLElement, e: { clientX: number; clientY: number }): Poi
   return { x: e.clientX - rect.left - rect.width / 2, y: e.clientY - rect.top - rect.height / 2 }
 }
 
-export function ImageCanvas({ workspace, initialImage, onSent }: {
+export function ImageCanvas({ workspace, initialImage, initialSeq, onSent }: {
   workspace?: string
   initialImage: string | null
+  initialSeq: number
   onSent: () => void
 }) {
   const t = useT()
@@ -114,6 +115,7 @@ export function ImageCanvas({ workspace, initialImage, onSent }: {
   const [dropping, setDropping] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [boardReady, setBoardReady] = useState(false)
   const [loadFailed, setLoadFailed] = useState(false)
   const [unsaved, setUnsaved] = useState(false)
   const [editor, setEditor] = useState<EditorTarget | null>(null)
@@ -169,9 +171,7 @@ export function ImageCanvas({ workspace, initialImage, onSent }: {
     stage.current?.focus({ preventScroll: true })
   }, [commit, t, toast])
 
-  // A different workspace mounts a fresh canvas. Only consume the picture
-  // sent by the viewer once, even if the UI language changes.
-  const initial = useRef(initialImage)
+  // A different workspace mounts a fresh canvas and loads its saved board.
   const loaded = useRef(false)
   useEffect(() => {
     if (loaded.current || loadFailed) return
@@ -182,15 +182,26 @@ export function ImageCanvas({ workspace, initialImage, onSent }: {
       latest.current = { past: [], present: pictures, future: [] }
       setHistory(latest.current)
       setLoading(false)
+      setBoardReady(true)
       fitAll(pictures)
       if (document.activeElement === document.body) stage.current?.focus({ preventScroll: true })
-      if (initial.current) void add([initial.current])
     }, () => {
       // Never replace an unreadable board with a new, empty snapshot.
       if (!cancelled) setLoadFailed(true)
     })
     return () => { cancelled = true }
-  }, [key, add, loadFailed])
+  }, [key, loadFailed])
+
+  // A picture opened from an artifact, a deliverable or a canvas file card is
+  // imported once the board is ready. Each request carries its own sequence, so
+  // asking for the same picture again while the canvas is already open adds it
+  // again instead of being swallowed by a mount-only ref.
+  const consumedInitial = useRef<number | null>(null)
+  useEffect(() => {
+    if (!boardReady || !initialImage || initialSeq === consumedInitial.current) return
+    consumedInitial.current = initialSeq
+    void add([initialImage])
+  }, [boardReady, initialImage, initialSeq, add])
 
   useEffect(() => {
     const node = stage.current

@@ -44,7 +44,7 @@ writeFileSync(path.join(nestedWorkspace, 'build.mjs'), 'export {}\n')
 writeFileSync(path.join(nestedWorkspace, 'types.gql'), 'query { name }\n')
 // A Markdown file so the viewer's preview toggle has a document to render.
 writeFileSync(path.join(nestedWorkspace, 'guide.md'), '# Guide\n\nA markdown fixture.\n')
-// A 1×1 PNG so the Images page has something real to list.
+// A 1×1 PNG so the Canvas picture strip has something real to list.
 writeFileSync(
   path.join(workspace, 'shot.png'),
   Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
@@ -53,8 +53,8 @@ writeFileSync(
   path.join(workspace, 'shot-two.png'),
   Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
 )
-// A listed picture whose bytes are not an image: the Images page must offer a
-// retry rather than a dead end.
+// A listed picture whose bytes are not an image: the Canvas strip must fall
+// back to its broken-picture mark instead of showing a dead image.
 writeFileSync(path.join(workspace, 'broken.png'), 'not a picture\n')
 const agent = path.join(profile, 'home', '.pi', 'agent')
 mkdirSync(agent, { recursive: true })
@@ -117,6 +117,8 @@ const goalFixture = {
   revised: 'UI_GOAL_FLOW Revised  objective\n  Verify both branches',
   started: 'Working on the original objective',
   automatic: 'Verified the revised objective in the automatic round',
+  nextStep: 'Checking the next part of the objective',
+  once: 'UI_GOAL_ONCE Verify the one-time goal',
   summary: 'Updated objective verified',
   saved: savedGoal
 }
@@ -224,16 +226,52 @@ const fixture = createServer(async (req, res) => {
         const timer = setTimeout(() => callTool('ui-thinking-read', 'read', { path: 'note.txt' }), 3000)
         res.once('close', () => clearTimeout(timer))
       }
+    } else if (userHistory.includes(goalFixture.once)) {
+      const results = payload.messages.filter(message => message.role === 'tool')
+      const method = { name: 'Check the note header', check: 'The first line matches the document' }
+      if (!results.length) callTool('ui-once-source', 'read', { path: 'note.txt' })
+      else if (results.length === 1) {
+        callTool('ui-once-pending', 'desktop_goal_finish', {
+          status: 'progress', summary: 'Found the header', method: { ...method, outcome: 'pending' }
+        })
+      } else if (results.length === 2) {
+        assert.equal(userHistory.split('Verify the pending method').length - 1, 1)
+        assert.ok(userHistory.includes(method.check), 'The verification lost its success criterion')
+        callTool('ui-once-check', 'read', { path: 'note.txt', limit: 1 })
+      } else {
+        assert.equal(results.length, 3, 'One-time completion requested another round')
+        callTool('ui-once-goal', 'desktop_goal_finish', {
+          status: 'complete', summary: goalFixture.summary, method: { ...method, outcome: 'effective' }
+        })
+      }
     } else if (userHistory.includes(goalFixture.original)) {
       const finished = payload.messages.some((message) => message.role === 'tool' && JSON.stringify(message.content).includes(goalFixture.summary))
       if (finished) {
-        finish('Goal complete')
+        assert.ok(userHistory.includes('Goal records: ') && userHistory.includes('Inspect the remaining branch'),
+          'The next request lost the progress record or the unresolved issue')
+        const repeated = payload.messages.some((message) =>
+          message.role === 'tool' && JSON.stringify(message.content).includes('No new result verified.'))
+        const third = 'The second branch still needs verification.'
+        if (!repeated) callTool('ui-repeat-goal', 'desktop_goal_finish', { status: 'complete', summary: goalFixture.summary })
+        else if (!payload.messages.some(m => m.role === 'assistant' && JSON.stringify(m.content).includes(third))) {
+          assert.equal(userHistory.split('Progress has stalled').length - 1, 1, 'A repeat after an empty round needs one diagnosis')
+          assert.ok(!userHistory.includes('Goal review for this round'), 'Editing or pausing advanced the review')
+          finish(third)
+        } else {
+          assert.equal(userHistory.split('Progress has stalled').length - 1, 1, 'Review or resume lost the stall diagnosis')
+          assert.equal(userHistory.split('Goal review for this round').length - 1, 1, 'Expected one review after three rounds')
+          assert.ok(userHistory.includes('Goal: ' + goalFixture.revised), 'The review lost the revised goal')
+          holdResponse(goalFixture.nextStep, 20_000)
+        }
       } else if (userHistory.includes('Goal Mode is still active.')) {
         assert.ok(userHistory.includes('Goal: ' + goalFixture.revised), 'The automatic round used a stale objective')
         holdResponse(goalFixture.automatic, 20_000)
       } else if (userHistory.includes('Continue toward the active goal.')) {
         assert.ok(userHistory.includes('Goal: ' + goalFixture.revised), 'The resumed round used a stale objective')
-        callTool('ui-finish-goal', 'desktop_goal_finish', { status: 'complete', summary: goalFixture.summary })
+        callTool('ui-finish-goal', 'desktop_goal_finish', {
+          status: 'progress', summary: goalFixture.summary, remaining: ['Inspect the remaining branch'],
+          next: 'Check the uncovered case', verify: 'Both branches pass'
+        })
       } else {
         assert.ok(userHistory.includes('Goal: ' + goalFixture.original), 'The first request omitted the goal')
         holdResponse(goalFixture.started, 5_000)
@@ -802,7 +840,7 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     await store.getState().newChat()
 
     const goalButton = (title) => document.querySelector(`.goal-bar__actions button[title="${title}"]`)
-    const goalReplyIncludes = (text) => store.getState().items.some((item) =>
+    const goalReplyIncludes = (text, start = 0) => store.getState().items.slice(start).some((item) =>
       item.kind === 'assistant' && item.blocks.some((block) => block.type === 'text' && block.text.includes(text))
     )
     // The mode chip only exists while a task mode is on, so it must grow to the
@@ -907,6 +945,25 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
       'The paused bar lost the duration of the round it stopped')
     await until(() => goalButton('Resume') && !goalButton('Resume').disabled, 'Resume stayed disabled after pause')
     goalButton('Resume').click()
+    await until(() => goalReplyIncludes(goalFixture.nextStep), 'A milestone stopped the continuous goal')
+    check(store.getState().isStreaming && goalButton('Pause') && !document.querySelector('.goal-done'),
+      'A model report ended the goal before the user did')
+    check(store.getState().items.some((item) => item.kind === 'tool' && item.toolName === 'desktop_goal_finish' &&
+      item.details?.status === 'unchanged'), 'A repeated completion was counted as a new milestone')
+    // Exercise both stop paths inside the next request. A previous copy of
+    // the same response must not count as evidence that Resume reached Pi.
+    for (const stop of ['message', 'button']) {
+      if (stop === 'message') await store.getState().send('停', [])
+      else (await until(() => document.querySelector('button.composer__send--stop'), 'Missing Stop button')).click()
+      await until(() => !store.getState().isStreaming && document.querySelector('.goal-bar[data-status="paused"]'),
+        `The ${stop} did not pause the continuous goal`)
+      check(!store.getState().items.some((item) => item.kind === 'user' && item.pending), 'Stop left a pending prompt')
+      const start = store.getState().items.length
+      await store.getState().send('/goal resume', [])
+      await until(() => store.getState().isStreaming && goalReplyIncludes(goalFixture.nextStep, start),
+        `The goal did not resume after stopping via ${stop}`)
+    }
+    await store.getState().runTaskCommand('/desktop-goal complete ' + goalFixture.summary)
     // A finished goal leaves the composer for the end of the transcript: the
     // bar was a header for work that is over, so the closing row carries the
     // objective — one line, and nothing else printed under it.
@@ -1012,6 +1069,13 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     passed.push('a running goal can be deleted: the turn finishes, the bar is gone and no round follows')
 
     await store.getState().newChat()
+    await store.getState().send('/goal --once ' + goalFixture.once, [])
+    await until(() => !store.getState().isStreaming &&
+      document.querySelector('.goal-done__objective')?.textContent === goalFixture.once,
+      'A one-time goal did not finish automatically')
+    passed.push('one-time goals end on completion through the composer')
+
+    await store.getState().newChat()
     await store.getState().send(thinkingFixture.prompt, [])
     // A stretch with no prose keeps one thought row in front of its one tool
     // group: the rounds between the two thoughts are silent, so the thoughts
@@ -1060,6 +1124,23 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     check(
       (thinkingRows()[0].compareDocumentPosition(thinkingTool) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
       'The thought row did not stay in front of the work it belongs to'
+    )
+    // The thought row and the tool row beside it share one 16px glyph slot
+    // and one label column; a bare Brain svg without that slot drifted both
+    // columns two pixels left of the command row.
+    const thoughtHead = thinkingRows()[0].querySelector('.thinking__head')
+    const processHead = thinkingTool.querySelector('.process__head')
+    const thoughtIcon = thoughtHead?.querySelector('.thinking__icon')?.getBoundingClientRect()
+    const processIcon = processHead?.querySelector('.process__icon')?.getBoundingClientRect()
+    const thoughtLabel = thoughtHead?.querySelector('.thinking__title')?.getBoundingClientRect()
+    const processLabel = processHead?.querySelector('.process__label')?.getBoundingClientRect()
+    check(
+      Boolean(thoughtIcon && processIcon && thoughtLabel && processLabel) &&
+        Math.abs(
+          (thoughtIcon.left + thoughtIcon.width / 2) - (processIcon.left + processIcon.width / 2)
+        ) <= 0.5 &&
+        Math.abs(thoughtLabel.left - processLabel.left) <= 0.5,
+      'The thought row and the tool row do not share their icon centre and label column'
     )
     // Blank lines inside one thought are paragraph steps: the gap between them
     // is the paragraph spacing, not the blank line a pre-wrapped "\n\n" used to
@@ -3549,13 +3630,14 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   const startTools = [...document.querySelectorAll('.tool-start .tool-menu__card')]
     .map((node) => node.dataset.tool)
   check(
-    ['side-chat', 'context', 'files', 'browser', 'terminal', 'changes', 'review', 'swarm', 'images', 'canvas']
+    ['side-chat', 'context', 'files', 'browser', 'terminal', 'changes', 'review', 'swarm', 'canvas']
       .every((tool) => startTools.includes(tool)),
     'The start page does not list every page'
   )
   // The Subagents page retired: a child opens in the conversation area now, so
   // the start page must not offer a page that no longer exists.
   check(!startTools.includes('subagents'), 'The removed Subagents page is still on the start page')
+  check(!startTools.includes('images'), 'The removed Images page is still on the start page')
   const filesCard = [...document.querySelectorAll('.tool-start .tool-menu__card')].find((node) => node.textContent?.includes('Files'))
   check(filesCard, 'The start page has no Files entry')
   check(
@@ -3563,8 +3645,8 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     'The start page has no Review entry, so the review page has no door'
   )
   check(
-    [...document.querySelectorAll('.tool-start .tool-menu__card')].some((node) => node.textContent?.includes('Images')),
-    'The start page has no Images entry'
+    Boolean(document.querySelector('.tool-start .tool-menu__card[data-tool="canvas"]')),
+    'The start page has no Canvas entry'
   )
   filesCard.click()
   await until(() => document.querySelector('.file-workspace'), 'Files page did not render')
@@ -3746,76 +3828,42 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   passed.push('the maximized panel keeps its own escape routes on top of it')
   passed.push('the workspace panel uses MCode page tabs, start page, maximize and the file split view')
 
-  // The docked panel is narrow, and the labelled "reveal in the file manager"
-  // button wrapped its text to three lines. The action is an icon now, so the
-  // tooltip has to carry the explanation and the row has to stay one line.
-  await openToolPage('images', 'Images')
-  const meta = await until(() => document.querySelector('.image-viewer__meta'), 'The Images page did not list the project picture')
-  const reveal = meta.querySelector('button')
-  check(reveal, 'The Images meta line has no reveal control')
-  check(!reveal.textContent?.trim(), `The reveal control still carries a label: ${reveal.textContent?.trim()}`)
-  check(Boolean(reveal.title), 'The reveal control has no tooltip to explain the icon')
-  check(meta.getBoundingClientRect().height < 48, `The picture's meta line wrapped: ${meta.getBoundingClientRect().height}px`)
-  // The strip is one listbox Tab stop with arrow navigation.
-  const imageThumbs = [...document.querySelectorAll('.image-viewer__thumb')]
-  check(imageThumbs.length >= 2, 'The Images page listed fewer than two pictures')
+  // The retired Images page left Canvas as the one picture surface. Opening a
+  // picture through the inspector request (the artifact/deliverable door) lands
+  // in Canvas with that picture imported.
+  await openToolPage('canvas', 'Canvas')
+  await until(() => document.querySelector('.image-canvas'), 'The Canvas page did not open')
+  window.dispatchEvent(new CustomEvent('pi:open-inspector', {
+    detail: { tab: 'canvas', image: `${workspace}/shot.png` }
+  }))
+  const canvasItems = () => document.querySelectorAll('.image-canvas [data-picture]').length
+  await until(() => canvasItems() === 1, 'Opening a picture did not import it into the Canvas')
+  const imageThumbs = await until(() => {
+    const thumbs = [...document.querySelectorAll('.image-canvas .image-viewer__thumb')]
+    return thumbs.length >= 2 ? thumbs : null
+  }, 'The Canvas picture strip listed fewer than two pictures')
   check(
     imageThumbs.filter((thumb) => thumb.tabIndex === 0).length === 1,
-    'The image strip has more than one Tab stop'
+    'The Canvas picture strip has more than one Tab stop'
   )
-  // The strip is a listbox and each picture is an option that says whether it
-  // is the selected one; screen readers announce the selection from here.
-  const imageStrip = document.querySelector('.image-viewer__strip')
+  const imageStrip = document.querySelector('.image-canvas .image-viewer__strip')
   check(
-    imageStrip?.getAttribute('role') === 'listbox' && Boolean(imageStrip.getAttribute('aria-label')),
-    'The picture strip is not a named listbox'
+    imageStrip?.getAttribute('role') === 'group' &&
+      (imageStrip.getAttribute('aria-label') ?? '').includes('Add to canvas'),
+    'The Canvas picture strip is not a named Add-to-canvas group'
   )
-  check(
-    imageThumbs.every(
-      (thumb) => thumb.getAttribute('role') === 'option' && thumb.hasAttribute('aria-selected')
-    ),
-    'A picture is not an option that says whether it is selected'
-  )
+  const brokenThumb = imageThumbs.find((thumb) => thumb.title?.includes('broken.png'))
+  check(Boolean(brokenThumb), 'The Canvas picture strip did not list the broken fixture')
+  // The strip is one keyboard column: arrows move focus and the roving Tab stop.
   const activeThumbIndex = imageThumbs.findIndex((thumb) => thumb.tabIndex === 0)
   const nextIndex = activeThumbIndex + 1 < imageThumbs.length ? activeThumbIndex + 1 : activeThumbIndex - 1
   const activeThumb = imageThumbs[activeThumbIndex]
   const nextThumb = imageThumbs[nextIndex]
   const forward = nextIndex > activeThumbIndex ? 'ArrowRight' : 'ArrowLeft'
-  const backward = forward === 'ArrowRight' ? 'ArrowLeft' : 'ArrowRight'
   activeThumb.focus()
   activeThumb.dispatchEvent(new KeyboardEvent('keydown', { key: forward, bubbles: true }))
   await until(() => document.activeElement === nextThumb, 'The arrows did not move to the next picture')
-  await until(
-    () => nextThumb.getAttribute('aria-selected') === 'true',
-    'The arrows did not select the next picture'
-  )
-  nextThumb.dispatchEvent(new KeyboardEvent('keydown', { key: backward, bubbles: true }))
-  await until(() => document.activeElement === activeThumb, 'The arrows did not return to the previous picture')
-  passed.push('the image strip walks with the arrow keys')
-  // A picture that cannot be decoded offers a retry instead of a dead end.
-  const brokenThumb = [...document.querySelectorAll('.image-viewer__thumb')]
-    .find((thumb) => thumb.title?.includes('broken.png'))
-  check(Boolean(brokenThumb), 'The Images page did not list the broken fixture')
-  brokenThumb.click()
-  const imageRetry = await until(
-    () => [...document.querySelectorAll('.image-viewer__empty .btn')]
-      .find((button) => button.textContent?.includes('Try again')),
-    'A picture that cannot be read did not offer a retry'
-  )
-  check(Boolean(imageRetry), 'The picture retry has no label')
-  passed.push('a picture that cannot be read offers a retry')
-  passed.push('the image viewer reveals a picture with a tooltip-only icon')
-
-  const viewerPicture = imageThumbs.find((thumb) => thumb.title?.endsWith('shot.png'))
-  check(viewerPicture, 'The project picture is missing')
-  viewerPicture.click()
-  const addPicture = await until(
-    () => document.querySelector('.image-viewer button[aria-label="Add to canvas"]:enabled'),
-    'The viewer did not enable Add to canvas'
-  )
-  addPicture.click()
-  const canvasItems = () => document.querySelectorAll('.image-canvas [data-picture]').length
-  await until(() => canvasItems() === 1, 'The viewer did not add its picture to the canvas')
+  passed.push('the canvas picture strip walks with the arrow keys')
   const secondPicture = await until(
     () => [...document.querySelectorAll('.image-canvas .image-viewer__thumb')]
       .find((thumb) => thumb.title?.endsWith('shot-two.png')),
@@ -3865,16 +3913,14 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
   canvasReview.querySelector('button[aria-label="Close"]').click()
   await until(() => !document.querySelector('.canvas-send'), 'The selection preview did not close')
   document.querySelector('.tool-panel__tab[data-active] + .tool-panel__tab-close')?.click()
-  await until(() => document.querySelector('.image-viewer'), 'Closing the canvas did not return to Images')
+  await until(() => !document.querySelector('.image-canvas'), 'Closing the Canvas did not close it')
   passed.push('the canvas adds pictures, text, comments and files and supports undo and redo')
 
-  // The Images page is a panel page now, and a panel page owns the content row:
-  // it sets the store's desk page, which hides the conversation and its task
-  // rail behind it. Return to the conversation the way the app itself does when
-  // a prompt is sent or another chat is opened.
+  // Return to the conversation the way the app itself does when a prompt is
+  // sent or another chat is opened.
   document.querySelector('.tool-panel__tab[data-active] + .tool-panel__tab-close')?.click()
   if (store.getState().deskPage) store.setState({ deskPage: null })
-  await until(() => !document.querySelector('.image-viewer'), 'The Images page did not close')
+  await until(() => !visibleToolPanel(), 'Closing the panel pages did not return to the conversation')
 
   // The jump controls float centred on the composer's own axis, directly above
   // the box. They are placed by `.scroll-jumps`, and a stray `}` in the
@@ -5514,21 +5560,7 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     openFromFiles.textContent?.includes('Open project'),
     'The file page empty action has no label'
   )
-  await openToolPage('images', 'Images')
-  const openFromImages = await until(
-    () => document.querySelector('.image-viewer__empty .btn'),
-    'The images page lost its open-project action'
-  )
-  check(
-    openFromImages.textContent?.includes('Open project'),
-    'The images page empty action has no label'
-  )
   store.setState({ workspace: savedWorkspace })
-  await until(
-    () => ![...document.querySelectorAll('.image-viewer__empty .btn')]
-      .some((button) => button.textContent?.includes('Open project')),
-    'Restoring the workspace left the no-project state on the images page'
-  )
   passed.push('empty pages offer the action that fills them')
 
   // The first-run project list offers the way to its first project. The whole
@@ -5599,17 +5631,17 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
     card.click()
     await pause(80)
   }
-  await openPage('Images')
+  await openPage('Canvas')
   await openPage('Files')
   const pageShell = (label) => [...document.querySelectorAll('.tool-panel__tab-shell')].find(
     (shell) => shell.querySelector('.tool-panel__tab-label')?.textContent?.includes(label)
   )
-  check(pageShell('Images') && pageShell('Files'), 'The two page tabs are not both in the strip')
+  check(pageShell('Canvas') && pageShell('Files'), 'The two page tabs are not both in the strip')
   // The close button of a background page is its own Tab stop: it goes away
   // with the tab, so the tab that takes its place has to take the keyboard.
   const tabButtonsBefore = [...document.querySelectorAll('.tool-panel__tab')]
-  const backgroundIndex = tabButtonsBefore.indexOf(pageShell('Images').querySelector('.tool-panel__tab'))
-  const backgroundClose = pageShell('Images').querySelector('.tool-panel__tab-close')
+  const backgroundIndex = tabButtonsBefore.indexOf(pageShell('Canvas').querySelector('.tool-panel__tab'))
+  const backgroundClose = pageShell('Canvas').querySelector('.tool-panel__tab-close')
   backgroundClose.focus()
   backgroundClose.click()
   const landedTab = await until(() => {
@@ -6092,10 +6124,12 @@ try {
   const match = /\[pi-desktop\] eval result: (.+)/.exec(stdout)
   assert.ok(match, `Renderer regressions failed:\n${stdout}\n${stderr}\nRequests: ${JSON.stringify(requests)}`)
   const passed = JSON.parse(match[1])
-  if (passed.length !== (process.platform === 'win32' ? 98 : 92)) {
+  if (passed.length !== (process.platform === 'win32' ? 97 : 91)) {
     console.log(`PASSED_COUNT ${passed.length} ${JSON.stringify(passed)}`)
   }
-  // 98 on Windows / 92 elsewhere, including the canvas import and history check.
+  // 97 on Windows / 91 elsewhere, including the one-time goal check.
+  // The Images page retired in favour of Canvas: its strip-walk and retry
+  // checks are gone and Canvas keeps the picture-strip keyboard walk.
   // The Subagents page retired from the side panel
   // (a child now opens in the conversation area), so the catalog check it carried
   // is gone and the remaining rail checks above are the same ones. The composer
@@ -6112,7 +6146,7 @@ try {
   // split is the bar's last control, with the document's preview toggle.
   // Windows adds the seven terminal checks, which the ConPTY-only block below
   // runs (`process.platform` is not available in the renderer).
-  assert.equal(passed.length, process.platform === 'win32' ? 98 : 92)
+  assert.equal(passed.length, process.platform === 'win32' ? 97 : 91)
   assert.deepEqual(questionRequests, { normal: 2, plan: 2, cancel: 1, custom: 2 })
   assert.equal(existsSync(path.join(workspace, questionFixture.prematureFile)), false, 'Pi wrote a file from the question batch')
   assert.deepEqual(planRequests, { original: 1, revision: 1, implementation: 2 })

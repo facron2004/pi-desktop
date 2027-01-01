@@ -1,17 +1,20 @@
 /**
  * Marketplace domain types.
  *
- * An entry is one package published to Pi's official catalog: the packages
- * tagged `pi-package` on npm, which `pi.dev/packages` displays. The desk page
- * reads an npm-derived index of that keyword; older snapshots could also come
- * from a GitHub topic search, so the source is explicit on the snapshot.
+ * An entry is one package on the official shelf: either a package this build
+ * ships, or an upstream package the shelf curates. Older rows could also come
+ * from Pi's community index or a GitHub topic search, so the source stays
+ * explicit on the entry.
  */
 export type MarketplaceKind = 'plugin' | 'skill' | 'theme' | 'prompt'
 
 export type MarketplaceSort = 'downloads' | 'stars' | 'updated' | 'name'
 
-/** `local` is a package this build ships in `plugins/`, not a catalog entry. */
-export type MarketplaceEntrySource = 'pi' | 'github' | 'local'
+/**
+ * `local` ships in `plugins/`. `official` is an upstream package this shelf
+ * curates. `pi` and `github` remain for the old community index and snapshot.
+ */
+export type MarketplaceEntrySource = 'pi' | 'github' | 'local' | 'official'
 
 /**
  * How an installed package is finished: a credential the CLI owns, or an MCP
@@ -101,6 +104,13 @@ export interface MarketplaceEntry {
   /** The catalog page for this package. */
   url: string
   description: string
+  /**
+   * Chinese card line, when the shelf wrote one.
+   *
+   * `description` stays English so the other language still has a sentence.
+   * The card picks this when the UI is Chinese.
+   */
+  annotation?: string
   stars: number
   forks: number
   language: string | null

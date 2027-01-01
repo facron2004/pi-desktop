@@ -1060,18 +1060,28 @@
 
 .marketplace-hero {
   display: flex;
+  flex: none;
+  flex-direction: row;
+  align-items: center;
   justify-content: center;
+  width: 100%;
+  height: auto;
   padding: var(--sp-2) 0 var(--sp-1);
 }
 
 .marketplace-hero .marketplace-search {
-  /* `.settings-search` grows as a flex item; the shop's search is a fixed,
-     centred field rather than a bar across the page. */
-  flex: 0 1 560px;
+  /* A fixed bar. Never grow on the cross axis: a tall box with a full radius
+     is the circle that replaced this field. */
+  flex: none;
+  align-self: center;
   width: min(560px, 100%);
-  max-width: none;
+  max-width: 560px;
   height: 40px;
-  border-radius: var(--r-full);
+  min-height: 0;
+  max-height: 40px;
+  aspect-ratio: auto;
+  border-radius: var(--r-sm);
+  overflow: hidden;
 }
 
 .marketplace-hero .marketplace-search input {

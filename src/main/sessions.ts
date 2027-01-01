@@ -146,6 +146,16 @@ const LF = 0x0a
 const CR = 0x0d
 const CHUNK_SIZE = 64 * 1024
 /**
+ * Read size for session JSONL scans.
+ *
+ * 64 KB kept a large record split across many reads: every piece of a line that
+ * crossed a boundary was held and then copied again by `Buffer.concat`, and each
+ * piece was decoded on its own. Real conversations store tool results of about
+ * 1 MB per line, so a 2 MB read keeps most records inside one buffer. The bytes
+ * and the line boundaries are the same; only the number of reads changes.
+ */
+const JSONL_READ_CHUNK_SIZE = 2 * 1024 * 1024
+/**
  * What the kept conversation metadata may cost.
  *
  * The bound is bytes, not entries. A listing walks every conversation, so a
@@ -1642,13 +1652,42 @@ export async function* readJsonlLines(
  * is still read asynchronously, and returning `false` from `onRecord` stops
  * immediately.
  */
+const TOOL_RESULT_MARKER = Buffer.from('"message":{"role":"toolResult"')
+
+/**
+ * A tool result's metadata scan keeps only the record's type, id, parent and
+ * timestamp, all of which sit in the ASCII header before the role. Decoding the
+ * (often ~1 MB) output as UTF-8 and then dropping it is wasted work, and a
+ * latin1 decode is a straight byte copy. JSON syntax is ASCII, so the latin1
+ * text parses or fails exactly like the UTF-8 text; only the discarded output
+ * differs. A header with a non-ASCII byte or a backslash escape keeps UTF-8.
+ */
+function decodeMetadataLine(lineBuf: Buffer, cheapToolResults: boolean): string {
+  if (cheapToolResults && lineBuf.length > 4096) {
+    const marker = lineBuf.subarray(0, 512).indexOf(TOOL_RESULT_MARKER)
+    if (marker > 0) {
+      let ascii = true
+      for (let i = 0; i < marker; i += 1) {
+        const byte = lineBuf[i]!
+        if (byte >= 0x80 || byte === 0x5c) {
+          ascii = false
+          break
+        }
+      }
+      if (ascii) return lineBuf.toString('latin1')
+    }
+  }
+  return lineBuf.toString('utf8')
+}
+
 async function forEachJsonlRecord(
   file: string,
   maxBytes: number,
   startOffset: number,
   skipPartialFirst: boolean,
   handle: FileHandle | undefined,
-  onRecord: (line: string, startOffset: number, endOffset: number, terminated: boolean) => boolean | void
+  onRecord: (line: string, startOffset: number, endOffset: number, terminated: boolean) => boolean | void,
+  cheapToolResults = false
 ): Promise<void> {
   const byteLimit = Math.floor(maxBytes)
   if (!Number.isFinite(byteLimit) || byteLimit <= 0) return
@@ -1699,7 +1738,7 @@ async function forEachJsonlRecord(
       if (lineBuf.length > 0 && lineBuf[lineBuf.length - 1] === CR) {
         lineBuf = lineBuf.subarray(0, lineBuf.length - 1)
       }
-      const decoded = lineBuf.toString('utf8')
+      const decoded = decodeMetadataLine(lineBuf, cheapToolResults)
       const line = recordStart === 0 && decoded.charCodeAt(0) === 0xfeff ? decoded.slice(1) : decoded
       if (onRecord(line, recordStart, recordEnd, true) === false) {
         stopped = true
@@ -1715,7 +1754,7 @@ async function forEachJsonlRecord(
     if (handle) {
       let position = startOffset
       let remaining = byteLimit
-      const readBuf = Buffer.allocUnsafe(Math.min(CHUNK_SIZE, remaining))
+      const readBuf = Buffer.allocUnsafe(Math.min(JSONL_READ_CHUNK_SIZE, remaining))
       while (remaining > 0) {
         const toRead = Math.min(readBuf.length, remaining)
         const { bytesRead } = await handle.read(readBuf, 0, toRead, position)
@@ -1726,7 +1765,7 @@ async function forEachJsonlRecord(
       }
     } else {
       const options = {
-        highWaterMark: CHUNK_SIZE,
+        highWaterMark: JSONL_READ_CHUNK_SIZE,
         ...(startOffset > 0 ? { start: startOffset } : {}),
         end: startOffset + byteLimit - 1
       }
@@ -1745,7 +1784,7 @@ async function forEachJsonlRecord(
       if (finalLine.length > 0 && finalLine[finalLine.length - 1] === CR) {
         finalLine = finalLine.subarray(0, finalLine.length - 1)
       }
-      const decoded = finalLine.toString('utf8')
+      const decoded = decodeMetadataLine(finalLine, cheapToolResults)
       const line = bufferStartOffset === 0 && decoded.charCodeAt(0) === 0xfeff ? decoded.slice(1) : decoded
       onRecord(line, bufferStartOffset, bufferStartOffset + pendingLength, false)
     }
@@ -1762,9 +1801,18 @@ async function forEachJsonlLine(
   startOffset: number,
   skipPartialFirst: boolean,
   handle: FileHandle | undefined,
-  onLine: (line: string) => boolean | void
+  onLine: (line: string) => boolean | void,
+  cheapToolResults = false
 ): Promise<void> {
-  await forEachJsonlRecord(file, maxBytes, startOffset, skipPartialFirst, handle, (line) => onLine(line))
+  await forEachJsonlRecord(
+    file,
+    maxBytes,
+    startOffset,
+    skipPartialFirst,
+    handle,
+    (line) => onLine(line),
+    cheapToolResults
+  )
 }
 
 interface JsonlRecord {
@@ -1788,7 +1836,7 @@ async function* readJsonlRecords(
   let chunks: AsyncIterable<Buffer | string>
   try {
     const options = {
-      highWaterMark: CHUNK_SIZE,
+      highWaterMark: JSONL_READ_CHUNK_SIZE,
       ...(startOffset > 0 ? { start: startOffset } : {}),
       end: startOffset + byteLimit - 1
     }
@@ -1894,7 +1942,7 @@ async function* readHandleChunks(
   let position = startOffset
   let remaining = byteLimit
   while (remaining > 0) {
-    const buffer = Buffer.allocUnsafe(Math.min(CHUNK_SIZE, remaining))
+    const buffer = Buffer.allocUnsafe(Math.min(JSONL_READ_CHUNK_SIZE, remaining))
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, position)
     if (bytesRead === 0) return
     position += bytesRead
@@ -4169,7 +4217,7 @@ export async function parseSession(
       }
     }
     entries.push(slim)
-  })
+  }, !cacheMessages)
 
   const sessionHeader = header as SessionHeader | null
   if (!sessionHeader) return null

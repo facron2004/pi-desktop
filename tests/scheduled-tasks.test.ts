@@ -10,6 +10,7 @@ import test from 'node:test'
 import { app } from 'electron'
 import type { PiState, ScheduledTask, ScheduledTaskSchedule } from '@shared/types'
 import { ScheduledTaskService } from '../src/main/scheduled-tasks'
+import { listAvailableModelSpecs } from '../src/main/model-availability'
 import { properLockfile } from '../src/main/proper-lockfile'
 import type { SettingsStore } from '../src/main/settings'
 import { PiRuntime } from '../src/main/pi/runtime'
@@ -34,6 +35,8 @@ class FakeSupervisor extends EventEmitter {
     this.lastEnsure = options
     return { ok: true }
   }
+
+  async stop(): Promise<void> {}
 
   async request<T>(_key: string, command: string): Promise<T> {
     return (command === 'prompt' ? { disposition: 'started' } : {}) as T
@@ -1487,6 +1490,249 @@ test('a scheduled task runs with its pinned model and reasoning effort', async (
     service.dispose()
     rmSync(userData, { recursive: true, force: true })
   }
+})
+
+test('a scheduled task pinned to a removed model follows the app default', async () => {
+  const userData = mkdtempSync(path.join(tmpdir(), 'pi-scheduled-task-removed-model-'))
+  const supervisor = new FakeSupervisor()
+  const settings = {
+    get: () => ({
+      workspaces: [{ id: 'project', path: userData }],
+      model: 'app/default',
+      thinkingLevel: 'low'
+    })
+  } as unknown as SettingsStore
+  const service = new ScheduledTaskService({
+    userData,
+    settings,
+    supervisor: supervisor as unknown as SessionSupervisor,
+    customInstructions: () => undefined,
+    availableModels: async () => ['app/default']
+  })
+
+  try {
+    const task = service.create({
+      title: 'Removed model',
+      prompt: 'Do the work',
+      workspaceId: 'project',
+      schedule: { kind: 'daily', time: '23:59' },
+      model: 'provider/removed',
+      thinkingLevel: 'high'
+    })[0]
+    assert.ok(task)
+    assert.equal(task.model, 'provider/removed')
+
+    await service.runNow(task.id)
+    assert.equal(supervisor.lastEnsure?.model, 'app/default')
+    assert.equal(supervisor.lastEnsure?.thinkingLevel, 'high')
+    supervisor.emit('event', {
+      ownerId: supervisor.ownerId,
+      event: { type: 'agent_settled', aborted: false }
+    })
+  } finally {
+    service.dispose()
+    rmSync(userData, { recursive: true, force: true })
+  }
+})
+
+test('a removed pin and a removed default fall back to the first available model', async () => {
+  const userData = mkdtempSync(path.join(tmpdir(), 'pi-scheduled-task-model-unknown-'))
+  const supervisor = new FakeSupervisor()
+  const settings = {
+    get: () => ({
+      workspaces: [{ id: 'project', path: userData }],
+      model: 'app/gone',
+      thinkingLevel: 'medium'
+    })
+  } as unknown as SettingsStore
+  const service = new ScheduledTaskService({
+    userData,
+    settings,
+    supervisor: supervisor as unknown as SessionSupervisor,
+    customInstructions: () => undefined,
+    availableModels: async () => ['other/available']
+  })
+
+  try {
+    const task = service.create({
+      title: 'Both gone',
+      prompt: 'Do the work',
+      workspaceId: 'project',
+      schedule: { kind: 'daily', time: '23:59' },
+      model: 'provider/removed'
+    })[0]
+    assert.ok(task)
+    await service.runNow(task.id)
+    assert.equal(supervisor.lastEnsure?.model, 'other/available')
+    assert.equal(supervisor.lastEnsure?.thinkingLevel, 'medium')
+    supervisor.emit('event', {
+      ownerId: supervisor.ownerId,
+      event: { type: 'agent_settled', aborted: false }
+    })
+  } finally {
+    service.dispose()
+    rmSync(userData, { recursive: true, force: true })
+  }
+})
+
+test('a pinned model that is still available is kept, and an unreadable catalog keeps the pin', async () => {
+  const userData = mkdtempSync(path.join(tmpdir(), 'pi-scheduled-task-model-lookup-'))
+  const supervisor = new FakeSupervisor()
+  const settings = {
+    get: () => ({
+      workspaces: [{ id: 'project', path: userData }],
+      model: 'app/default'
+    })
+  } as unknown as SettingsStore
+  let lookup: () => Promise<readonly string[]> = async () => ['provider/special']
+  const service = new ScheduledTaskService({
+    userData,
+    settings,
+    supervisor: supervisor as unknown as SessionSupervisor,
+    customInstructions: () => undefined,
+    availableModels: () => lookup()
+  })
+
+  try {
+    const task = service.create({
+      title: 'Still there',
+      prompt: 'Do the work',
+      workspaceId: 'project',
+      schedule: { kind: 'daily', time: '23:59' },
+      model: 'provider/special'
+    })[0]
+    assert.ok(task)
+    await service.runNow(task.id)
+    assert.equal(supervisor.lastEnsure?.model, 'provider/special')
+    supervisor.emit('event', {
+      ownerId: supervisor.ownerId,
+      event: { type: 'agent_settled', aborted: false }
+    })
+
+    lookup = async () => {
+      throw new Error('models.json is unreadable')
+    }
+    await service.runNow(task.id)
+    assert.equal(supervisor.lastEnsure?.model, 'provider/special')
+    supervisor.emit('event', {
+      ownerId: supervisor.ownerId,
+      event: { type: 'agent_settled', aborted: false }
+    })
+  } finally {
+    service.dispose()
+    rmSync(userData, { recursive: true, force: true })
+  }
+})
+
+test('stopping a task while its model catalog resolves never launches Pi', async () => {
+  const userData = mkdtempSync(path.join(tmpdir(), 'pi-scheduled-task-model-stop-'))
+  const supervisor = new FakeSupervisor()
+  let release: (models: readonly string[]) => void = () => {}
+  let markStarted: () => void = () => {}
+  const started = new Promise<void>((resolve) => {
+    markStarted = resolve
+  })
+  const service = new ScheduledTaskService({
+    userData,
+    settings: {
+      get: () => ({
+        workspaces: [{ id: 'project', path: userData }],
+        model: 'app/default'
+      })
+    } as unknown as SettingsStore,
+    supervisor: supervisor as unknown as SessionSupervisor,
+    customInstructions: () => undefined,
+    availableModels: () =>
+      new Promise<readonly string[]>((resolve) => {
+        release = resolve
+        markStarted()
+      })
+  })
+
+  try {
+    const task = service.create({
+      title: 'Stop during lookup',
+      prompt: 'Do the work',
+      workspaceId: 'project',
+      schedule: { kind: 'daily', time: '23:59' },
+      model: 'provider/removed'
+    })[0]
+    assert.ok(task)
+    const running = service.runNow(task.id)
+    await started
+    assert.equal(supervisor.ensureCalls, 0)
+    await service.stopRun(task.id)
+    release(['app/default'])
+    await running
+    assert.equal(supervisor.ensureCalls, 0)
+    assert.equal(service.list()[0]?.lastStatus, 'aborted')
+  } finally {
+    service.dispose()
+    rmSync(userData, { recursive: true, force: true })
+  }
+})
+
+test('model availability trusts a configured provider over a stale running catalog', async () => {
+  const requestedKeys: string[] = []
+  const available = await listAvailableModelSpecs({
+    listProfiles: async () => [
+      {
+        id: 'magpie',
+        external: false,
+        models: [
+          { id: 'live' },
+          { id: 'disabled', enabled: false }
+        ]
+      },
+      { id: 'external', external: true, models: [] }
+    ] as never,
+    builtinSpecs: async () => ['builtin/model', 'magpie/shadowed', 'external/from-builtin'],
+    supervisor: {
+      runningKeys: () => ['hot', 'side'],
+      sessionInfo: (key: string) => (key === 'side' ? { role: 'side' } : { role: 'main' }),
+      request: async (key: string) => {
+        requestedKeys.push(key)
+        return {
+          models: [
+            { provider: 'magpie', id: 'removed' },
+            { provider: 'runtime', id: 'fresh' },
+            { provider: 'external', id: 'from-runtime' }
+          ]
+        }
+      }
+    } as never
+  })
+  assert.deepEqual(requestedKeys, ['hot'], 'side-chat runtimes are not the main model catalog')
+  assert.deepEqual(available, [
+    'magpie/live',
+    'runtime/fresh',
+    'external/from-runtime',
+    'builtin/model',
+    'external/from-builtin'
+  ])
+  assert.ok(!available.includes('magpie/removed'), 'a removed model a hot process remembers is gone')
+  assert.ok(!available.includes('magpie/disabled'), 'a disabled model is gone')
+  assert.ok(!available.includes('magpie/shadowed'), 'the bundled catalog cannot revive a configured provider model')
+})
+
+test('the app wires scheduled model availability from the provider catalog', () => {
+  const source = readFileSync(path.resolve(process.cwd(), 'src/main/app-main.ts'), 'utf8')
+  assert.match(source, /availableModels: \(\) => listAvailableModelSpecs\(\{/)
+  assert.match(source, /listProfiles: \(\) => remoteProviderStore\.listAsync\(\)/)
+})
+
+test('a task pinned to a model the app no longer offers says so in its form', () => {
+  const source = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/ScheduledTasksDialog.tsx'),
+    'utf8'
+  )
+  assert.match(source, /const draftModel = draft\?\.model \?\? ''/)
+  assert.match(source, /const modelUnavailable = Boolean\(draftModel\) && !models\.some/)
+  assert.match(source, /`\$\{draftModel\} · \$\{t\('Unavailable'\)\}`/)
+  assert.match(
+    source,
+    /This model is no longer available\. Runs use the app default until you choose another\./
+  )
 })
 
 test('a scheduled task uses its startup choices without overwriting newer Pi defaults', { timeout: 30_000 }, async (t) => {

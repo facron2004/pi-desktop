@@ -28,19 +28,29 @@ export function pullRequestStateLabel(
         : t('open')
 }
 
-/** Shared by the sidebar and the active conversation's task panel. */
-export function useCreatedPullRequests(file: string, cwd?: string, showAll = true) {
+/**
+ * Shared by the sidebar and the active conversation's task panel.
+ *
+ * `revalidate` is bumped when a row's hover card opens: the pages are read
+ * fresh if they have aged out, while a card opened inside the freshness window
+ * joins the prefetch that already ran when the row mounted.
+ */
+export function useCreatedPullRequests(file: string, cwd?: string, revalidate = false) {
   const created = useAppStore((state) => state.createdPullRequests[file])
   const readings = useAppStore((state) => created?.length ? state.createdPullRequestReadings : undefined)
   const folderKey = cwd && created?.some((entry) => !entry.url) ? sessionPullRequestKey(cwd) : undefined
   const branch = useAppStore((state) => folderKey ? state.sessionPullRequests[folderKey] : undefined)
   const refresh = useAppStore((state) => state.refreshCreatedPullRequests)
   useEffect(() => {
-    // An inactive row only paints the newest PR. Ask for the rest on hover.
-    const pages = showAll ? created : created?.slice(-1)
-    const urls = pages?.flatMap((entry) => entry.url ? [entry.url] : []) ?? []
+    // Read every page the conversation opened, newest first so the row's own
+    // mark and the top of the hover card fill before the rest. Asking only for
+    // the newest left the first open of a multi-PR card showing one full row
+    // and a stack of bare repository links until every page had been probed.
+    const urls = created
+      ? [...created].reverse().flatMap((entry) => entry.url ? [entry.url] : [])
+      : []
     if (urls.length) void refresh(urls)
-  }, [created, refresh, showAll])
+  }, [created, refresh, revalidate])
   return useMemo(() => created && readings
     ? createdPullRequestViews(created, readings, branch)
     : [], [created, readings, branch])

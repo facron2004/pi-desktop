@@ -2183,6 +2183,16 @@ test('Thread keys the live summary to the turn that owns the run, not to the las
     threadSource,
     /const liveRunSummaryInTurn =\s*isLiveRunSummary\(run\) && visibleTurns\.length > 0 && runWorksInTurn\(run, visibleTurns\[visibleTurns\.length - 1\]\)/
   )
+  // A manual compaction on a settled conversation keeps `run.settled` true
+  // while `run.compaction` is set: the turn-owned status row renders, so the
+  // standalone row below the transcript must stand down or the same
+  // "Compacting context…" label is drawn twice.
+  assert.match(
+    threadSource,
+    /const liveStatusInTurn =\s*visibleTurns\.length > 0 && runWorksInTurn\(run, visibleTurns\[visibleTurns\.length - 1\]\)/
+  )
+  assert.match(threadSource, /runOpen && !liveStatusInTurn \? \(\s*<RunStatusRow/)
+  assert.equal(threadSource.includes('!liveRunSummaryInTurn && runOpen'), false)
   assert.match(threadSource, /const runIsThisTurns = runWorksInTurn\(run, turn\)/)
   assert.match(threadSource, /const liveOutcome = isLastTurn && runIsThisTurns && isLiveRunSummary\(run\)/)
   assert.match(threadSource, /const liveTail = isLastTurn && runIsThisTurns && !run\.settled/)

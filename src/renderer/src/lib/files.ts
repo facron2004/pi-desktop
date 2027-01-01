@@ -76,7 +76,7 @@ export function fileTone(name: string): FileTone {
   return language ? 'code' : 'plain'
 }
 
-/** The picture types the Images page can draw, aligned with `IMAGE_MIME` in main. */
+/** The picture types the Canvas and previews can draw, aligned with `IMAGE_MIME` in main. */
 export function isImageName(name: string): boolean {
   return fileTone(name) === 'image'
 }

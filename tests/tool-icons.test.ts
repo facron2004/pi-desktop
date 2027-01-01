@@ -32,6 +32,25 @@ import { summarizeTool, toolRendererOf, toolToneOf } from '../src/renderer/src/l
 
 const read = (file: string) => readFileSync(path.resolve(process.cwd(), file), 'utf8')
 
+test('only a confirmed goal outcome can label the tool row as complete', () => {
+  const call = {
+    kind: 'tool' as const, id: 'g', toolCallId: 'g', toolName: 'desktop_goal_finish',
+    args: { status: 'complete', summary: 'Verified the first change' }, order: 1, timestamp: 0
+  }
+  for (const status of ['proposed', 'running', 'error', 'aborted'] as const) {
+    assert.equal(summarizeTool({ ...call, status }).label, 'Goal')
+  }
+  for (const [status, label] of [['progress', 'Goal progress'], ['complete', 'Goal complete'], ['blocked', 'Goal blocked']]) {
+    const row = summarizeTool({ ...call, status: 'ok', details: { status } })
+    assert.equal(row.label, label)
+    assert.equal(row.detail, call.args.summary)
+  }
+  const unchanged = summarizeTool({ ...call, status: 'ok', details: { status: 'unchanged' } })
+  assert.equal(unchanged.label, 'No new progress')
+  assert.ok(!unchanged.detail)
+  assert.equal(summarizeTool({ ...call, status: 'ok' }).label, 'Goal complete')
+})
+
 test('group headings classify by name without formatting tool arguments', () => {
   for (const [toolName, expected] of Object.entries({
     bash: 'command', powershell: 'command', read: 'read', ls: 'search', write: 'edit',

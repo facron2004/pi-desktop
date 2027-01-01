@@ -40,6 +40,7 @@
   ],
   "pi": {
     "displayName": "Product Manager Suite",
+    "annotation": "免配置 · 一次装上五个产品工具和八个技能：PRD、优先级、路线图、竞品、定价、反馈、指标，以及连接器配方。",
     "icon": "./icon.svg",
     "category": "productivity",
     "extensions": [

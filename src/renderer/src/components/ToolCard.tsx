@@ -560,7 +560,7 @@ function referenceGeneratedImage(
  * The pictures a `generate_image` call produced.
  *
  * The tool already wrote them into the project; this strip reads them through
- * the same verified image bridge as the Images page, so the conversation shows
+ * the same verified image bridge as the Canvas picture strip, so the conversation shows
  * the result without a second copy of the bytes.
  */
 function GeneratedImageStrip({ item, target, standalone = false }: {

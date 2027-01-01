@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
+  getBuiltinModelSpecs,
   getModelThinkingLevels,
   invalidateModelThinkingLevels,
   supportedThinkingLevels
@@ -64,6 +65,13 @@ test('a custom provider uses its own thinkingLevelMap', async () => {
   assert.deepEqual(
     await getModelThinkingLevels('magpie', 'codex/gpt-6.1-terra', { builtinDirectory, modelsFile }),
     ['low', 'medium', 'high', 'xhigh', 'max']
+  )
+})
+
+test('the bundled catalog lists provider/id specs for scheduled-model availability', async () => {
+  assert.deepEqual(
+    (await getBuiltinModelSpecs({ builtinDirectory })).sort(),
+    ['anthropic/claude-off', 'anthropic/claude-x']
   )
 })
 
@@ -137,7 +145,7 @@ test('an unknown model reports no levels instead of guessing', async () => {
   )
 })
 
-test('invalidation re-reads models.json', async () => {
+test('a rewritten models.json is re-read without waiting for the provider editor', async () => {
   writeModels({
     magpie: {
       models: [
@@ -153,11 +161,46 @@ test('invalidation re-reads models.json', async () => {
     'low',
     'high'
   ])
+  // magpie rewrites models.json wholesale while the app runs. The path-keyed
+  // cache kept the old reading (and the old level list) until a provider save
+  // or a restart, which is how a model gained from outside the app showed the
+  // effort card as "Unavailable".
   writeModels({ magpie: { models: [{ id: 'm', reasoning: false }] } })
   assert.deepEqual(await getModelThinkingLevels('magpie', 'm', { builtinDirectory, modelsFile }), [
-    'low',
-    'high'
+    'off'
   ])
   invalidateModelThinkingLevels()
   assert.deepEqual(await getModelThinkingLevels('magpie', 'm', { builtinDirectory, modelsFile }), ['off'])
+})
+
+test('a model added by an external rewrite stops reporting an empty level list', async () => {
+  // The reported card: the choice was painted before the model existed and the
+  // catalogue answered []. That empty answer was cached, so adding the model
+  // to models.json never reached the picker.
+  writeModels({ magpie: { models: [{ id: 'other', reasoning: true }] } })
+  assert.deepEqual(await getModelThinkingLevels('magpie', 'fresh-model', { builtinDirectory, modelsFile }), [])
+  writeModels({
+    magpie: {
+      models: [
+        {
+          id: 'fresh-model',
+          reasoning: true,
+          thinkingLevelMap: {
+            off: null,
+            minimal: null,
+            low: 'low',
+            medium: null,
+            high: 'high',
+            xhigh: null,
+            max: 'max'
+          }
+        }
+      ]
+    }
+  })
+  assert.deepEqual(await getModelThinkingLevels('magpie', 'fresh-model', { builtinDirectory, modelsFile }), [
+    'low',
+    'high',
+    'max'
+  ])
 })

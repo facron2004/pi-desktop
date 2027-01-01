@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import { Download, Sparkles } from 'lucide-react'
+import { Download, FileText, Sparkles } from 'lucide-react'
 import type { PiCliUpgradeProgress } from '@shared/types'
+import { formatBytes } from '../../lib/format'
 import { useT } from '../../lib/i18n'
 import { errorText } from '../../lib/ipc-error'
+import { lazyDoor } from '../../lib/lazy-door'
 import { useAppStore } from '../../store/useAppStore'
 import {
   applyAppUpdate,
@@ -17,7 +19,14 @@ import {
   subscribePiCliUpdate
 } from '../../lib/app-update'
 import { Switch } from '../Switch'
+import { OverlayLoading } from '../OverlayLoading'
 import { SettingsGroup } from './SettingsShared'
+
+// The Markdown renderer belongs to the dialog, not to the whole About page.
+const ReleaseNotesDialog = lazyDoor(
+  () => import('../ReleaseNotesDialog').then((m) => ({ default: m.ReleaseNotesDialog })),
+  <OverlayLoading />
+)
 
 export function AboutSettings({
   checking,
@@ -43,6 +52,7 @@ export function AboutSettings({
   const [appUpdate, setAppUpdate] = useState(() => availableAppUpdate())
   const [appInstall, setAppInstall] = useState(() => appUpdateInstall())
   const [appResultNotice, setAppResultNotice] = useState(() => appUpdateResultNotice())
+  const [notesVersion, setNotesVersion] = useState<string | null>(null)
   // The CLI reading is its own: the app checks the bundled agent on its own
   // schedule, so this row still learns about a newer CLI while automatic app
   // updates are off. A manual check fills the same slot.
@@ -67,12 +77,44 @@ export function AboutSettings({
   const updateReady = currentInstall?.stage === 'ready'
   const updateFailed = currentInstall?.stage === 'error'
   const updateDownloading = currentInstall?.stage === 'downloading'
+  const updateVerifying = currentInstall?.stage === 'verifying'
+  const updatePreparing = currentInstall?.stage === 'preparing'
   const updateInstalling = currentInstall?.stage === 'installing'
-  const updateBusy = updateDownloading || updateInstalling
+  const updateRestarting = updatePreparing || updateInstalling
+  const updateBusy = updateDownloading || updateVerifying || updateRestarting
   const updatePercent = currentInstall ? Math.min(100, Math.max(0, Math.round(currentInstall.percent))) : 0
-  const appUpdateError = updateFailed
-    ? (currentInstall?.error?.trim() || 'Update failed. Please try again.')
+  const updateDone = currentInstall?.transferredBytes
+  const updateTotal = currentInstall?.totalBytes ?? appUpdate?.bytes
+  const updateDetail = updateRestarting
+    ? updateInstalling
+      ? t('Pi Desktop will close and reopen automatically to finish updating.')
+      : t('Closing background tasks and preparing to restart.')
+    : updateVerifying
+      ? t('Verifying the downloaded installer before restart.')
+      : updateDownloading
+        ? updateDone !== undefined && updateTotal
+          ? t('Downloaded {done} of {total}')
+              .replace('{done}', () => formatBytes(updateDone))
+              .replace('{total}', () => formatBytes(updateTotal))
+          : t('Downloading…')
+        : null
+  const updateError = currentInstall?.error?.trim() || ''
+  const appUpdateError = updateError
+    ? updateError
     : (appResultNotice?.kind === 'error' ? appResultNotice.error.trim() : null)
+  const updateActionLabel = updateReady
+    ? t('Restart and install')
+    : !updateSupported
+      ? t('Open download page')
+      : updateInstalling
+        ? t('Restarting to install the update…')
+        : updatePreparing
+          ? t('Preparing to restart and update…')
+          : updateVerifying
+            ? t('Verifying the update…')
+            : updateDownloading
+              ? `${t('Downloading…')} ${updatePercent}%`
+              : t('Download update')
   // A check that could not answer used to be dropped on the floor, which made
   // "the registry never answered" read exactly like "you are up to date" — the
   // reason the CLI update went missing. Say so instead.
@@ -133,20 +175,20 @@ export function AboutSettings({
                   </span>
                   <button
                     type="button"
+                    className="btn btn--sm"
+                    onClick={() => setNotesVersion(appUpdate.latest)}
+                  >
+                    <FileText size={12} />
+                    {t("What's new")}
+                  </button>
+                  <button
+                    type="button"
                     className="btn btn--primary btn--sm"
                     disabled={updateBusy || checking}
                     onClick={() => void handleAppUpdate()}
                   >
                     <Download size={12} />
-                    {updateReady
-                      ? t('Restart and install')
-                      : !updateSupported
-                        ? t('Open download page')
-                        : updateInstalling
-                          ? t('Restarting to install the update…')
-                          : updateDownloading
-                            ? `${t('Downloading…')} ${updatePercent}%`
-                            : t('Download update')}
+                    {updateActionLabel}
                   </button>
                 </>
               ) : null}
@@ -154,22 +196,52 @@ export function AboutSettings({
           </div>
           {appUpdateError ? (
             <div className="settings-about-error" role="alert" title={appUpdateError}>
-              {t(updateFailed ? 'Update failed' : 'Update check failed')}: {t(appUpdateError)}
+              {t(updateFailed || updateError ? 'Update failed' : 'Update check failed')}: {t(appUpdateError)}
             </div>
           ) : null}
-          {updateDownloading || updateInstalling ? (
+          {updateDownloading || updateVerifying || updateRestarting ? (
             <div
               className="settings-upgrade-progress"
-              data-indeterminate={updateInstalling || undefined}
+              data-indeterminate={updateRestarting || undefined}
               role="progressbar"
-              aria-label={t(updateInstalling ? 'Restarting to install the update…' : 'Downloading update…')}
+              aria-label={t(
+                updateRestarting
+                  ? 'Restarting to install the update…'
+                  : updateVerifying
+                    ? 'Verifying the update…'
+                    : 'Downloading update…'
+              )}
               aria-valuemin={0}
               aria-valuemax={100}
-              aria-valuenow={updatePercent}
+              aria-valuenow={updateRestarting ? undefined : updatePercent}
             >
-              <span style={updateInstalling ? undefined : { width: `${updatePercent}%` }} />
+              <span style={updateRestarting ? undefined : { width: `${updatePercent}%` }} />
             </div>
           ) : null}
+          {updateDetail ? (
+            <div className="settings-upgrade-detail" role="status">
+              {updateDetail}
+            </div>
+          ) : null}
+          <div className="settings-item-row settings-about-row">
+            <div className="settings-item-row__info">
+              <span className="settings-item-row__title">{t('Release notes')}</span>
+              <span className="settings-item-row__desc">
+                {t('See what changed in the version you are running.')}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="btn btn--sm"
+              disabled={!info?.version}
+              onClick={() => {
+                if (info?.version) setNotesVersion(info.version)
+              }}
+            >
+              <FileText size={12} />
+              {t('View release notes')}
+            </button>
+          </div>
           <div className="settings-item-row settings-about-row">
             <div className="settings-item-row__info">
               <span className="settings-item-row__title">{t('Built-in service version')}</span>
@@ -239,7 +311,7 @@ export function AboutSettings({
               <span className="settings-item-row__desc">
                 {savingUpdates
                   ? t('Updating…')
-                  : t('Check for new versions in the background and download them; restart here or from the icon beside Settings')}
+                  : t('Check for new versions in the background and download them; restart from the update bar when ready')}
               </span>
             </div>
             <Switch
@@ -252,6 +324,9 @@ export function AboutSettings({
           </div>
         </div>
       </SettingsGroup>
+      {notesVersion ? (
+        <ReleaseNotesDialog version={notesVersion} onClose={() => setNotesVersion(null)} />
+      ) : null}
     </div>
   )
 }

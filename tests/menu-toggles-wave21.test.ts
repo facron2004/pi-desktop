@@ -57,10 +57,9 @@ test('the View menu lists the Review page beside its own chord', () => {
   assert.match(app, /onOpenReview=\{openReview\}/)
 })
 
-test('the View menu also lists the other four pages, with their chords', () => {
+test('the View menu also lists the other three pages, with their chords', () => {
   const menu = read('src/renderer/src/components/AppMenuBar.tsx')
   for (const [label, id, prop] of [
-    ['Images', 'open-images', 'onOpenImages'],
     ['Swarm', 'open-swarm', 'onOpenSwarm'],
     ['Scheduled tasks', 'open-scheduled', 'onOpenScheduledTasks'],
     ['Plugin and skill marketplace', 'open-marketplace', 'onOpenMarketplace']
@@ -70,7 +69,6 @@ test('the View menu also lists the other four pages, with their chords', () => {
   }
 
   const app = read('src/renderer/src/App.tsx')
-  assert.match(app, /onOpenImages=\{openImages\}/)
   assert.match(app, /onOpenSwarm=\{openSwarm\}/)
   assert.match(app, /onOpenScheduledTasks=\{openScheduledTasks\}/)
   assert.match(app, /onOpenMarketplace=\{openMarketplace\}/)

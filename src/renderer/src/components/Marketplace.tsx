@@ -24,10 +24,10 @@ import type { AppLanguage } from '@shared/types'
 import type {
   MarketplaceEntry,
   MarketplaceKind,
-  MarketplacePackageDetails,
-  MarketplaceSnapshot
+  MarketplacePackageDetails
 } from '@shared/marketplace'
 import { formatDownloads, marketplaceCategories, marketplaceEntryKeys } from '@shared/marketplace'
+import { officialMarketplaceEntries } from '@shared/official-catalog'
 import { formatRelativeTime } from '../lib/format'
 import { useT } from '../lib/i18n'
 import { errorText } from '../lib/ipc-error'
@@ -91,13 +91,6 @@ interface ToastState {
   openPath?: string
 }
 
-const EMPTY_SNAPSHOT: MarketplaceSnapshot = {
-  generatedAt: new Date(0).toISOString(),
-  source: 'pi',
-  minStars: 0,
-  entries: []
-}
-
 /**
  * The shop's two sections. Themes and prompt templates are Pi resources too,
  * but this page is a store for things you *install*: a theme or a prompt is a
@@ -123,10 +116,12 @@ const CATEGORY_LABELS: Record<string, string> = {
   office: 'Office',
   social: 'Social',
   productivity: 'Productivity',
-  dev: 'Development'
+  dev: 'Development',
+  'file-search': 'File search',
+  'code-review': 'Code review',
+  workflow: 'Workflow',
+  design: 'Design'
 }
-
-const PAGE_SIZE = 50
 
 /**
  * The "All" chip. `marketplaceCategories` always puts it first and no catalog
@@ -176,16 +171,23 @@ function isInstalledEntry(entry: MarketplaceEntry, installedIds: Set<string>): b
   return marketplaceEntryKeys(entry).some((id) => installedIds.has(id))
 }
 
-/** A local package's searchable text, including what its manifest declares. */
-function localMatches(entry: MarketplaceEntry, needle: string): boolean {
+/** The sentence the card shows: Chinese when the shelf wrote one and the UI is. */
+function blurbOf(entry: MarketplaceEntry, language: AppLanguage): string {
+  return language === 'zh-CN' && entry.annotation ? entry.annotation : entry.description
+}
+
+/** A shelf package's searchable text, including what its manifest declares. */
+function shelfMatches(entry: MarketplaceEntry, needle: string): boolean {
   if (!needle) return true
   const haystack = [
     entry.name,
     entry.description,
+    entry.annotation ?? '',
     entry.author ?? '',
     entry.category,
     entry.cli?.command ?? '',
     ...entry.topics,
+    ...entry.tags,
     ...(entry.declares?.skills ?? []),
     ...(entry.declares?.extensions ?? [])
   ]
@@ -437,13 +439,16 @@ const MarketplaceCard = memo(function MarketplaceCard({
               {t('Official')}
             </span>
           ) : null}
-          {entry.source === 'local' && category ? (
+          {entry.source === 'official' ? (
+            <span className="settings-tag">{t('Curated')}</span>
+          ) : null}
+          {(entry.source === 'local' || entry.source === 'official') && category ? (
             <span className="settings-tag marketplace-card__category">{t(category)}</span>
           ) : null}
         </div>
 
-        <p className="marketplace-card__desc" title={entry.description}>
-          {entry.description || t('No description provided.')}
+        <p className="marketplace-card__desc" title={blurbOf(entry, language)}>
+          {blurbOf(entry, language) || t('No description provided.')}
         </p>
 
         <div className="marketplace-card__meta">
@@ -476,7 +481,7 @@ const MarketplaceCard = memo(function MarketplaceCard({
               {contents}
             </span>
           ) : null}
-          {entry.source === 'local' ? null : entry.source === 'pi' ? (
+          {entry.source === 'local' || entry.source === 'official' ? null : entry.source === 'pi' ? (
             <span className="marketplace-card__stat" title={t('Downloads per month')}>
               <Download size={12} />
               {formatDownloads(entry.downloads ?? 0)}
@@ -594,7 +599,9 @@ function MarketplaceDetailDialog({
   const detailRequest = useRef(0)
 
   const loadDetails = useCallback(async () => {
-    if (!npmPackage) return
+    // A curated card already carries the note this shelf wrote. npm's README
+    // would replace that sentence with the upstream page.
+    if (!npmPackage || entry.source === 'official') return
     const cached = readCachedDetails(npmPackage)
     if (cached) {
       setDetails(cached)
@@ -625,7 +632,7 @@ function MarketplaceDetailDialog({
       if (seq !== detailRequest.current) return
       setDetailsStatus('error')
     }
-  }, [npmPackage])
+  }, [entry.source, npmPackage])
 
   useEffect(() => {
     // Another package is another sheet: nothing the last one read stays here.
@@ -643,10 +650,14 @@ function MarketplaceDetailDialog({
   const license = details?.license ?? entry.license
   const author = details?.author ?? entry.author
   const homepage = details?.homepage ?? ''
+  const registryDescription =
+    entry.source === 'official'
+      ? entry.description
+      : details?.description && details.description.length > entry.description.length
+        ? details.description
+        : entry.description
   const description =
-    details?.description && details.description.length > entry.description.length
-      ? details.description
-      : entry.description
+    language === 'zh-CN' && entry.annotation ? entry.annotation : registryDescription
   const keywords = detailKeywords(details?.keywords ?? [])
   // A local package has no npm document: its declarations and README come from
   // the manifest and the folder the scan read.
@@ -663,7 +674,9 @@ function MarketplaceDetailDialog({
     ...(license ? [{ label: t('License'), value: license }] : []),
     ...(entry.source === 'local'
       ? [{ label: t('Package folder'), value: entry.localPath ?? entry.install }]
-      : entry.source === 'pi'
+      : entry.source === 'official'
+        ? []
+        : entry.source === 'pi'
         ? [{ label: t('Downloads per month'), value: formatDownloads(entry.downloads ?? 0) }]
         : [
             { label: t('Stars'), value: String(entry.stars) },
@@ -720,6 +733,9 @@ function MarketplaceDetailDialog({
                   <span className="settings-tag" data-tone="accent">
                     {t('Official')}
                   </span>
+                ) : null}
+                {entry.source === 'official' ? (
+                  <span className="settings-tag">{t('Curated')}</span>
                 ) : null}
                 <span className="settings-tag">{t(kindLabel)}</span>
                 {entry.category ? (
@@ -969,20 +985,13 @@ export function Marketplace() {
   // "updated 2h ago" readings it is browsing.
   const now = useNow()
   const language = useAppStore((state) => state.settings.language)
-  const [snapshot, setSnapshot] = useState<MarketplaceSnapshot>(EMPTY_SNAPSHOT)
-  const [status, setStatus] = useState<MarketplaceStatus>('loading')
+  const [status, setStatus] = useState<MarketplaceStatus>('ready')
   const [error, setError] = useState('')
   const [refreshing, setRefreshing] = useState(false)
   const [kind, setKind] = useState<MarketplaceKind>('plugin')
   const [query, setQuery] = useState('')
-  // The shop's category row: one chip filters the loaded entries. It is a
-  // local filter (the catalog query has no category parameter), so the chips
-  // are the categories the loaded pages actually carry.
+  // One chip filters the shelf. The categories are the ones the cards carry.
   const [category, setCategory] = useState<string | null>(null)
-  const [page, setPage] = useState(1)
-  const [total, setTotal] = useState(0)
-  const [loadingMore, setLoadingMore] = useState(false)
-  const [appendFailed, setAppendFailed] = useState(false)
   const [installingId, setInstallingId] = useState<string | null>(null)
   const [installProgress, setInstallProgress] = useState('')
   const [installElapsed, setInstallElapsed] = useState(0)
@@ -1005,17 +1014,15 @@ export function Marketplace() {
   // Packages this build ships in `plugins/`. Nothing publishes them to npm, so
   // the catalog cannot list them; they are read from the folder instead.
   const [localEntries, setLocalEntries] = useState<MarketplaceEntry[]>([])
-  // A slow page from the mount must not overwrite a newer search.
+  // A slow refresh must not overwrite a newer one.
   const requestSeq = useRef(0)
-  // The bottom sentinel scrolls into view; a page that failed once is not
-  // retried until the user scrolls away and back.
-  const moreRef = useRef<HTMLDivElement | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
-  const failedAppendPage = useRef(0)
+  const officialEntries = useMemo(() => officialMarketplaceEntries(), [])
 
-  const catalog = window.pi?.marketplace?.piCatalog
-  const canInstall = typeof window.pi?.marketplace?.installNpm === 'function'
-  const canRefresh = typeof catalog === 'function'
+  const canInstall =
+    typeof window.pi?.marketplace?.install === 'function' ||
+    typeof window.pi?.marketplace?.installNpm === 'function'
+  const canRefresh = typeof window.pi?.marketplace?.localPackages === 'function'
   const hasFilters = query.trim().length > 0 || category !== null
 
   const showToast = useCallback(
@@ -1043,89 +1050,34 @@ export function Marketplace() {
     return () => window.clearInterval(timer)
   }, [installingId])
 
-  const loadPage = useCallback(
-    async (nextPage: number, append: boolean, force = false): Promise<'ok' | 'error' | 'stale'> => {
-      if (typeof catalog !== 'function') {
-        setError(t('The marketplace is not available in this build.'))
-        setStatus('error')
-        return 'error'
-      }
-      const seq = ++requestSeq.current
-      if (append) setLoadingMore(true)
-      else {
-        // A search supersedes an append that is still in flight; the footer
-        // must not keep saying "Loading…" once its results are gone.
-        setLoadingMore(false)
-        setStatus('loading')
-        setError('')
-      }
-      try {
-        const result = await catalog({
-          query: query.trim() || undefined,
-          kind,
-          sort: 'downloads',
-          page: nextPage,
-          force: force || undefined
-        })
-        if (seq !== requestSeq.current) return 'stale'
-        setSnapshot((previous) => ({
-          generatedAt: new Date().toISOString(),
-          source: 'pi',
-          minStars: 0,
-          entries: append ? [...previous.entries, ...result.entries] : result.entries,
-          total: result.total,
-          live: true
-        }))
-        setPage(nextPage)
-        setTotal(result.total)
-        setStatus('ready')
-        failedAppendPage.current = 0
-        setAppendFailed(false)
-      } catch (cause) {
-        if (seq !== requestSeq.current) return 'stale'
-        if (append) {
-          failedAppendPage.current = nextPage
-          setAppendFailed(true)
-          showToast(
-            'error',
-            t('Could not load more packages'),
-            truncateOutput(t(describeMarketplaceError(errorMessage(cause))))
-          )
-        } else {
-          setError(describeMarketplaceError(errorMessage(cause)))
-          setStatus('error')
-        }
-        return 'error'
-      } finally {
-        if (append && seq === requestSeq.current) setLoadingMore(false)
-      }
-      return 'ok'
-    },
-    [catalog, kind, query, showToast, t]
-  )
-
-  useEffect(() => {
-    // Typing filters the server-side catalog; wait for a pause instead of
-    // asking for one page per keystroke.
-    const timer = window.setTimeout(() => void loadPage(1, false), query.trim() ? 300 : 0)
-    return () => window.clearTimeout(timer)
-  }, [loadPage, query])
-
-  useEffect(() => {
+  const loadShelf = useCallback(async (): Promise<'ok' | 'error' | 'stale'> => {
     const listFn = window.pi?.marketplace?.localPackages
-    if (typeof listFn !== 'function') return
-    let cancelled = false
-    void listFn()
-      .then((entries) => {
-        if (!cancelled && Array.isArray(entries)) setLocalEntries(entries)
-      })
-      .catch(() => {
-        // A missing plugins folder is an empty shelf, not a page error.
-      })
-    return () => {
-      cancelled = true
+    const seq = ++requestSeq.current
+    if (typeof listFn !== 'function') {
+      if (seq !== requestSeq.current) return 'stale'
+      setStatus('ready')
+      return 'ok'
+    }
+    setError('')
+    try {
+      const entries = await listFn()
+      if (seq !== requestSeq.current) return 'stale'
+      setLocalEntries(Array.isArray(entries) ? entries : [])
+      setStatus('ready')
+      return 'ok'
+    } catch (cause) {
+      if (seq !== requestSeq.current) return 'stale'
+      // The curated cards are already on the page. A failed folder read is a
+      // banner, not an empty shop.
+      setError(describeMarketplaceError(errorMessage(cause)))
+      setStatus('ready')
+      return 'error'
     }
   }, [])
+
+  useEffect(() => {
+    void loadShelf()
+  }, [loadShelf])
 
   useEffect(() => {
     let cancelled = false
@@ -1174,27 +1126,27 @@ export function Marketplace() {
   }, [toast, toastPaused])
 
   const refresh = useCallback(async () => {
-    if (typeof catalog !== 'function') {
+    if (!canRefresh) {
       showToast('error', t('The marketplace is not available in this build.'))
       return
     }
     setRefreshing(true)
     try {
-      const outcome = await loadPage(1, false, true)
+      const outcome = await loadShelf()
       if (outcome === 'ok') showToast('success', t('Marketplace updated'))
       else if (outcome === 'error') showToast('error', t('Could not refresh the marketplace'))
     } finally {
       setRefreshing(false)
     }
-  }, [catalog, loadPage, showToast, t])
+  }, [canRefresh, loadShelf, showToast, t])
 
   const install = useCallback(
     async (entry: MarketplaceEntry) => {
-      // Official catalog entries install through `pi install npm:<package>`;
-      // a local package's id resolves to its npm specifier first, with the
-      // folder this build ships as the offline fallback.
-      const local = entry.source === 'local'
-      const installFn = local
+      // A shipped package and a curated upstream package both install by id.
+      // The main process looks the id up, so the page never sends a command.
+      // The Create dialog's npm door is the one that still sends a package name.
+      const shelf = entry.source === 'local' || entry.source === 'official'
+      const installFn = shelf
         ? window.pi?.marketplace?.install
         : window.pi?.marketplace?.installNpm
       if (typeof installFn !== 'function') {
@@ -1221,7 +1173,7 @@ export function Marketplace() {
         return next
       })
       try {
-        const result = local
+        const result = shelf
           ? await installFn(entry.id, runId)
           : await installFn(entry.npmPackage ?? entry.id, runId)
         if (result.ok) {
@@ -1369,17 +1321,15 @@ export function Marketplace() {
     return ids
   }, [installed, serverInstalled])
 
-  // The local packages lead the shop: they are the ones this reader can use
-  // right now. The server-side query only searches the catalog, so the local
-  // ones are narrowed with the same words here.
+  // Shipped packages lead. Curated upstream packages follow. Search is local:
+  // nothing on this page asks Pi's community index.
   const mergedEntries = useMemo(() => {
     const needle = query.trim().toLowerCase()
-    const local = localEntries.filter((entry) => {
+    return [...localEntries, ...officialEntries].filter((entry) => {
       if (entry.kind !== kind) return false
-      return localMatches(entry, needle)
+      return shelfMatches(entry, needle)
     })
-    return [...local, ...snapshot.entries]
-  }, [localEntries, kind, query, snapshot.entries])
+  }, [localEntries, officialEntries, kind, query])
 
   const visible = useMemo(
     () => (category ? mergedEntries.filter((entry) => entry.category === category) : mergedEntries),
@@ -1391,46 +1341,13 @@ export function Marketplace() {
     [mergedEntries, kind]
   )
 
-  const hasNextPage =
-    status === 'ready' && visible.length > 0 && page * PAGE_SIZE < total
-
-  useEffect(() => {
-    if (!hasNextPage || loadingMore) return
-    const sentinel = moreRef.current
-    if (!sentinel) return
-    // The desk page is the scroll container above this grid.
-    const root = sentinel.closest('.desk-page')
-    const observer = new IntersectionObserver(
-      (records) => {
-        if (!records.some((record) => record.isIntersecting)) return
-        if (failedAppendPage.current === page + 1) return
-        void loadPage(page + 1, true)
-      },
-      // Start fetching before the sentinel is actually visible so the grid
-      // rarely shows a gap while the next page is in flight.
-      { root: root instanceof HTMLElement ? root : null, rootMargin: '480px 0px' }
-    )
-    observer.observe(sentinel)
-    return () => observer.disconnect()
-  }, [hasNextPage, loadingMore, loadPage, page])
-
-  const kindTotal = total
-  const updatedLabel = snapshot.entries.length
-    ? relativeFromIso(snapshot.generatedAt, language, now)
-    : ''
-  const searchLabel = t('Search Pi packages…')
+  const kindTotal = mergedEntries.length
+  const searchLabel = t('Search the official shelf…')
 
   const switchKind = (next: MarketplaceKind) => {
     if (next === kind) return
     setKind(next)
     setCategory(null)
-    setSnapshot(EMPTY_SNAPSHOT)
-    setPage(1)
-    setTotal(0)
-    setStatus('loading')
-    setError('')
-    setAppendFailed(false)
-    failedAppendPage.current = 0
   }
 
   const clearFilters = () => {
@@ -1563,9 +1480,7 @@ export function Marketplace() {
                   refreshing
                     ? t('Refreshing…')
                     : canRefresh
-                      ? updatedLabel
-                        ? t('Updated {time}').replace('{time}', () => updatedLabel)
-                        : t('Refresh')
+                      ? t('Refresh')
                       : t('The marketplace is not available in this build.')
                 }
               >
@@ -1689,7 +1604,7 @@ export function Marketplace() {
           <button
             type="button"
             className="btn btn--sm"
-            onClick={() => void loadPage(1, false)}
+            onClick={() => void loadShelf()}
           >
             {t('Retry')}
           </button>
@@ -1707,7 +1622,7 @@ export function Marketplace() {
           <ShieldAlert size={20} />
           <strong>{t('Could not load the marketplace.')}</strong>
           <span>{truncateOutput(t(error), 240)}</span>
-          <button type="button" className="btn btn--sm" onClick={() => void loadPage(1, false)}>
+          <button type="button" className="btn btn--sm" onClick={() => void loadShelf()}>
             {t('Retry')}
           </button>
         </div>
@@ -1729,21 +1644,6 @@ export function Marketplace() {
       ) : (
         <div className="marketplace-grid">{visible.map(renderCard)}</div>
       )}
-
-      {hasNextPage ? (
-        <div className="marketplace-more" ref={moreRef} aria-live="polite">
-          {loadingMore ? (
-            <>
-              <Loader2 size={13} className="spin" />
-              {t('Loading…')}
-            </>
-          ) : appendFailed ? (
-            <button type="button" className="btn btn--sm" onClick={() => void loadPage(page + 1, true)}>
-              {t('Retry')}
-            </button>
-          ) : null}
-        </div>
-      ) : null}
 
         </>
       )}

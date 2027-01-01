@@ -14,6 +14,7 @@ is the package name — never a local path.
 | Excel 表格 | `@facron2004/pi-office-excel` | Python `openpyxl` + `pandas` |
 | Word 文档 | `@facron2004/pi-office-word` | Python `python-docx` |
 | PowerPoint 演示 | `@facron2004/pi-office-powerpoint` | Python `python-pptx` |
+| PDF 文档 | `@facron2004/pi-office-pdf` | Python `pypdf` |
 | Product Manager Suite | `@facron2004/pi-pm-suite` | No connector; `pm-connectors` documents optional MCP recipes |
 | 小红书运营 | `@facron2004/pi-xiaohongshu` | CLI `xhs` — `xhs account current` |
 

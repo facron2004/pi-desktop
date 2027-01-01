@@ -282,63 +282,8 @@
 }
 
 /* ------------------------------------------------------------------ *
- * Image tab
+ * Project picture strip (shared by the Canvas)
  * ------------------------------------------------------------------ */
-
-.image-viewer {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
-}
-
-.image-viewer__stage {
-  /* Flex, not grid: a grid track is sized by the picture, so a max-width:
-     100% against it resolves to nothing and a screenshot kept its natural
-     size instead of fitting the pane. A flex item's percentage resolves against
-     the stage's own box, which is definite. */
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex: 1 1 auto;
-  min-height: 0;
-  padding: var(--sp-5);
-  /* A checkerboard, so a transparent PNG reads as transparent rather than as
-   * the panel's own colour. */
-  background-color: var(--bg-deep);
-  background-image:
-    linear-gradient(45deg, var(--bg-active) 25%, transparent 25%),
-    linear-gradient(-45deg, var(--bg-active) 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, var(--bg-active) 75%),
-    linear-gradient(-45deg, transparent 75%, var(--bg-active) 75%);
-  background-size: 16px 16px;
-  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
-  overflow: auto;
-}
-
-.image-viewer__stage img {
-  flex: 0 0 auto;
-  max-width: 100%;
-  max-height: 100%;
-  object-fit: contain;
-  border-radius: var(--r-sm);
-  box-shadow: var(--shadow-md);
-  user-select: none;
-  -webkit-user-drag: none;
-}
-
-/* A zoomed picture is laid out from the top-left so the scrollbars can reach
-   all of it; centring an oversized grid item hides its top-left corner. */
-.image-viewer__stage[data-zoom='custom'] {
-  align-items: flex-start;
-  justify-content: flex-start;
-  cursor: grab;
-}
-
-.image-viewer__stage[data-panning='true'] {
-  cursor: grabbing;
-  user-select: none;
-}
 
 .image-viewer__zoom {
   min-width: 44px;
@@ -363,71 +308,11 @@
   outline-offset: 1px;
 }
 
-.image-viewer__empty {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: var(--sp-3);
-  padding: var(--sp-5);
-  border-radius: var(--r-md);
-  background: var(--surface-canvas);
-  color: var(--text-faint);
-  font-size: var(--text-xs);
-  text-align: center;
-}
-
-.image-viewer__meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--sp-1) var(--sp-2);
-  flex: 0 0 auto;
-  min-width: 0;
-  padding: var(--sp-2) var(--sp-3);
-  border-top: 1px solid var(--border-soft);
-  color: var(--text-faint);
-  font-size: var(--text-assist);
-}
-
-.image-viewer__info {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  flex: 1 1 120px;
-  min-width: 0;
-}
-
-.image-viewer__actions {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-hair);
-  flex: 0 0 auto;
-  margin-left: auto;
-}
-
 .image-viewer__limit-note {
   flex: 0 0 auto;
   padding: var(--sp-2) var(--sp-4);
   color: var(--text-faint);
   font-size: var(--text-assist);
-}
-
-.image-viewer__name {
-  min-width: 0;
-  overflow: hidden;
-  font-family: var(--font-mono);
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  color: var(--text-secondary);
-}
-
-.image-viewer__dim {
-  flex: 0 0 auto;
-  font-variant-numeric: tabular-nums;
-}
-
-.image-viewer__spacer {
-  flex: 1 1 auto;
 }
 
 .image-viewer__strip-row {
@@ -465,12 +350,6 @@
 
 .image-viewer__thumb:hover {
   background: var(--bg-hover);
-}
-
-.image-viewer__thumb[data-active='true'] {
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
-  color: var(--text);
 }
 
 .image-viewer__thumb-media {

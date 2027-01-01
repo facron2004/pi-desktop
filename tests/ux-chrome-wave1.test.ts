@@ -93,46 +93,6 @@ test('item 3: Launcher assigns keyboard positions in grouped render order, clamp
   )
 })
 
-test('item 4: ImageViewer steps zoom out one notch at a time and disables Save a copy until loaded', () => {
-  const viewer = read('src/renderer/src/components/ImageViewer.tsx')
-
-  assert.match(viewer, /for \(let i = ZOOM_STEPS\.length - 1; i >= 0; i -= 1\)/)
-  assert.match(viewer, /disabled=\{!activeSource \|\| saving\}/)
-  assert.match(viewer, /disabled=\{!activeSource \|\| copying\}/)
-  assert.match(viewer, /aria-label=\{t\(saving \? 'Saving…' : 'Save a copy'\)\}/)
-  assert.match(viewer, /aria-label=\{t\(copying \? 'Copying…' : 'Copy image'\)\}/)
-  assert.match(viewer, /const payload = activeSource \? imagePayloadOf\(activeSource\) : null/)
-
-  // Verify step-down math matches the implementation.
-  const ZOOM_STEPS = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4]
-  const nextStep = (zoom: number | 'fit', direction: 1 | -1): number => {
-    const current = zoom === 'fit' ? 1 : zoom
-    let next: number | undefined
-    if (direction > 0) {
-      next = ZOOM_STEPS.find((step) => step > current)
-    } else {
-      for (let i = ZOOM_STEPS.length - 1; i >= 0; i -= 1) {
-        if (ZOOM_STEPS[i] < current) {
-          next = ZOOM_STEPS[i]
-          break
-        }
-      }
-    }
-    return next ?? (direction > 0 ? ZOOM_STEPS[ZOOM_STEPS.length - 1] : ZOOM_STEPS[0])
-  }
-
-  assert.equal(nextStep(4, -1), 3)
-  assert.equal(nextStep(3, -1), 2)
-  assert.equal(nextStep(2, -1), 1.5)
-  assert.equal(nextStep(1.5, -1), 1)
-  assert.equal(nextStep('fit', -1), 0.75)
-  assert.equal(nextStep(0.75, -1), 0.5)
-  assert.equal(nextStep(0.5, -1), 0.25)
-  assert.equal(nextStep(0.25, -1), 0.25)
-  assert.equal(nextStep('fit', 1), 1.5)
-  assert.equal(nextStep(4, 1), 4)
-})
-
 test('item 5: corner panel toggle restores the last panel view instead of resetting to start', () => {
   const app = read('src/renderer/src/App.tsx')
 

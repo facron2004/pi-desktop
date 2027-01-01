@@ -136,6 +136,13 @@ function writeDraft(root: string, value: string): void {
 }
 
 /**
+ * The empty file list while git has not answered. A module-level array keeps
+ * the `useMemo` deps stable, so `totals` is not recomputed on every render
+ * while the dialog is loading.
+ */
+const NO_FILES: GitFileStatus[] = []
+
+/**
  * Review the working tree and commit it.
  *
  * The line counts and the file list come from git rather than from the
@@ -243,7 +250,7 @@ export function CommitDialog({
     return () => cancelAnimationFrame(frame)
   }, [])
 
-  const files = git?.files ?? []
+  const files = git?.files ?? NO_FILES
   const totals = useMemo(
     () =>
       files.reduce(

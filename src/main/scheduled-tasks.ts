@@ -24,6 +24,14 @@ interface ScheduledTaskServiceOptions {
   settings: SettingsStore
   supervisor: SessionSupervisor
   customInstructions: (cwd: string) => string | undefined
+  /**
+   * The `provider/id` models the app can start right now. A task pinned to a
+   * spec outside this set follows the app default instead, because Pi would
+   * otherwise accept the removed id as a custom model and keep calling it.
+   * Absent means the pin is trusted as-is (the older behaviour, and what
+   * tests without a model catalog expect).
+   */
+  availableModels?: () => Promise<readonly string[]>
 }
 
 interface ActiveRun {
@@ -340,6 +348,7 @@ export class ScheduledTaskService extends EventEmitter {
   private readonly settings: SettingsStore
   private readonly supervisor: SessionSupervisor
   private readonly customInstructions: (cwd: string) => string | undefined
+  private readonly availableModels?: () => Promise<readonly string[]>
   private tasks: ScheduledTask[] = []
   private timer: ReturnType<typeof setTimeout> | undefined
   private readonly activeTasks = new Map<string, ActiveRun>()
@@ -358,6 +367,7 @@ export class ScheduledTaskService extends EventEmitter {
     this.settings = options.settings
     this.supervisor = options.supervisor
     this.customInstructions = options.customInstructions
+    this.availableModels = options.availableModels
     this.refreshFromDisk(true)
     this.recoverInterruptedRuns()
     this.supervisor.on('event', this.onRuntimeEvent)
@@ -1195,6 +1205,34 @@ export class ScheduledTaskService extends EventEmitter {
     this.scheduleNext(now)
   }
 
+  /**
+   * Choose the model argument for one run. A pin the app no longer carries is
+   * dropped instead of being passed to Pi: Pi treats an unknown id as a custom
+   * model and keeps sending it to the provider. The app default is tried next,
+   * and if that is gone too the run starts on the first model the app can
+   * actually use — a concrete id, so a hot conversation cannot keep the old
+   * one merely because no `model` flag was passed.
+   */
+  private async resolveRunModel(
+    task: ScheduledTask,
+    fallback: string | undefined
+  ): Promise<string | undefined> {
+    const preferred = task.model ?? fallback
+    if (!this.availableModels) return preferred
+    let available: readonly string[]
+    try {
+      available = await this.availableModels()
+    } catch {
+      return preferred
+    }
+    // No catalog reading means no evidence the pin is gone; do not drop it.
+    if (available.length === 0) return preferred
+    const known = new Set(available)
+    if (preferred && known.has(preferred)) return preferred
+    if (task.model && fallback && known.has(fallback)) return fallback
+    return preferred ? available[0] : undefined
+  }
+
   private async launch(task: ScheduledTask, manual: boolean): Promise<void> {
     if (this.pendingRunResults.has(task.id)) {
       if (manual) throw new Error('The previous run result is still being saved. Try again shortly.')
@@ -1337,7 +1375,8 @@ export class ScheduledTaskService extends EventEmitter {
       }
       // Both choices are process arguments. A run may be launching while a
       // newer app preference is saved, so its snapshot must stay local to it.
-      const model = currentTask.model ?? settings.model
+      const model = await this.resolveRunModel(currentTask, settings.model)
+      if (this.activeTasks.get(active.taskId) !== active) return
       const thinkingLevel = currentTask.thinkingLevel ?? settings.thinkingLevel
       const ensured = await this.supervisor.ensure({
         sessionKey,

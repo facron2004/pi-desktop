@@ -1784,6 +1784,8 @@ export const PULL_REQUEST_FRESH_MS = 30_000
 /** How long the sidebar's per-folder readings are trusted before re-probing. */
 export const SESSION_PULL_REQUESTS_FRESH_MS = 60_000
 const createdPullRequestReads = new Set<string>()
+/** Pages asked per IPC call, so the first group fills the card while the rest load. */
+const CREATED_PULL_REQUEST_READ_BATCH = 6
 // The composer's ghost-text guess. `pending` names the one conversation whose
 // model call is in flight, so an edit or a switch there invalidates its answer
 // instead of letting it land on a box the reader has already moved on from.
@@ -8780,32 +8782,45 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
       // Each page answers for itself: the freshness of one reading must not
       // make another page's older reading look new.
       const reading = known[url]
-      if (maxAgeMs > 0 && reading && now - reading.readAt < maxAgeMs) continue
+      // A transient failure is not a fact to keep for the freshness window; a
+      // later hover asks again (the main-process hold makes that retry cheap
+      // until its own short window expires).
+      const transient = reading?.status === 'unavailable' && reading.reason === 'error'
+      if (maxAgeMs > 0 && reading && now - reading.readAt < maxAgeMs && !transient) continue
       asked.push(url)
     }
     if (asked.length === 0) return
     for (const url of asked) createdPullRequestReads.add(url)
     try {
-      const readings = await bridge.pullRequestsByUrl(asked)
-      set((state) => {
-        const next = { ...state.createdPullRequestReadings }
-        for (const entry of readings) {
-          if (!entry?.url) continue
-          const prior = next[entry.url]
-          // A transient probe failure (a timeout, a rate limit, the network)
-          // must not erase a found reading; only a durable answer may replace
-          // it, the same rule the folder's read keeps.
-          if (
-            prior?.status === 'found' &&
-            entry.reading.status === 'unavailable' &&
-            entry.reading.reason === 'error'
-          ) continue
-          next[entry.url] = entry.reading
+      // Ask in small groups and publish each as soon as it answers, so a long
+      // list fills from the newest page down instead of waiting for every page
+      // before the hover card shows more than its first row.
+      for (let start = 0; start < asked.length; start += CREATED_PULL_REQUEST_READ_BATCH) {
+        const batch = asked.slice(start, start + CREATED_PULL_REQUEST_READ_BATCH)
+        try {
+          const readings = await bridge.pullRequestsByUrl(batch)
+          set((state) => {
+            const next = { ...state.createdPullRequestReadings }
+            for (const entry of readings) {
+              if (!entry?.url) continue
+              const prior = next[entry.url]
+              // A transient probe failure (a timeout, a rate limit, the network)
+              // must not erase a found reading; only a durable answer may replace
+              // it, the same rule the folder's read keeps.
+              if (
+                prior?.status === 'found' &&
+                entry.reading.status === 'unavailable' &&
+                entry.reading.reason === 'error'
+              ) continue
+              next[entry.url] = entry.reading
+            }
+            return { createdPullRequestReadings: next }
+          })
+        } catch {
+          // One failed group is not news: the next group may still answer and
+          // the rows that were not read keep their fallback mark.
         }
-        return { createdPullRequestReadings: next }
-      })
-    } catch {
-      // A bridge that failed is not news: the row keeps its mark.
+      }
     } finally {
       for (const url of asked) createdPullRequestReads.delete(url)
     }

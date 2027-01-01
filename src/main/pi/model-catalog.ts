@@ -1,5 +1,5 @@
 import { app } from 'electron'
-import { readdir, readFile } from 'node:fs/promises'
+import { readdir, readFile, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -35,6 +35,9 @@ const EXTENDED_THINKING_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xh
 let builtinCatalogPromise: Promise<Map<string, ThinkingModel>> | undefined
 let modelsFilePromise: Promise<Map<string, ProviderRules>> | undefined
 let loadedModelsFile: string | undefined
+let loadedModelsSignature: string | undefined
+/** Bumped whenever the local catalog is replaced, so an in-flight lookup cannot cache across it. */
+let catalogGeneration = 0
 const levelCache = new Map<string, string[]>()
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -64,6 +67,23 @@ function defaultModelsFile(): string {
   const env = process.env.PI_CODING_AGENT_DIR
   const directory = env && env.trim() ? path.resolve(env.trim()) : path.join(os.homedir(), '.pi', 'agent')
   return path.join(directory, 'models.json')
+}
+
+/**
+ * A cheap identity for `models.json` on disk.
+ *
+ * External tools (magpie, editors) rewrite this file while the app is running.
+ * A path-keyed cache served the file as the app first read it, so a model they
+ * added was looked up in the old rules and came back as "no reasoning levels"
+ * — an empty list that was then cached forever — until the app restarted.
+ */
+async function modelsFileSignature(file: string): Promise<string> {
+  try {
+    const info = await stat(file)
+    return `${info.mtimeMs}:${info.ctimeMs}:${info.size}`
+  } catch {
+    return 'missing'
+  }
 }
 
 async function loadBuiltinCatalog(directory: string): Promise<Map<string, ThinkingModel>> {
@@ -145,9 +165,25 @@ function getBuiltinCatalog(directory: string): Promise<Map<string, ThinkingModel
   return builtinCatalogPromise
 }
 
-function getModelsFile(file: string): Promise<Map<string, ProviderRules>> {
-  if (!modelsFilePromise || loadedModelsFile !== file) {
+/**
+ * Every built-in `provider/id` Pi ships, without its model metadata.
+ *
+ * The provider editor and the scheduled-task runner need different slices of
+ * the same bundled catalog: one asks what effort a model supports, the other
+ * whether a model the app no longer lists still exists in Pi at all.
+ */
+export async function getBuiltinModelSpecs(options: ModelCatalogOptions = {}): Promise<string[]> {
+  const catalog = await getBuiltinCatalog(options.builtinDirectory ?? defaultBuiltinDirectory())
+  return [...catalog.keys()].map((key) => key.replace('\n', '/'))
+}
+
+async function ensureModelsFile(file: string): Promise<Map<string, ProviderRules>> {
+  const signature = await modelsFileSignature(file)
+  if (!modelsFilePromise || loadedModelsFile !== file || loadedModelsSignature !== signature) {
     loadedModelsFile = file
+    loadedModelsSignature = signature
+    catalogGeneration += 1
+    levelCache.clear()
     modelsFilePromise = loadModelsFile(file)
   }
   return modelsFilePromise
@@ -156,9 +192,9 @@ function getModelsFile(file: string): Promise<Map<string, ProviderRules>> {
 async function lookupModel(
   provider: string,
   modelId: string,
-  options: ModelCatalogOptions
+  options: ModelCatalogOptions,
+  providers: Map<string, ProviderRules>
 ): Promise<ThinkingModel | undefined> {
-  const providers = await getModelsFile(options.modelsFile ?? defaultModelsFile())
   const config = providers.get(provider)
   let rule = config?.models.get(modelId)
   if (!rule) {
@@ -195,12 +231,18 @@ export async function getModelThinkingLevels(
   options: ModelCatalogOptions = {}
 ): Promise<string[]> {
   if (!provider.trim() || !modelId.trim()) return []
+  // Check the file first: a cached [] from an older models.json must not
+  // outlive the file that made it true.
+  const providers = await ensureModelsFile(options.modelsFile ?? defaultModelsFile())
   const key = `${provider}\n${modelId}`
   const cached = levelCache.get(key)
   if (cached) return cached
-  const model = await lookupModel(provider, modelId, options)
+  const generation = catalogGeneration
+  const model = await lookupModel(provider, modelId, options, providers)
   const levels = model ? supportedThinkingLevels(model) : []
-  levelCache.set(key, levels)
+  // A lookup that overlapped a catalog replacement belongs to the old file:
+  // answer this call with it, but do not let it poison the new cache.
+  if (generation === catalogGeneration) levelCache.set(key, levels)
   return levels
 }
 
@@ -209,5 +251,7 @@ export function invalidateModelThinkingLevels(): void {
   builtinCatalogPromise = undefined
   modelsFilePromise = undefined
   loadedModelsFile = undefined
+  loadedModelsSignature = undefined
+  catalogGeneration += 1
   levelCache.clear()
 }

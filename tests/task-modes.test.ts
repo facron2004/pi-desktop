@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -185,9 +186,10 @@ function fixture(
   }
   const source = taskModesExtension(computerUse, defaultMode, modeExtensionPath, browserUse, scheduleEnabled, skillContext, swarmPath)
     .replace("import { Type } from 'typebox';", '')
+    .replace("import { createHash } from 'node:crypto';", '')
     .replace("import { readFileSync } from 'node:fs';", '')
     .replace('export default function', 'return function')
-  const install = new Function('Type', 'readFileSync', source)(Type, readFileSync) as (extensionApi: typeof api) => void
+  const install = new Function('Type', 'readFileSync', 'createHash', source)(Type, readFileSync, createHash) as (extensionApi: typeof api) => void
   install(api)
   const parseGoal = (): GoalStatus | undefined => {
     const raw = statuses.get('pi-desktop-goal')
@@ -223,8 +225,10 @@ function fixture(
     askUser: (question: string, options: string[], signal?: AbortSignal) =>
       tools.get('desktop_ask_user')!.execute('ask', { question, options }, signal, undefined, ctx),
     exitPlan: (plan: string, signal?: AbortSignal) => tools.get('exit_plan_mode')!.execute('exit-plan', { plan }, signal, undefined, ctx),
-    finish: (status: 'complete' | 'blocked') =>
-      tools.get('desktop_goal_finish')!.execute('goal', { status, summary: 'Verified outcome' }, undefined, undefined, ctx),
+    report: (input: Record<string, unknown>) =>
+      tools.get('desktop_goal_finish')!.execute('goal', { status: 'progress', ...input }, undefined, undefined, ctx),
+    finish: (status: 'complete' | 'blocked', summary = 'Verified outcome', signal?: AbortSignal) =>
+      tools.get('desktop_goal_finish')!.execute('goal', { status, summary }, signal, undefined, ctx),
     todo: (items: { text: string; status: string }[]) =>
       tools.get('desktop_todo')!.execute('todo', { items }, undefined, undefined, ctx),
     schedule: (input: Record<string, unknown>, signal?: AbortSignal) =>
@@ -463,6 +467,10 @@ test('follow-up and verification guidance is stable and scoped to writable works
   assert.equal(writable.length, 2)
   assert.match(writable[0], /current targets together in the first batch/)
   assert.match(writable[1], /After changes finish, batch independent checks/)
+  assert.match(writable[0], /reproduce the failure/)
+  assert.match(writable[1], /requirements missing from tests/)
+  assert.match(writable[1], /reported case and a likely edge case/)
+  assert.match(writable[1], /inspect the final output against the source/)
   assert.match(writable[1], /never correctness/)
   assert.deepEqual(guidance(['read', 'write']), writable)
   assert.deepEqual(guidance(PLAN_TOOLS), [])
@@ -943,13 +951,14 @@ test('exit_plan_mode is only available in Plan Mode', async () => {
   await assert.rejects(() => f.exitPlan('A plan'), /only available in Plan Mode/)
 })
 
-test('Goal Mode requests continuation until the goal is explicitly completed or blocked', async () => {
+test('an explicit --once goal finishes on a verified report', async () => {
   const f = fixture()
   f.emit('session_start')
-  await f.modeCommand('goal')
-  f.emit('input', { source: 'rpc', text: 'Finish and verify the task' })
+  await f.command('goal', '--once Finish and verify the task')
+  assert.equal(f.goal()?.text, 'Finish and verify the task')
+  assert.deepEqual(f.sent, ['Finish and verify the task'])
   assert.equal(f.goal()?.status, 'active')
-  f.emit('turn_end', { toolResults: [{ isError: false, content: [] }] })
+  f.emit('turn_end', { toolResults: [{ toolName: 'read', isError: false, content: [{ type: 'text', text: 'Verified' }] }] })
   const next = f.emit('agent_before_settle', boundary) as { continue: boolean; entries: { display: boolean; content: string }[] }
   assert.equal(next.continue, true)
   assert.equal(next.entries[0].display, false)
@@ -970,32 +979,1226 @@ test('Goal Mode requests continuation until the goal is explicitly completed or 
   assert.equal(f.mode(), 'default')
 })
 
-test('Goal Mode stops instead of repeating a round that made no tool calls', async () => {
+function assistantBatch(f: ReturnType<typeof fixture>, ...names: string[]) {
+  f.emit('message_end', { message: { role: 'assistant', content: [
+    { type: 'text', text: 'Checking the result.' },
+    ...names.map((name, i) => ({ type: 'toolCall', name, id: 'call-' + i }))
+  ] } })
+}
+
+test('a goal report cannot get ahead of another tool in the same response', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', 'Verify both outcomes')
+  for (const batch of [
+    ['desktop_goal_finish', 'powershell'],
+    ['read', 'desktop_goal_finish'],
+    ['desktop_goal_finish', 'desktop_goal_finish']
+  ]) {
+    assistantBatch(f, ...batch)
+    await assert.rejects(f.finish('complete'), /on its own/i)
+    assert.equal(f.goal()?.status, 'active')
+    assert.equal(f.mode(), 'goal')
+    // The check itself must still be allowed to run.
+    assert.equal(await f.emit('tool_call', { toolName: 'read', toolCallId: 'check' }), undefined)
+    f.emit('turn_end', { toolResults: [] })
+  }
+  assistantBatch(f, 'desktop_goal_finish')
+  await assert.rejects(f.finish('complete', '   '), /summary/i)
+  await assert.rejects(f.finish('complete', 'Too late', AbortSignal.abort()), /abort/i)
+  assert.equal(f.goal()?.status, 'active')
+  assert.equal((await f.finish('complete')).terminate, true)
+})
+
+test('an unfinished goal checklist survives a retry, a block and a restart, until verified', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', '--once Update the report and verify totals')
+  const items = [
+    { text: 'Update the report', status: 'completed' },
+    { text: 'Check totals', status: 'in_progress' },
+    { text: 'Inspect export', status: 'pending' }
+  ]
+  const result = { role: 'toolResult', toolName: 'desktop_todo', isError: false, ...await f.todo(items) }
+  f.emit('turn_end', { toolResults: [result] })
+  f.emit('turn_end', { toolResults: [{ ...result, isError: true, details: { items: [items[0]] } }] })
+  await assert.rejects(f.finish('complete'), /2.*3.*desktop_todo/i)
+  assert.equal(f.goal()?.status, 'active')
+  assert.equal((await f.finish('blocked', 'Need access to the export')).terminate, true)
+  const resumed = fixture(f.entries)
+  resumed.emit('session_start')
+  await resumed.command('desktop-goal', 'resume')
+  await assert.rejects(resumed.finish('complete'), /desktop_todo/)
+  const done = await resumed.todo(items.map(item => ({ ...item, status: 'completed' })))
+  resumed.emit('turn_end', { toolResults: [{ ...result, ...done }] })
+  assert.equal((await resumed.finish('complete')).terminate, true)
+  assert.equal(resumed.goal()?.status, 'complete')
+})
+
+test('a branch reopened before settlement takes the last accepted goal checklist from its tool results', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', '--once Review the two exports')
+  const entry = (status: string, isError = false) => ({
+    type: 'message', message: {
+      role: 'toolResult', toolName: 'desktop_todo', content: 'Checklist',
+      details: { items: [{ text: 'Read both', status }] }, isError
+    }
+  })
+  const resumed = fixture([...f.entries, entry('pending'), entry('completed', true)])
+  resumed.emit('session_start')
+  await assert.rejects(resumed.finish('complete'), /desktop_todo/)
+  const verified = fixture([...f.entries, entry('pending'), entry('completed')])
+  verified.emit('session_start')
+  await verified.finish('complete')
+  assert.equal(verified.goal()?.status, 'complete')
+})
+
+test('a late checklist from a superseded request cannot hold the new goal open', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', '--once Review the old report')
+  f.emit('context', { messages: [] })
+  const pending = await f.todo([{ text: 'Check old totals', status: 'pending' }])
+  await f.command('desktop-goal', 'edit Summarize the new report')
+  f.emit('turn_end', { toolResults: [{ toolName: 'desktop_todo', isError: false, ...pending }] })
+  f.emit('context', { messages: [] })
+  await f.finish('complete')
+  assert.equal(f.goal()?.status, 'complete')
+})
+
+test('only the active objective owns its outstanding steps and the user can still finish it', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', 'Review the old draft')
+  const pending = { role: 'toolResult', toolName: 'desktop_todo', isError: false,
+    ...await f.todo([{ text: 'Review draft', status: 'pending' }]) }
+  f.emit('turn_end', { toolResults: [pending] })
+  await f.command('desktop-goal', 'edit Only summarize the new draft')
+  f.emit('context', { messages: [] })
+  await f.finish('complete')
+  await f.command('goal', 'Review another draft')
+  f.emit('context', { messages: [] })
+  f.emit('turn_end', { toolResults: [pending] })
+  await assert.rejects(f.finish('complete'), /desktop_todo/)
+  await f.command('desktop-goal', 'complete')
+  assert.equal(f.goal()?.summary, 'Completed by the user')
+  await f.command('goal', '--once Answer one question')
+  f.emit('context', { messages: [] })
+  await f.finish('complete')
+  assert.equal(f.goal()?.status, 'complete')
+})
+
+test('checklists can start alongside reads but cannot claim success alongside unfinished work', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  const step = { text: 'Verify export', status: 'in_progress' }
+  assistantBatch(f, 'desktop_todo', 'read')
+  assert.match((await f.todo([step])).content[0].text, /0\/1/)
+  assistantBatch(f, 'powershell', 'desktop_todo')
+  await assert.rejects(f.todo([{ ...step, status: 'completed' }]), /results/i)
+  assistantBatch(f, 'desktop_todo')
+  await assert.rejects(f.todo([{ ...step, text: '   ' }]), /text/i)
+  await assert.rejects(f.todo([step, { ...step, text: 'Review chart' }]), /one.*in_progress/i)
+  assert.match((await f.todo([{ ...step, status: 'completed' }])).content[0].text, /1\/1/)
+})
+
+// Mirror Pi's call ids and argument/result separation, including parallel
+// calls whose result order differs from the assistant's order.
+function goalBench(f: ReturnType<typeof fixture>) {
+  let id = 0
+  const call = (name: string, args: Record<string, unknown>) => ({
+    type: 'toolCall', name, arguments: args, id: 'test-' + ++id
+  })
+  const run = (c: ReturnType<typeof call>) =>
+    f.emit('tool_call', { toolName: c.name, toolCallId: c.id, input: c.arguments }) as
+      { block: boolean; terminate?: boolean; reason: string } | undefined
+  const record = (c: ReturnType<typeof call>, text: string, isError = false, details?: unknown) => {
+    f.emit('turn_end', {
+      message: { role: 'assistant', content: [c] },
+      toolResults: [{ toolName: c.name, toolCallId: c.id, content: [{ type: 'text', text }], isError, details }]
+    })
+  }
+  const next = () => {
+    const result = f.emit('agent_before_settle', boundary) as { continue: boolean; entries: Array<{ content: string }> }
+    assert.equal(result?.continue, true)
+    assert.equal(f.goal()?.status, 'active')
+    return result.entries[0].content
+  }
+  return { call, run, record, next }
+}
+
+function goalNotes(f: ReturnType<typeof fixture>, messages: unknown[] = []) {
+  const projected = f.emit('context', { messages }) as { messages: Array<{ customType?: string; content: string }> }
+  const context = projected.messages.find(m => m.customType === 'desktop-goal-context')?.content ?? ''
+  const record = context.split('\n').find(line => line.startsWith('Goal records: '))
+  return record ? JSON.parse(record.slice('Goal records: '.length)) : undefined
+}
+
+function saveRound(f: ReturnType<typeof fixture>) {
+  const response = f.emit('agent_before_settle', boundary) as { continue: boolean; entries: Entry[] }
+  assert.equal(response.continue, true)
+  const entry = response.entries.at(-1)!
+  assert.equal(entry.display, false)
+  f.entries.push(entry)
+  return entry
+}
+
+test('a progress report remembers evidence and gaps while the goal checklist stays open across restart', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', '--once Reconcile totals')
+  const items = [
+    { text: 'Compare subtotals', status: 'completed' },
+    { text: 'Format the sheet', status: 'in_progress', priority: 'low' },
+    { text: 'Correct the tax total', status: 'pending', priority: 'high' }
+  ]
+  const list = { role: 'toolResult', toolName: 'desktop_todo', ...await f.todo(items) }
+  f.entries.push({ type: 'message', message: list })
+  f.emit('turn_end', { toolResults: [list] })
+  const report = await f.report({ summary: 'Two subtotals confirmed', remaining: ['Tax mismatch', 'Currency rounding'],
+    next: 'Compare tax bases', verify: 'Match invoice total' })
+  assert.deepEqual(report.details, { status: 'progress' })
+  assert.equal(f.goal()?.status, 'active')
+  const entry = saveRound(f)
+  assert.match(entry.content!, /step 3\b/)
+  assert.doesNotMatch(entry.content!, /Tax mismatch|Compare subtotals/)
+  const notes = goalNotes(f, [{ role: 'compactionSummary', content: 'Older context trimmed.' }])
+  assert.deepEqual(notes.recent, ['Two subtotals confirmed'])
+  assert.deepEqual(notes.completed, ['Compare subtotals'])
+  assert.deepEqual(notes.unresolved, ['Tax mismatch', 'Currency rounding'])
+  assert.equal(notes.next.step, 3)
+  assert.equal(notes.open[0].text, 'Correct the tax total')
+  assert.equal(notes.proposed, 'Compare tax bases')
+  assert.equal(notes.verifyWith, 'Match invoice total')
+  const restored = fixture([...f.entries])
+  restored.emit('session_start')
+  assert.deepEqual(goalNotes(restored), notes)
+  await assert.rejects(restored.finish('complete'), /Unfinished checklist/)
+  await restored.command('goal', 'pause')
+  assert.equal(goalNotes(restored), undefined)
+  await restored.command('goal', 'resume')
+  assert.deepEqual(goalNotes(restored), notes)
+  assert.match(restored.sentMessages.at(-1)?.message.content ?? '', /step 3\b/)
+  const done = await restored.todo(items.map(item => ({ ...item, status: 'completed' })))
+  restored.emit('turn_end', { toolResults: [{ toolName: 'desktop_todo', ...done }] })
+  await restored.finish('complete')
+  assert.equal(restored.goal()?.status, 'complete')
+  assert.equal(goalNotes(restored), undefined)
+})
+
+test('failures survive unrelated success, prior edits need verification and a matching pass retires the failure', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', 'Fix checkout')
+  const { call, record } = goalBench(f)
+  const run = () => call('powershell', { command: 'npm test --private-flag' })
+  record(run(), 'Test failed: private failure output', true)
+  saveRound(f)
+  record(call('read', { path: 'private-path.ts' }), 'private source')
+  saveRound(f)
+  const failed = goalNotes(f)
+  assert.equal(failed.next.kind, 'repair')
+  assert.equal(failed.failedChecks.length, 1)
+  assert.equal(failed.failedChecks[0].issue, 'test failure')
+  record(call('bash', { command: 'npm test --private-flag' }), 'success')
+  assert.equal(goalNotes(f).failedChecks.length, 1, 'another tool cannot clear the failure')
+  assert.doesNotMatch(JSON.stringify(failed), /private|[a-f0-9]{64}/)
+  record(call('edit', { path: 'private-path.ts' }), 'done')
+  assert.match(saveRound(f).content!, /verify/i)
+  assert.equal(goalNotes(f).next.kind, 'verify')
+  record(run(), 'all passed')
+  await f.report({ summary: 'Checkout tests now pass', remaining: [] })
+  saveRound(f)
+  const repaired = goalNotes(f)
+  assert.equal(repaired.failedChecks, undefined)
+  assert.ok(repaired.recent.includes('Checkout tests now pass'))
+  assert.equal(repaired.next.kind, 'review')
+})
+
+test('a stalled focus switches to an independent open step without losing the original issue', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', 'Verify the release')
+  const list = await f.todo([{ text: 'Check builds', status: 'in_progress' }, { text: 'Inspect docs', status: 'pending' }])
+  f.emit('turn_end', { toolResults: [{ toolName: 'desktop_todo', ...list }] })
+  const { call, record } = goalBench(f)
+  for (let i = 0; i < 2; i++) {
+    record(call('read', { path: 'missing' }), 'absent', true)
+    const entry = saveRound(f)
+    assert.match(entry.content!, i ? /step 2\b/ : /step 1\b/)
+  }
+  const notes = goalNotes(f)
+  assert.equal(notes.next.kind, 'alternate')
+  assert.equal(notes.next.step, 2)
+  assert.equal(notes.failedChecks.length, 1)
+  assert.equal(notes.open.length, 2)
+})
+
+test('goal records stay bounded, replace resolved issues and never follow edits or another branch', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', 'Check the archive')
+  const { call, record } = goalBench(f)
+  const original = [...f.entries]
+  for (let i = 0; i < 8; i++) {
+    record(call('read', { path: 'doc-' + i }), 'fresh')
+    await f.report({ summary: 'Result ' + i + ' ' + 'a'.repeat(800), remaining: i === 7 ? [] : ['Unresolved export'] })
+    saveRound(f)
+  }
+  const notes = goalNotes(f)
+  assert.equal(notes.recent.length, 4)
+  assert.match(notes.recent[0], /Result 4/)
+  assert.doesNotMatch(JSON.stringify(notes), /Unresolved export|Result 3/)
+  assert.ok(JSON.stringify(notes).length < 1300)
+  assert.deepEqual((await f.report({ summary: 'Changed words', remaining: ['Invented'] })).details, { status: 'unchanged' })
+  saveRound(f)
+  assert.deepEqual(goalNotes(f).recent, notes.recent)
+  assert.doesNotMatch(JSON.stringify(goalNotes(f)), /Invented/)
+  const oldBranch = [...f.entries]
+  f.entries.splice(0, f.entries.length, ...original)
+  f.emit('session_tree')
+  assert.equal(goalNotes(f), undefined)
+  f.entries.splice(0, f.entries.length, ...oldBranch)
+  f.emit('session_tree')
+  assert.deepEqual(goalNotes(f).recent, notes.recent)
+  f.emit('turn_start')
+  await f.command('desktop-goal', 'edit Inspect a new archive')
+  assert.equal(goalNotes(f), undefined)
+  f.emit('turn_end', { message: { content: [{ type: 'text', text: 'Stale result' }] }, toolResults: [] })
+  saveRound(f)
+  assert.equal(goalNotes(f), undefined)
+})
+
+test('one review every three completed goal rounds compares gaps and acts without an extra turn', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', 'Make checkout reliable')
+  const { call, record } = goalBench(f)
+  const updateList = async (done: boolean) => {
+    const items = [
+      { text: 'Payment verification', status: done ? 'completed' : 'pending', priority: 'high' },
+      { text: 'Polish receipts', status: 'in_progress', priority: 'low' }
+    ]
+    const list = { role: 'toolResult', toolName: 'desktop_todo', ...await f.todo(items) }
+    f.entries.push({ type: 'message', message: list })
+    f.emit('turn_end', { toolResults: [list] })
+  }
+  await updateList(false)
+  const reviewRounds: number[] = []
+  for (let round = 1; round <= 9; round++) {
+    record(call('read', { path: 'private-file-' + round }), 'private contents')
+    record(call('read', { path: 'notes-' + round }), 'more data')
+    if (round === 5) await updateList(true)
+    assert.equal(f.emit('agent_before_settle', { ...boundary, continue: true }), undefined)
+    const entry = saveRound(f)
+    const notes = goalNotes(f)
+    if (entry.content!.includes('Goal review')) reviewRounds.push(round)
+    assert.equal(Boolean(notes.review), round % 3 === 0)
+    if (round === 3) {
+      assert.match(entry.content!, /original goal.*verified.*gap.*drift/i)
+      assert.match(entry.content!, /this round/i)
+      assert.doesNotMatch(entry.content!, /Start with unfinished|private|Payment verification/)
+      assert.equal(notes.review.evidenceRounds, 3)
+      assert.deepEqual(notes.review.current, { total: 2, open: 2, issues: 0, failures: 0 })
+      assert.equal(notes.next.kind, 'refocus', 'new reads can leave an important outcome untouched')
+    }
+    if (round === 6) {
+      assert.equal(notes.review.previous.open, 2)
+      assert.equal(notes.review.current.open, 1)
+      assert.equal(notes.next.kind, 'assess')
+    }
+  }
+  assert.deepEqual(reviewRounds, [3, 6, 9])
+  assert.equal(f.sent.length, 1)
+  assert.deepEqual(f.sentMessages, [])
+  assert.equal(f.goal()?.status, 'active')
+})
+
+test('a review redirects the next round, keeps the evidence guard and yields to newer directions', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', 'Verify totals')
+  const { call, record } = goalBench(f)
+  for (let i = 0; i < 3; i++) {
+    record(call('read', { path: 'other-' + i }), 'fresh')
+    await f.report({ summary: 'Observed ' + i, remaining: ['Totals disagree'], next: 'More formatting' })
+    saveRound(f)
+  }
+  assert.equal(goalNotes(f).next.kind, 'refocus')
+  assert.equal(goalNotes(f).proposed, 'More formatting', 'keep the old plan available for comparison')
+  assert.deepEqual((await f.report({ summary: 'Observed 2', alignment: 'off_track', next: 'Fake' })).details,
+    { status: 'unchanged' })
+  assert.doesNotMatch(JSON.stringify(goalNotes(f)), /Fake/)
+  record(call('read', { path: 'ledger' }), 'missing fees')
+  await f.report({ summary: 'Missing fees found', alignment: 'off_track', remaining: ['Restore fees'],
+    next: 'Correct the formula', verify: 'Compare ledger totals' })
+  const entry = saveRound(f)
+  assert.match(entry.content!, /corrected course/i)
+  assert.doesNotMatch(entry.content!, /Goal review|formula/)
+  const restored = fixture([...f.entries])
+  restored.emit('session_start')
+  const notes = goalNotes(restored)
+  assert.equal(notes.next.kind, 'redirect')
+  assert.equal(notes.alignment, 'off_track')
+  assert.equal(notes.proposed, 'Correct the formula')
+  assert.equal(notes.verifyWith, 'Compare ledger totals')
+  restored.emit('input', { source: 'rpc', text: 'Check the original inputs first' })
+  assert.equal(goalNotes(restored).alignment, undefined)
+  assert.notEqual(goalNotes(restored).next.kind, 'redirect')
+})
+
+test('the next review checks the prior correction even after newer reports, reordering and restart', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', 'Correct the statement')
+  const { call, record } = goalBench(f)
+  const advance = async (n: number, fields = {}) => {
+    record(call('read', { path: 'section-' + n }), 'line ' + n)
+    await f.report({ summary: 'Reviewed ' + n, remaining: ['Rounding', 'Tax mismatch'], ...fields })
+    return saveRound(f)
+  }
+  for (let n = 1; n <= 3; n++) await advance(n)
+  await advance(4, { alignment: 'off_track', remaining: ['Tax mismatch', 'Rounding'],
+    next: 'Correct the tax formula', verify: 'Compare invoice totals' })
+  f.emit('input', { source: 'rpc', text: '继续' })
+  assert.equal(goalNotes(f).next.kind, 'redirect')
+  await advance(5, { next: 'Style the footer', verify: 'Inspect the border' })
+  const beforeReview = [...f.entries]
+  const entry = await advance(6, { remaining: ['Footnote', '  TAX   mismatch。 '], next: 'Edit the footer' })
+  assert.match(entry.content!, /last review.*still open/i)
+  assert.doesNotMatch(entry.content!, /tax formula|invoice totals/i)
+  const restored = fixture([...f.entries])
+  restored.emit('session_start')
+  const notes = goalNotes(restored, [{ role: 'compactionSummary', content: 'Earlier work omitted' }])
+  assert.equal(notes.next.kind, 'replan')
+  assert.deepEqual(notes.review.priorPlan, { alignment: 'off_track', gap: 'Tax mismatch',
+    action: 'Correct the tax formula', check: 'Compare invoice totals' })
+  assert.equal(notes.proposed, 'Edit the footer')
+  assert.equal(notes.review.current.issues, 2)
+  for (let i = 7; i <= 9; i++) await advance(i, { remaining: [] })
+  assert.equal(goalNotes(f).review.priorPlan, undefined, 'a plan lives until the next review')
+  assert.doesNotMatch(JSON.stringify(goalNotes(f)), /Correct the tax formula/)
+  const steered = fixture(beforeReview)
+  steered.emit('session_start')
+  steered.emit('input', { source: 'rpc', text: 'Ignore the tax calculation. Inspect shipping.' })
+  saveRound(steered)
+  assert.equal(goalNotes(steered).review.priorPlan, undefined)
+  assert.notEqual(goalNotes(steered).next.kind, 'replan')
+})
+
+test('review tracks a leading task anywhere in the open checklist and retires it on completion', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', 'Ship checkout')
+  const { call, record } = goalBench(f)
+  for (let i = 1; i <= 6; i++) {
+    const first = { text: 'Handle declined payments', status: i > 3 ? 'completed' : 'pending', priority: 'high' }
+    const second = { text: 'Reconcile invoices', status: i > 3 ? 'completed' : 'pending', priority: 'high' }
+    const todo = await f.todo(i === 1 ? [first, second] : [second, first])
+    f.emit('turn_end', { toolResults: [{ toolName: 'desktop_todo', ...todo }] })
+    record(call('read', { path: 'sample-' + i }), 'new')
+    saveRound(f)
+    if (i === 3) assert.equal(goalNotes(f).next.kind, 'refocus')
+  }
+  assert.equal(goalNotes(f).next.kind, 'assess')
+  assert.equal(goalNotes(f).review.current.open, 0)
+})
+
+test('review cadence survives pause, compaction, branch changes and interruption without counting them', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', '--once Verify delivery')
+  const { call, record } = goalBench(f)
+  record(call('powershell', { command: 'private command' }), 'test failed: private log', true)
+  saveRound(f)
+  await f.command('goal', 'pause')
+  f.emit('agent_settled', { aborted: true })
+  await f.command('goal', 'resume')
+  saveRound(f)
+  const branch = [...f.entries]
+  assert.equal(goalNotes(f).review, undefined)
+  f.emit('agent_before_settle', { ...boundary, outcome: 'aborted' })
+  await f.command('goal', 'resume')
+  const entry = saveRound(f)
+  assert.match(entry.content!, /Goal review/)
+  assert.match(entry.content!, /Verify all requirements/)
+  const restored = fixture([...f.entries])
+  restored.emit('session_start')
+  const messages = [{ role: 'compactionSummary', content: 'Everything is fine' }]
+  const notes = goalNotes(restored, messages)
+  assert.equal(notes.review.evidenceRounds, 0)
+  assert.equal(notes.review.current.failures, 1)
+  assert.equal(notes.next.kind, 'repair')
+  const compact = JSON.stringify(restored.emit('context', { messages }))
+  assert.match(compact, /Goal review/)
+  assert.doesNotMatch(compact, /private|[a-f0-9]{64}/)
+  await restored.command('goal', 'pause')
+  await restored.command('goal', 'resume')
+  assert.match(restored.sentMessages.at(-1)!.message.content!, /Goal review/)
+  assert.doesNotMatch(saveRound(restored).content!, /Goal review/)
+  restored.entries.splice(0, restored.entries.length, ...branch)
+  restored.emit('session_tree')
+  assert.equal(goalNotes(restored).review, undefined)
+  assert.match(saveRound(restored).content!, /Goal review/)
+  restored.emit('turn_start')
+  await restored.command('desktop-goal', 'edit Check a new goal')
+  restored.emit('turn_end', { toolResults: [] })
+  saveRound(restored)
+  for (let i = 1; i <= 3; i++) {
+    restored.emit('turn_start')
+    restored.emit('turn_end', { toolResults: [] })
+    const current = saveRound(restored)
+    assert.equal(current.content!.includes('Goal review'), i === 3)
+  }
+  assert.equal(goalNotes(restored).next.kind, 'rethink')
+})
+
+test('stalled rounds diagnose the cause across reviews and restart, then change tactics without stopping', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', 'Fix the export')
+  const { call, record } = goalBench(f)
+  const check = () => call('powershell', { command: 'secret command' })
+  record(check(), 'test failed: private details', true)
+  assert.doesNotMatch(saveRound(f).content!, /Progress has stalled/)
+  record(call('read', { path: 'unrelated' }), 'fresh')
+  const stuck = saveRound(f)
+  assert.match(stuck.content!, /Progress has stalled.*cause.*different.*this round/i)
+  assert.doesNotMatch(stuck.content!, /secret|private|unrelated/)
+  assert.deepEqual(goalNotes(f).recovery, { rounds: 2, reason: 'failure', strategy: 'trace' })
+  record(call('read', { path: 'more notes' }), 'fresh')
+  const due = saveRound(f)
+  assert.match(due.content!, /Goal review.*Progress has stalled/)
+  assert.equal(goalNotes(f).recovery.rounds, 3)
+  await f.command('goal', 'pause')
+  f.emit('agent_settled', { aborted: true })
+  const restored = fixture([...f.entries])
+  restored.emit('session_start')
+  await restored.command('goal', 'resume')
+  const resume = restored.sentMessages.at(-1)!.message
+  assert.match(resume.content!, /Progress has stalled/)
+  const compacted = restored.emit('context', { messages: [{ role: 'compactionSummary', content: 'Summary' }] })
+  assert.equal(JSON.stringify(compacted).split('Progress has stalled').length - 1, 1)
+  const full = restored.emit('context', { messages: [{ ...resume, role: 'custom' }] })
+  assert.equal(JSON.stringify(full).split('Progress has stalled').length - 1, 1)
+  assert.equal(goalNotes(restored).recovery.rounds, 3)
+  const fourth = saveRound(restored)
+  assert.match(fourth.content!, /smallest failing case/i)
+  assert.equal(goalNotes(restored).recovery.strategy, 'isolate')
+  assert.equal(restored.goal()?.status, 'active')
+  const bench = goalBench(restored)
+  bench.record(bench.call('powershell', { command: 'secret command' }), 'passed')
+  assert.doesNotMatch(saveRound(restored).content!, /Progress has stalled/)
+  assert.equal(goalNotes(restored).recovery, undefined)
+  assert.equal(goalNotes(restored).failedChecks, undefined)
+})
+
+test('fresh activity with an open gap triggers a pivot, a verified step clears it and checklist churn cannot', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', 'Reconcile the report')
+  const { call, record } = goalBench(f)
+  const checklist = async (completed = false) => {
+    const list = await f.todo([
+      { text: 'Check the tax', status: 'in_progress', priority: 'high' },
+      { text: 'Verify invoice amounts', status: completed ? 'completed' : 'pending' }
+    ])
+    f.emit('turn_end', { toolResults: [{ toolName: 'desktop_todo', ...list }] })
+  }
+  for (let i = 1; i <= 4; i++) {
+    await checklist()
+    record(call('read', { path: 'file-' + i }), 'fresh ' + i)
+    await f.report({ summary: 'Observation ' + i, remaining: ['Tax mismatch'], next: 'More reading' })
+    const notice = saveRound(f)
+    if (i < 3) assert.equal(goalNotes(f).recovery, undefined)
+    if (i === 3) assert.equal(goalNotes(f).recovery.reason, 'gap')
+    if (i === 4) {
+      assert.equal(goalNotes(f).recovery.strategy, 'independent')
+      assert.equal(goalNotes(f).next.step, 2)
+      assert.match(notice.content!, /step 2\b/)
+      assert.doesNotMatch(notice.content!, /More reading|step 1\b/)
+    }
+  }
+  await checklist()
+  saveRound(f)
+  assert.equal(goalNotes(f).recovery.rounds, 5)
+  record(call('read', { path: 'invoice' }), 'totals verified')
+  await checklist(true)
+  saveRound(f)
+  assert.equal(goalNotes(f).recovery, undefined)
+  assert.deepEqual(goalNotes(f).unresolved, ['Tax mismatch'])
+})
+
+test('a stalled check cannot be unlocked by interleaving unrelated reads, but a real fix permits verification', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', 'Fix the parser')
+  const { call, run, record } = goalBench(f)
+  const check = () => call('powershell', { command: 'npm test' })
+  for (let i = 0; i < 2; i++) {
+    const c = check()
+    assert.equal(run(c)?.block, undefined)
+    record(c, 'tests failed', true)
+    saveRound(f)
+  }
+  record(call('read', { path: 'different.md' }), 'a different observation')
+  const same = check()
+  const refused = run(same)
+  assert.equal(refused?.block, true)
+  record(same, refused!.reason, true)
+  saveRound(f)
+  assert.equal(goalNotes(f).recovery.rounds, 3)
+  record(call('edit', { path: 'parser' }), 'fixed', false, { desktopUndo: { before: 'broken', after: 'fixed' } })
+  const verify = check()
+  assert.equal(run(verify)?.block, undefined)
+  record(verify, 'passed')
+  saveRound(f)
+  assert.equal(goalNotes(f).recovery, undefined)
+})
+
+test('a new direction or objective retires the stall and its old reminder, ordinary continue keeps it', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', 'Test the checkout')
+  saveRound(f)
+  const entry = saveRound(f)
+  assert.equal(goalNotes(f).recovery.reason, 'idle')
+  f.emit('input', { source: 'rpc', text: '继续' })
+  assert.equal(goalNotes(f).recovery.rounds, 2)
+  f.emit('input', { source: 'rpc', text: 'Focus on receipts first' })
+  const context = () => f.emit('context', { messages: [{ ...entry, role: 'custom' }] })
+  assert.doesNotMatch(JSON.stringify(context()), /Progress has stalled/)
+  assert.equal(goalNotes(f).recovery, undefined)
+  saveRound(f)
+  assert.equal(goalNotes(f).recovery, undefined)
+  saveRound(f)
+  assert.equal(goalNotes(f).recovery.rounds, 2)
+  await f.command('desktop-goal', 'edit Test a new objective')
+  assert.doesNotMatch(JSON.stringify(context()), /Progress has stalled|Goal records:/)
+})
+
+test('an attempted fix keeps a failure open until verified, and excluded approaches stay bounded and branch-local', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', 'Restore the build')
+  const { call, record } = goalBench(f)
+  const check = () => call('powershell', { command: 'build' })
+  record(check(), 'test failed', true)
+  saveRound(f)
+  record(call('edit', { path: 'build.ts' }), 'changed')
+  saveRound(f)
+  assert.equal(goalNotes(f).next.kind, 'verify')
+  assert.equal(goalNotes(f).recovery.strategy, 'verify')
+  assert.equal(goalNotes(f).recovery.rounds, 2)
+  record(check(), 'test failed', true)
+  saveRound(f)
+  assert.equal(goalNotes(f).recovery.rounds, 3)
+  assert.equal(goalNotes(f).recovery.strategy, 'trace')
+  for (let i = 1; i <= 3; i++) {
+    record(call('read', { path: 'dependency-' + i }), 'observed')
+    await f.report({ summary: 'Inspected dependency ' + i, ruledOut: 'Excluded ' + i })
+    const entry = saveRound(f)
+    assert.doesNotMatch(entry.content!, /Excluded/)
+  }
+  assert.equal(goalNotes(f).recovery.strategy, 'prerequisite')
+  await f.report({ summary: 'Just a theory', ruledOut: 'Unverified explanation' })
+  saveRound(f)
+  const branch = fixture([...f.entries])
+  branch.emit('session_start')
+  assert.deepEqual(goalNotes(branch).recovery.ruledOut, ['Excluded 2', 'Excluded 3'])
+  record(check(), 'passed')
+  saveRound(f)
+  assert.equal(goalNotes(f).recovery, undefined)
+  assert.deepEqual(goalNotes(f).methods.ineffective.map((item: { name: string }) => item.name),
+    ['Excluded 3', 'Excluded 2', 'Excluded 1'], 'recovering keeps the longer method history')
+})
+
+test('relabeling the same outcome with new reads cannot hide a repeated report forever', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', 'Verify the report')
+  const { call, record } = goalBench(f)
+  for (let i = 1; i <= 3; i++) {
+    record(call('read', { path: 'irrelevant-' + i }), 'fresh')
+    await f.report({ summary: i === 1 ? 'Report prepared.' : 'Report prepared!' })
+    saveRound(f)
+  }
+  assert.equal(goalNotes(f).recovery.reason, 'repeat')
+  assert.equal(goalNotes(f).recovery.strategy, 'contrast')
+  record(call('read', { path: 'source.csv' }), 'new evidence')
+  await f.report({ summary: 'Found a currency mismatch in row 7' })
+  saveRound(f)
+  assert.equal(goalNotes(f).recovery, undefined)
+})
+
+test('an applied method waits for its original check across pause and restart, ignoring unrelated success', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', 'Restore checkout')
+  const { call, record } = goalBench(f)
+  const task = { name: 'Rebuild the price index', check: 'Checkout test passes', outcome: 'pending', recheck: true }
+  const input = { command: 'private-check --checkout' }
+  record(call('powershell', input), 'test failed: sensitive log', true)
+  saveRound(f)
+  record(call('edit', { path: 'private.ts' }), 'saved')
+  await f.report({ summary: 'Index rebuilt', method: task })
+  const pending = saveRound(f)
+  assert.match(pending.content!, /Verify the pending method/i)
+  assert.doesNotMatch(pending.content!, /price index|private-check/)
+  assert.deepEqual(goalNotes(f).methods.pending, { name: task.name, check: task.check })
+  await f.command('goal', 'pause')
+  const resumed = fixture([...f.entries])
+  resumed.emit('session_start')
+  await resumed.command('goal', 'resume')
+  assert.match(resumed.sentMessages.at(-1)!.message.content!, /Verify the pending method/i)
+  const bench = goalBench(resumed)
+  bench.record(bench.call('read', { path: 'unrelated' }), 'fresh')
+  await resumed.report({ summary: 'Unrelated check passed', method: { ...task, outcome: 'effective' } })
+  saveRound(resumed)
+  const waiting = goalNotes(resumed, [{ role: 'compactionSummary', content: 'Earlier context omitted' }])
+  assert.equal(waiting.methods.pending.name, task.name)
+  assert.equal(waiting.methods.effective, undefined)
+  assert.doesNotMatch(JSON.stringify(waiting), /sensitive|private-check|[a-f0-9]{64}/)
+  bench.record(bench.call('powershell', input), 'sensitive pass log')
+  assert.doesNotMatch(saveRound(resumed).content!, /Verify the pending method/i)
+  const verified = goalNotes(resumed)
+  assert.equal(verified.methods.pending, undefined)
+  assert.equal(verified.methods.effective[0].name, task.name)
+  assert.equal(verified.methods.effective[0].check, task.check)
+  assert.match(verified.methods.effective[0].evidence, /passed/i)
+  assert.doesNotMatch(JSON.stringify(verified), /sensitive|private-check|[a-f0-9]{64}/)
+  assert.equal(verified.recovery, undefined)
+  assert.equal(verified.failedChecks, undefined)
+  assert.equal(goalNotes(f), undefined)
+})
+
+test('a failed method stays out of later proposals even after recovery and can be revised on fresh proof', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', 'Verify the export')
+  const { call, record } = goalBench(f)
+  const testExport = () => call('bash', { command: 'test-export' })
+  const trial = { name: 'Rebuild cache', check: 'Export test passes', recheck: true }
+  record(testExport(), 'test failed', true)
+  saveRound(f)
+  record(call('edit', { path: 'cache' }), 'changed')
+  await f.report({ summary: 'Tried cache rebuild', method: { ...trial, outcome: 'pending' } })
+  saveRound(f)
+  record(testExport(), 'test failed', true)
+  saveRound(f)
+  assert.equal(goalNotes(f).methods.ineffective[0].name, trial.name)
+  assert.equal(goalNotes(f).methods.pending, undefined)
+  record(call('edit', { path: 'format' }), 'fixed')
+  await f.report({ summary: 'Applied format correction', method: { name: 'Correct format', check: trial.check, outcome: 'pending', recheck: true } })
+  saveRound(f)
+  record(testExport(), 'passed')
+  saveRound(f)
+  for (let i = 0; i < 7; i++) {
+    record(call('read', { path: 'item-' + i }), 'evidence')
+    await f.report({ summary: 'Checked item ' + i, next: i % 2 ? 'REBUILD   cache！' : 'Rebuild cache because it might help', verify: 'Stale test' })
+    saveRound(f)
+  }
+  const restored = fixture([...f.entries])
+  restored.emit('session_start')
+  const kept = goalNotes(restored)
+  assert.equal(kept.recovery, undefined)
+  assert.equal(kept.methods.ineffective[0].name, trial.name)
+  assert.equal(kept.methods.effective[0].name, 'Correct format')
+  assert.equal(kept.proposed, undefined)
+  assert.equal(kept.verifyWith, undefined)
+  assert.equal(kept.review?.priorPlan, undefined)
+  await restored.report({ summary: 'No proof', method: { ...trial, outcome: 'effective' } })
+  assert.equal(goalNotes(restored).methods.ineffective[0].name, trial.name)
+  const fresh = goalBench(restored)
+  fresh.record(fresh.call('read', { path: 'unrelated' }), 'new information')
+  await restored.report({ summary: 'Still not the export test', method: { ...trial, outcome: 'effective' } })
+  saveRound(restored)
+  assert.equal(goalNotes(restored).methods.ineffective[0].name, trial.name)
+  fresh.record(fresh.call('edit', { path: 'cache' }), 'changed version')
+  fresh.record(fresh.call('bash', { command: 'test-export' }), 'passes with corrected version')
+  await restored.report({ summary: 'Export passed with the new version', method: { ...trial, outcome: 'effective' } })
+  saveRound(restored)
+  const changed = goalNotes(restored).methods
+  assert.equal(changed.ineffective, undefined)
+  assert.equal(changed.effective.length, 2)
+  assert.equal(changed.effective[0].name, trial.name)
+  await restored.command('desktop-goal', 'edit Another project')
+  assert.equal(goalNotes(restored), undefined)
+})
+
+test('self-reports, pre-edit checks and a repeated observation cannot verify a method', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', 'Reduce errors')
+  const { call, record } = goalBench(f)
+  const method = { name: 'Clean the input', check: 'Compare error counts', outcome: 'effective' }
+  await f.report({ summary: 'A claim alone', method })
+  saveRound(f)
+  assert.equal(goalNotes(f).methods, undefined)
+  record(call('read', { path: 'baseline' }), '50')
+  record(call('write', { path: 'input' }), 'ok')
+  await f.report({ summary: 'Cleaned the input', method })
+  saveRound(f)
+  assert.equal(goalNotes(f).methods.pending.name, method.name)
+  assert.equal(goalNotes(f).methods.effective, undefined)
+  const check = () => call('read', { path: 'counts' })
+  record(check(), '20')
+  saveRound(f)
+  record(check(), '20')
+  await f.report({ summary: 'Unchanged count', method })
+  saveRound(f)
+  assert.equal(goalNotes(f).methods.effective, undefined)
+  record(check(), '10')
+  await f.report({ summary: 'Errors fell to ten', method })
+  saveRound(f)
+  assert.equal(goalNotes(f).methods.effective[0].evidence, 'Errors fell to ten')
+  assert.equal(goalNotes(f).methods.pending, undefined)
+})
+
+test('denying permission to verify a method leaves its outcome undecided', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', 'Verify the build')
+  const { call, record } = goalBench(f)
+  const check = () => call('powershell', { command: 'build' })
+  record(check(), 'test failed', true)
+  saveRound(f)
+  record(call('edit', { path: 'config' }), 'changed')
+  await f.report({ summary: 'Changed the path', method: {
+    name: 'Correct path', check: 'Build passes', outcome: 'pending', recheck: true
+  } })
+  saveRound(f)
+  record(check(), 'The user did not approve this tool operation', true)
+  assert.equal(f.goal()?.status, 'blocked')
+  assert.equal(f.emit('agent_before_settle', boundary), undefined)
+  await f.command('goal', 'resume')
+  assert.deepEqual(goalNotes(f).methods, { pending: { name: 'Correct path', check: 'Build passes' } })
+})
+
+test('a second edit cannot give the first method credit for a later pass', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', 'Fix importer')
+  const { call, record } = goalBench(f)
+  const runTest = () => call('bash', { command: 'test-import' })
+  record(runTest(), 'test failed', true)
+  saveRound(f)
+  record(call('edit', { path: 'first' }), 'changed')
+  await f.report({ summary: 'Tried a new decoder',
+    method: { name: 'Switch decoder', check: 'Import succeeds', outcome: 'pending', recheck: true } })
+  saveRound(f)
+  record(call('edit', { path: 'second' }), 'changed')
+  record(runTest(), 'pass')
+  saveRound(f)
+  assert.equal(goalNotes(f).methods?.effective, undefined)
+  assert.equal(goalNotes(f).methods?.ineffective, undefined)
+  assert.equal(goalNotes(f).methods?.pending, undefined)
+})
+
+test('only a fresh check from the right batch can confirm a method or finish a one-time goal', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', '--once Verify the data')
+  const method = { name: 'Normalize source', check: 'Totals agree', outcome: 'effective' }
+  const batch = (...ids: string[]) => f.emit('turn_end', { toolResults: ids.map(id => ({
+    toolName: id === 'edit' ? 'edit' : 'read', toolCallId: id, content: [{ type: 'text', text: id }]
+  })) })
+  batch('edit', 'same-batch')
+  await assert.rejects(f.report({ status: 'complete', summary: 'Done', method }), /Verify the pending method/)
+  assert.equal(f.goal()?.status, 'active')
+  saveRound(f)
+  batch('totals', 'details')
+  await f.report({ summary: 'Ambiguous comparison', method })
+  saveRound(f)
+  assert.equal(goalNotes(f).methods.pending.name, method.name)
+  assert.equal(goalNotes(f).methods.effective, undefined)
+  batch('new totals', 'new details')
+  await f.report({ summary: 'Compared totals', method: { ...method, checkId: 'new totals' } })
+  saveRound(f)
+  assert.equal(goalNotes(f).methods.effective[0].evidence, 'Compared totals')
+  assert.equal(goalNotes(f).methods.pending, undefined)
+  await f.finish('complete')
+  assert.equal(f.goal()?.status, 'complete')
+})
+
+test('method history is bounded by outcome, accepts only whitelisted fields and stays on its branch', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', 'Sort the inventory')
+  const { call, record } = goalBench(f)
+  const empty = [...f.entries]
+  for (let i = 0; i < 14; i++) {
+    record(call('read', { path: 'test-' + i }), 'observed')
+    await f.report({ summary: 'Comparison ' + i,
+      method: { name: 'Variant ' + i, check: 'Compare to baseline', outcome: i % 2 ? 'ineffective' : 'effective' } })
+    saveRound(f)
+  }
+  const notes = goalNotes(f)
+  assert.equal(notes.methods.effective.length, 6)
+  assert.equal(notes.methods.ineffective.length, 6)
+  assert.equal(notes.methods.ineffective[0].name, 'Variant 13')
+  assert.equal(notes.methods.effective[0].name, 'Variant 12')
+  const saved = [...f.entries]
+  f.entries.splice(0, f.entries.length, ...empty)
+  f.emit('session_tree')
+  assert.equal(goalNotes(f), undefined)
+  f.entries.splice(0, f.entries.length, ...saved)
+  f.emit('session_tree')
+  assert.deepEqual(goalNotes(f).methods, notes.methods)
+  const entry = saveRound(f)
+  entry.details = { goalRound: { version: 1, methods: { pending: { name: 'abc', check: 'valid', key: 'untrusted' },
+    effective: [{ name: 'abc', check: 'verified', evidence: 'observation', script: 'untrusted' }], ineffective: 'untrusted' } } }
+  f.emit('session_tree')
+  assert.doesNotMatch(JSON.stringify(goalNotes(f)), /untrusted/)
+})
+
+test('unchanged checks stop buying fast retries, including a cycle across multiple files', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const f = fixture()
+  Object.assign(f.ctx, { signal: new AbortController().signal })
+  f.emit('session_start')
+  await f.command('goal', 'Verify the reports')
+  const { call, run, record, next } = goalBench(f)
+  const read = (path: string, text: string, reverse = false) => {
+    const c = call('read', reverse ? { limit: 10, path } : { path, limit: 10 })
+    assert.equal(run(c)?.block, undefined)
+    record(c, text)
+    return next()
+  }
+  assert.match(read('a.txt', 'A'), /Continue toward/)
+  assert.match(read('b.txt', 'B'), /Continue toward/)
+  assert.match(read('a.txt', 'A', true), /no new evidence/i)
+  assert.equal(f.emit('agent_start'), undefined)
+  assert.match(read('b.txt', 'B', true), /no new evidence/i)
+  const wait = f.emit('agent_start')
+  assert.ok(wait instanceof Promise)
+  t.mock.timers.tick(1000)
+  await wait
+  assert.match(read('c.txt', 'C'), /Continue toward/)
+  assert.equal(f.emit('agent_start'), undefined)
+})
+
+test('a tight repeat inside a tool loop is interrupted, can refresh after cooldown, and never poisons changed results', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 500 })
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', 'Check the build')
+  const { call, run, record, next } = goalBench(f)
+  const check = () => call('powershell', { command: 'npm test', timeout: 20 })
+  for (const duration of [18, 47]) {
+    const c = check()
+    assert.equal(run(c)?.block, undefined)
+    record(c, 'pass 4\nℹ duration_ms ' + duration)
+  }
+  const third = check()
+  const blocked = run(third)
+  assert.equal(blocked?.block, true)
+  assert.equal(blocked?.terminate, true)
+  assert.match(blocked!.reason, /different/i)
+  record(third, blocked!.reason, true)
+  assert.match(next(), /no new evidence/i)
+  assert.equal(run(check())?.block, true, 'a refused call must not erase the duplicate history')
+  t.mock.timers.tick(60_001)
+  const changed = check()
+  assert.equal(run(changed)?.block, undefined)
+  record(changed, 'pass 5\nℹ duration_ms 28')
+  assert.match(next(), /Continue toward/)
+  assert.deepEqual((await f.finish('complete', 'New assertion passed')).details, { status: 'progress' })
+})
+
+test('changed observations, a first check after an edit and new requirements merit fresh work', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', 'Keep the report valid')
+  const { call, run, record, next } = goalBench(f)
+  const read = () => call('read', { path: 'report.md' })
+  for (const text of ['draft', 'updated']) {
+    const c = read()
+    assert.equal(run(c)?.block, undefined)
+    record(c, text)
+    assert.match(next(), /Continue toward/)
+  }
+  record(read(), 'updated')
+  assert.match(next(), /no new evidence/i)
+  const write = call('write', { path: 'index.md', content: 'new' })
+  record(write, 'Saved', false, { desktopUndo: { before: 'new', after: 'new' } })
+  assert.match(next(), /no new evidence/i, 'rewriting the same bytes is not work')
+  record(write, 'Saved', false, { desktopUndo: { before: 'old', after: 'new' } })
+  assert.match(next(), /Continue toward/)
+  const verify = read()
+  assert.equal(run(verify)?.block, undefined)
+  record(verify, 'updated')
+  assert.match(next(), /Continue toward/)
+  record(read(), 'updated')
+  assert.match(next(), /no new evidence/i)
+  f.emit('input', { source: 'rpc', text: 'Recheck the published version' })
+  assert.equal(run(read())?.block, undefined)
+  record(read(), 'updated')
+  assert.match(next(), /Continue toward/)
+  await f.command('desktop-goal', 'edit Check the source data')
+  record(read(), 'updated')
+  assert.match(next(), /Continue toward/)
+})
+
+test('repeated reports cannot claim another milestone without fresh results', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', 'Check the report')
+  const { call, record, next } = goalBench(f)
+  const read = () => call('read', { path: 'input.csv' })
+  record(read(), 'private-row-1')
+  assert.deepEqual((await f.finish('complete', 'Verified the totals.')).details, { status: 'progress' })
+  next()
+  assert.deepEqual((await f.finish('complete', '  verified   the totals! ')).details, { status: 'unchanged' })
+  assert.match(next(), /no new evidence/i)
+  record(read(), 'private-row-1')
+  assert.deepEqual((await f.finish('complete', 'Another label')).details, { status: 'unchanged' })
+  const reminder = next()
+  assert.doesNotMatch(reminder, /private-row|input\.csv|Another label/)
+  record(read(), 'private-row-2')
+  assert.deepEqual((await f.finish('complete', 'Verified the totals.')).details, { status: 'progress' })
+  next()
+  assert.deepEqual((await f.finish('blocked', 'Need permission')).details, { status: 'blocked' })
+})
+
+test('duplicate writes and same-batch checks are refused before execution, without blocking independent tools', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', 'Update the report')
+  const { call, run, record, next } = goalBench(f)
+  const write = () => call('write', { path: 'result.md', content: 'revised' })
+  const first = write()
+  assert.equal(run(first)?.block, undefined)
+  const copy = write()
+  const refusal = run(copy)
+  assert.equal(refusal?.block, true)
+  assert.equal(refusal?.terminate, true)
+  const read = call('read', { path: 'totals.md' })
+  assert.equal(run(read)?.block, undefined)
+  f.emit('turn_end', {
+    message: { role: 'assistant', content: [first, copy, read] },
+    toolResults: [
+      { toolName: 'read', toolCallId: read.id, content: [{ type: 'text', text: 'total' }] },
+      { toolName: 'write', toolCallId: first.id, content: [{ type: 'text', text: 'saved' }] },
+      { toolName: 'write', toolCallId: copy.id, isError: true, content: [{ type: 'text', text: refusal?.reason }] }
+    ]
+  })
+  assert.match(next(), /Continue toward/, 'the batch made a real change')
+  const duplicate = write()
+  const blocked = run(duplicate)
+  assert.equal(blocked?.block, true)
+  record(duplicate, blocked!.reason, true)
+  assert.match(next(), /no new evidence/i)
+  const verify = call('read', { path: 'result.md' })
+  assert.equal(run(verify)?.block, undefined)
+  record(verify, 'the file changed externally')
+  assert.equal(run(write())?.block, undefined)
+  await f.command('goal', 'pause')
+  assert.equal(run(write())?.block, undefined)
+})
+
+test('a new summary alone cannot turn consecutive report-only rounds into new milestones', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', 'Review the change')
+  const { next } = goalBench(f)
+  assert.deepEqual((await f.finish('complete', 'First report')).details, { status: 'progress' })
+  next()
+  assert.deepEqual((await f.finish('complete', 'Report number two')).details, { status: 'unchanged' })
+  assert.match(next(), /no new evidence/i)
+  await f.command('desktop-goal', 'edit Check something else')
+  assert.deepEqual((await f.finish('complete', 'First report')).details, { status: 'progress' })
+})
+
+test('continuations point to the next unfinished step and redirect failed approaches', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', 'Reconcile the columns')
+  const { call, record, next } = goalBench(f)
+  const list = await f.todo([{ text: 'Inspect', status: 'pending' }, { text: 'Compare', status: 'in_progress' }])
+  f.emit('turn_end', { toolResults: [{ toolName: 'desktop_todo', ...list }] })
+  record(call('read', { path: 'missing' }), 'not found', true)
+  const retry = next()
+  assert.match(retry, /step 2\b/i)
+  assert.match(retry, /failed/i)
+  assert.doesNotMatch(retry, /missing|not found/)
+  f.emit('turn_end', { toolResults: [], message: { role: 'assistant', content: [{ type: 'text', text: 'Checking.' }] } })
+  next()
+  f.emit('turn_end', { toolResults: [], message: { role: 'assistant', content: [{ type: 'text', text: 'Checking.' }] } })
+  assert.match(next(), /no new evidence/i)
+})
+
+test('a continuous goal treats a verified report as progress and stays in the same run', async () => {
   const f = fixture()
   f.emit('session_start')
   await f.modeCommand('goal')
-  f.emit('input', { source: 'rpc', text: 'Investigate the failure' })
-  // The model only wrote prose: it gets one explicit chance to report the
-  // outcome, and a second prose-only round ends the goal instead of looping.
-  f.emit('turn_end', { toolResults: [] })
-  const grace = f.emit('agent_before_settle', boundary) as {
-    continue: boolean
-    entries: { content: string }[]
-  }
-  assert.equal(grace.continue, true)
-  assert.match(grace.entries[0].content, /call desktop_goal_finish with status complete now/)
-  f.emit('turn_end', { toolResults: [] })
-  assert.equal(f.emit('agent_before_settle', boundary), undefined)
-  assert.equal(f.goal()?.status, 'blocked')
-  assert.match(f.goal()?.summary ?? '', /no progress with tools/i)
-
-  await f.command('desktop-goal', 'resume')
+  f.emit('input', { source: 'rpc', text: 'Keep reviewing the report' })
+  f.emit('agent_start')
+  const start = f.goal()!.runStartedAt
+  const report = await f.finish('complete', 'Checked the totals')
+  assert.equal(report.terminate, true)
+  assert.deepEqual(report.details, { status: 'progress' })
   assert.equal(f.goal()?.status, 'active')
+  assert.equal(f.mode(), 'goal')
+  assert.ok(f.active().includes('desktop_goal_finish'))
+  f.emit('turn_end', { toolResults: [{ toolName: 'desktop_goal_finish', ...report }] })
+  const earlier = { type: 'custom', customType: 'another-extension', data: {} }
+  const next = f.emit('agent_before_settle', { ...boundary, entries: [earlier] }) as {
+    continue: boolean; entries: Array<{ content?: string; display?: boolean; customType: string }>
+  }
+  assert.equal(next.continue, true)
+  assert.deepEqual(next.entries[0], earlier)
+  assert.equal(next.entries.length, 2)
+  assert.equal(next.entries[1].customType, 'desktop-goal-continue')
+  assert.equal(next.entries[1].display, false)
+  assert.doesNotMatch(next.entries[1].content ?? '', /status complete now/)
+  await f.emit('agent_start')
+  assert.equal(f.goal()?.runStartedAt, start)
+  assert.equal(f.emit('agent_before_settle', { ...boundary, continue: true }), undefined)
+  await f.command('goal', 'complete')
+  assert.equal(f.goal()?.status, 'complete')
+  assert.equal(f.mode(), 'default')
+  assert.equal(f.emit('agent_before_settle', boundary), undefined)
+})
+
+test('a continuous goal keeps going through text, failed checks and checklist-only rounds', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', 'Keep checking the export')
+  const retry = [{ toolName: 'read', isError: true, content: [{ type: 'text', text: 'File not found' }] }]
+  const list = [{ toolName: 'desktop_todo', isError: false, content: [] }]
+  for (const toolResults of [[], [], retry, retry, list, [], list]) {
+    f.emit('turn_end', { toolResults })
+    const next = f.emit('agent_before_settle', boundary) as { continue: boolean; entries: { content: string }[] }
+    assert.equal(next?.continue, true)
+    assert.match(next.entries[0].content, /Goal Mode is still active/)
+    assert.doesNotMatch(next.entries[0].content, /status complete now/)
+    assert.equal(f.goal()?.status, 'active')
+  }
+  await f.command('goal', 'pause')
+  assert.equal(f.emit('agent_before_settle', boundary), undefined)
+  await f.command('desktop-goal', 'resume')
   assert.equal(f.sentMessages.at(-1)?.message.customType, 'desktop-goal-continue')
   assert.equal(f.sentMessages.at(-1)?.message.display, false)
   assert.equal(f.sentMessages.at(-1)?.options?.triggerTurn, true)
   assert.match(f.sentMessages.at(-1)?.message.content ?? '', /Continue toward the active goal/)
-  assert.deepEqual(f.sent, [])
+  assert.deepEqual(f.sent, ['Keep checking the export'])
+})
+
+test('a stop from the reader pauses an active goal without queuing a new prompt', async () => {
+  for (const text of ['停', '停止。', '先暂停一下！', '停下来', '请先停一下吧', 'stop', 'Pause the goal']) {
+    const f = fixture()
+    f.emit('session_start')
+    await f.command('goal', 'Test the release')
+    f.idle(false)
+    for (const prompt of [
+      { source: 'rpc', text: '不要停' },
+      { source: 'rpc', text: '停止服务后检查日志' },
+      { source: 'rpc', text: 'stop', images: [{}] },
+      { source: 'extension', text }
+    ]) {
+      assert.equal(await f.emit('input', prompt), undefined)
+      assert.equal(f.aborts(), 0)
+    }
+    assert.deepEqual(await f.emit('input', { source: 'rpc', text }), { action: 'handled' })
+    assert.equal(f.aborts(), 1)
+    assert.equal(f.goal()?.status, 'paused')
+    f.emit('agent_settled', { aborted: true })
+    assert.equal(f.emit('agent_before_settle', boundary), undefined)
+    assert.deepEqual(f.sentMessages, [])
+    assert.equal(await f.emit('input', { source: 'rpc', text }), undefined, 'a paused goal leaves other prompts alone')
+  }
+})
+
+test('a continuous goal backs off on repeated empty rounds and wakes for input or cancellation', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    for (const interrupt of ['pause', 'clear', 'edit Check the new report', 'input', 'abort']) {
+      const f = fixture()
+      const controller = new AbortController()
+      Object.assign(f.ctx, { signal: controller.signal })
+      f.emit('session_start')
+      await f.command('goal', 'Review the report')
+      f.idle(false)
+      const empty = () => {
+        f.emit('turn_end', { toolResults: [] })
+        assert.ok(f.emit('agent_before_settle', boundary))
+        return f.emit('agent_start')
+      }
+      assert.equal(empty(), undefined, 'the first continuation should run immediately')
+      let woke = false
+      const waiting = Promise.resolve(empty()).then(() => { woke = true })
+      t.mock.timers.tick(500)
+      await Promise.resolve()
+      assert.equal(woke, false)
+      if (interrupt === 'abort') controller.abort()
+      else if (interrupt === 'input') await f.emit('input', { source: 'rpc', text: 'Use these totals' })
+      else await f.command('desktop-goal', interrupt)
+      await waiting
+      if (interrupt === 'input' || interrupt.startsWith('edit')) {
+        assert.equal(empty(), undefined, 'new input resets the delay')
+      } else {
+        f.emit('agent_settled', { aborted: true })
+        assert.equal(f.emit('agent_before_settle', boundary), undefined)
+        if (interrupt === 'clear') assert.equal(f.goal(), undefined)
+        else assert.equal(f.goal()?.status, 'paused')
+      }
+    }
+  } finally {
+    t.mock.timers.reset()
+  }
+})
+
+test('idle goal retries reach a bounded delay and productive work resets it', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    const f = fixture()
+    Object.assign(f.ctx, { signal: new AbortController().signal })
+    f.emit('session_start')
+    await f.command('goal', 'Watch the report')
+    f.idle(false)
+    const next = (toolName: string) => {
+      f.emit('turn_end', { toolResults: [{ toolName, isError: false, content: [] }] })
+      assert.ok(f.emit('agent_before_settle', boundary))
+      return f.emit('agent_start')
+    }
+    assert.equal(next('desktop_goal_finish'), undefined)
+    for (const delay of [1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000]) {
+      let woke = false
+      const waiting = Promise.resolve(next('desktop_goal_finish')).then(() => { woke = true })
+      t.mock.timers.tick(delay - 1)
+      await Promise.resolve()
+      assert.equal(woke, false)
+      t.mock.timers.tick(1)
+      await waiting
+    }
+    assert.equal(next('read'), undefined)
+    assert.equal(next('desktop_todo'), undefined)
+  } finally {
+    t.mock.timers.reset()
+  }
+})
+
+test('goal retries a failed check that quotes approval text but stops on a permission refusal', async () => {
+  for (const reason of [
+    'The user did not approve this tool operation',
+    'Tool approval is unavailable',
+    'The approved tool input could not be protected'
+  ]) {
+    const f = fixture()
+    f.emit('session_start')
+    await f.command('goal', 'Check the script')
+    const failed = (text: string) => f.emit('turn_end', {
+      toolResults: [{ toolName: 'bash', isError: true, content: [{ type: 'text', text }] }]
+    })
+    failed('Test failed: expected "' + reason + '", got "not approved"')
+    assert.equal(f.goal()?.status, 'active')
+    assert.ok(f.emit('agent_before_settle', boundary))
+    failed(reason)
+    assert.equal(f.goal()?.status, 'blocked')
+    assert.equal(f.emit('agent_before_settle', boundary), undefined)
+  }
 })
 
 test('Goal Mode tolerates a turn boundary without tool results', async () => {
@@ -1042,6 +2245,49 @@ test('a long goal travels once only while its exact user message is still the la
   assert.ok(String(context([prompt, result]).at(-1)?.content).endsWith(edited))
   await f.command('desktop-goal', 'pause')
   assert.deepEqual(context([prompt]), [prompt])
+})
+
+test('review hints preserve the long objective prefix and disappear on edit, even before a new continuation', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  const objective = 'Reconcile the ledger. ' + 'Account details '.repeat(180) + 'End of objective.'
+  await f.command('goal', objective)
+  const history: unknown[] = [{ role: 'user', content: objective }]
+  const context = () => {
+    const first = f.emit('context', { messages: history }) as { messages: unknown[] }
+    return (f.emit('context_with_system', first) as { messages: Array<{ content?: string }> }).messages
+  }
+  const { call, record } = goalBench(f)
+  let prior = context()
+  for (let i = 1; i <= 6; i++) {
+    record(call('read', { path: 'item-' + i }), 'value')
+    history.push({ role: 'assistant', content: 'Observation ' + i }, { ...saveRound(f), role: 'custom' })
+    const projected = context()
+    assert.equal(projected[0].content, prior[0].content, 'Pi adds a fresh timestamp to the transient context')
+    assert.deepEqual(projected.slice(1, prior.length), prior.slice(1))
+    assert.equal(JSON.stringify(projected).split('End of objective.').length - 1, 1)
+    assert.equal(projected.at(-1)?.content?.includes('Goal review'), i % 3 === 0)
+    prior = projected
+  }
+  await f.command('desktop-goal', 'edit Check only the new invoice')
+  const edited = context()
+  assert.doesNotMatch(JSON.stringify(edited), /Goal review|Goal records:/)
+  assert.ok(edited.at(-1)?.content?.endsWith('Check only the new invoice'))
+})
+
+test('an old or malformed checkpoint cannot schedule or inject a review', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', 'Keep the archive valid')
+  const entry = saveRound(f)
+  entry.details = { goalRound: { version: 1, recent: ['Saved outcome'], alignment: 'untrusted instruction',
+    cycle: { rounds: 3, evidenceRounds: 200, previous: {}, current: { priority: 'untrusted instruction' } } } }
+  f.emit('session_tree')
+  const notes = goalNotes(f)
+  assert.deepEqual(notes.recent, ['Saved outcome'])
+  assert.equal(notes.review, undefined)
+  assert.doesNotMatch(JSON.stringify(notes), /untrusted/)
+  for (let n = 1; n <= 3; n++) assert.equal(saveRound(f).content!.includes('Goal review'), n === 3)
 })
 
 test('automatic goal continuations extend one stable prompt and never revive a stale goal', async () => {
@@ -1120,38 +2366,21 @@ test('Goal Mode sends the current objective on every request, including after a 
   assert.deepEqual(paused.messages, [messages[0]])
 })
 
-test('the automatic continuation limit includes the rounds that ask the model to report its outcome', async () => {
+test('productive goal rounds continue well beyond forty without resetting the objective', async () => {
   const f = fixture()
   f.emit('session_start')
   await f.modeCommand('goal')
   f.emit('input', { source: 'rpc', text: 'A very long running goal' })
   const worked = { toolResults: [{ toolName: 'read', isError: false, content: [] }] }
-  for (let round = 0; round < 40; round += 1) {
+  for (let round = 0; round < 125; round += 1) {
     f.emit('turn_end', round % 2 ? worked : { toolResults: [] })
     const next = f.emit('agent_before_settle', boundary) as { continue: boolean } | undefined
-    assert.equal(next?.continue, true)
+    assert.equal(next?.continue, true, 'automatic continuation ' + round)
+    assert.equal(f.emit('agent_start'), undefined)
   }
-  f.emit('turn_end', { toolResults: [] })
-  assert.equal(f.emit('agent_before_settle', boundary), undefined)
-  assert.equal(f.goal()?.status, 'blocked')
-  assert.match(f.goal()?.summary ?? '', /continuation limit/i)
-})
-
-test('failed tools and checklist updates do not extend automatic continuation on their own', async () => {
-  const f = fixture()
-  f.emit('session_start')
-  await f.modeCommand('goal')
-  f.emit('input', { source: 'rpc', text: 'Verify the changes' })
-  const noProgress = { toolResults: [
-    { toolName: 'read', isError: true, content: [{ type: 'text', text: 'File was not found' }] },
-    { toolName: 'desktop_todo', isError: false, content: [] }
-  ] }
-  f.emit('turn_end', noProgress)
-  assert.ok(f.emit('agent_before_settle', boundary))
-  f.emit('turn_end', noProgress)
-  assert.equal(f.emit('agent_before_settle', boundary), undefined)
-  assert.equal(f.goal()?.status, 'blocked')
-  assert.match(f.goal()?.summary ?? '', /no progress with tools/i)
+  assert.equal(f.goal()?.status, 'active')
+  assert.equal(f.goal()?.text, 'A very long running goal')
+  assert.deepEqual(f.sent, [])
 })
 
 test('the user can complete a goal without waiting for the model', async () => {
@@ -1263,7 +2492,7 @@ test('Goal Mode keeps one objective across active, paused and blocked messages',
   assert.equal(f.goal()?.status, 'paused')
 
   await f.command('desktop-goal', 'resume')
-  f.emit('agent_settled', { aborted: true })
+  f.emit('agent_settled', { aborted: false })
   assert.equal(f.goal()?.status, 'blocked')
 
   f.emit('input', { source: 'rpc', text: 'Try again with the other provider' })
@@ -1300,14 +2529,14 @@ test('a goal keeps its run duration across a restart instead of counting from ze
     // The run ended, so its span is part of the goal now, not of a process.
     assert.equal(f.goal()?.elapsedMs, 90_000)
     assert.equal(f.goal()?.runStartedAt, undefined)
-    assert.equal(f.goal()?.status, 'blocked')
+    assert.equal(f.goal()?.status, 'paused')
 
     // A new process restores the same session entries. The bar must read the
     // 90 seconds already spent, then continue from them on the next run.
     const g = fixture(f.entries)
     g.emit('session_start')
     assert.equal(g.goal()?.elapsedMs, 90_000)
-    assert.equal(g.goal()?.status, 'blocked')
+    assert.equal(g.goal()?.status, 'paused')
     await g.command('desktop-goal', 'resume')
     g.emit('agent_start')
     t.mock.timers.tick(30_000)
@@ -1459,7 +2688,7 @@ test('Goal Mode never resumes an aborted, failed or unapproved operation', async
       f.emit('turn_end', { toolResults: [{ isError: true, content: [{ type: 'text', text: 'The user did not approve this tool operation' }] }] })
     }
     assert.equal(f.emit('agent_before_settle', { ...boundary, outcome: outcome === 'denied' ? 'completed' : outcome }), undefined)
-    assert.equal((f.entries.at(-1)!.data as { goal: { status: string } }).goal.status, 'blocked')
+    assert.equal((f.entries.at(-1)!.data as { goal: { status: string } }).goal.status, outcome === 'aborted' ? 'paused' : 'blocked')
   }
 })
 
@@ -1956,13 +3185,15 @@ test('A goal restored from the branch republishes its status', async () => {
   assert.equal(resumed.mode(), 'goal')
 })
 
-test('A stop that goes directly to final settlement records the goal as blocked', async () => {
+test('Stop pauses a goal and an unrelated prompt does not restart it', async () => {
   const f = fixture()
   f.emit('session_start')
   await f.modeCommand('goal')
   f.emit('input', { source: 'rpc', text: 'A running goal' })
   f.emit('agent_settled', { aborted: true })
-  assert.equal((f.entries.at(-1)!.data as { goal: { status: string } }).goal.status, 'blocked')
+  assert.equal((f.entries.at(-1)!.data as { goal: { status: string } }).goal.status, 'paused')
+  f.emit('input', { source: 'rpc', text: 'A separate question' })
+  assert.equal(f.goal()?.status, 'paused')
   assert.equal(f.emit('agent_before_settle', boundary), undefined)
 })
 
@@ -1993,6 +3224,8 @@ test('a settled turn is asked to close on its conclusion, not on its steps', () 
   // the change already made, 90 carry the evidence, and the last paragraph
   // names what is not verified (docs/research/codex-ask-user.md §5).
   assert.match(ANSWER_SUMMARY_GUIDELINE, /^Follow the user's requested final format exactly/)
+  assert.match(ANSWER_SUMMARY_GUIDELINE, /every requested outcome and constraint, including later corrections/)
+  assert.match(ANSWER_SUMMARY_GUIDELINE, /only checks you performed/)
   assert.match(ANSWER_SUMMARY_GUIDELINE, /first line says what is now true/i, 'the conclusion is not asked for first')
   assert.match(ANSWER_SUMMARY_GUIDELINE, /not verified/i, 'nothing asks the answer to name what is still open')
   assert.match(ANSWER_SUMMARY_GUIDELINE, /do not replay the tool steps/i, 'the guideline does not forbid replaying the steps')

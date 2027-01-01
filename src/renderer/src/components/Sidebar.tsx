@@ -110,6 +110,10 @@ function ViewFilterIcon({ size = 14 }: { size?: number }) {
 const ProjectIconPicker = lazyDoor(
   () => import('./ProjectIconPicker').then((m) => ({ default: m.ProjectIconPicker }))
 )
+const UpdateTipBody = lazyDoor(
+  () => import('./UpdateTipBody').then((m) => ({ default: m.UpdateTipBody })),
+  <div style={{ minHeight: 24 }} aria-hidden="true" />
+)
 import {
   projectIndicator,
   sessionIndicator,
@@ -285,6 +289,25 @@ export const Sidebar = memo(function Sidebar({
   // The card is anchored by hand rather than through `useHoverTip`: its rows
   // change while the download runs, and the card must show the live percent.
   const [updateTipAnchor, setUpdateTipAnchor] = useState<HTMLElement | null>(null)
+  const updateTipCardRef = useRef<HTMLDivElement | null>(null)
+  const updateTipCloseTimer = useRef<number | null>(null)
+  const clearUpdateTipClose = useCallback(() => {
+    if (updateTipCloseTimer.current === null) return
+    window.clearTimeout(updateTipCloseTimer.current)
+    updateTipCloseTimer.current = null
+  }, [])
+  const closeUpdateTipSoon = useCallback(() => {
+    clearUpdateTipClose()
+    updateTipCloseTimer.current = window.setTimeout(() => {
+      updateTipCloseTimer.current = null
+      setUpdateTipAnchor(null)
+    }, 180)
+  }, [clearUpdateTipClose])
+  const closeUpdateTip = useCallback(() => {
+    clearUpdateTipClose()
+    setUpdateTipAnchor(null)
+  }, [clearUpdateTipClose])
+  useEffect(() => () => clearUpdateTipClose(), [clearUpdateTipClose])
   const archivedFiles = useMemo(
     () => new Set((archivedSessions ?? []).map(archiveSessionKey)),
     [archivedSessions]
@@ -455,15 +478,19 @@ export const Sidebar = memo(function Sidebar({
   // Only a build that can install may offer "restart and install": a portable
   // or development build must not promise a restart it cannot perform.
   const updateReady = currentInstall?.stage === 'ready'
-  const updateFailed = currentInstall?.stage === 'error'
+  const updateFailed = currentInstall?.stage === 'error' || Boolean(currentInstall?.error)
   const updateDownloading = currentInstall?.stage === 'downloading'
+  const updateVerifying = currentInstall?.stage === 'verifying'
+  const updatePreparing = currentInstall?.stage === 'preparing'
   const updateInstalling = currentInstall?.stage === 'installing'
-  const updateBusy = updateDownloading || updateInstalling
+  const updateRestarting = updatePreparing || updateInstalling
+  const updateBusy = updateDownloading || updateVerifying || updateRestarting
   const updatePercent = currentInstall
     ? Math.min(100, Math.max(0, Math.round(currentInstall.percent)))
     : 0
   // The final progress event follows installer verification and can precede the IPC response.
-  const showUpdateRing = !currentInstall || (updateDownloading && updatePercent < 100)
+  const showUpdateRing =
+    !currentInstall || ((updateDownloading || updateVerifying) && updatePercent < 100)
   // Before the download starts the size comes from the release check; while it
   // runs the progress events carry the exact asset size.
   const updateInstallerBytes = currentInstall?.totalBytes ?? appUpdate?.bytes
@@ -498,6 +525,15 @@ export const Sidebar = memo(function Sidebar({
     }
   }
 
+  const dismissUpdate = () => {
+    if (!appUpdate) return
+    const version = appUpdate.latest
+    closeUpdateTip()
+    void updateSettings({ dismissedUpdateVersion: version }).catch((error: unknown) => {
+      showToast(t(errorText(error)), 'error')
+    })
+  }
+
   // What the ring cannot say: the installer size and the current phase.
   // Nothing else belongs in this card — except the one thing a build without an
   // installer of its own has to explain, because its click leaves the app.
@@ -505,17 +541,20 @@ export const Sidebar = memo(function Sidebar({
     if (!appUpdate) return { title: '', rows: [] as SidebarTipRow[] }
     const manual = !updateSupported
     const status = updateFailed
-      ? t('Update failed')
+      ? (currentInstall?.error?.trim() ? t(currentInstall.error) : t('Update failed'))
       : updateReady
         ? t('Ready to restart')
-        : updateInstalling
+        : updateRestarting
           ? t('Restarting to install the update…')
-          : updateDownloading
-            ? `${t('Downloading…')} ${updatePercent}%`
-            : manual
-              ? t('Open download page')
-              : t('Download update')
+          : updateVerifying
+            ? t('Verifying the update…')
+            : updateDownloading
+              ? `${t('Downloading…')} ${updatePercent}%`
+              : manual
+                ? t('Open download page')
+                : t('Download update')
     const rows: SidebarTipRow[] = []
+    rows.push({ label: t('Current version'), value: `v${appUpdate.current}` })
     if (updateInstallerBytes) {
       rows.push({ label: t('Installer size'), value: formatBytes(updateInstallerBytes) })
     }
@@ -526,13 +565,19 @@ export const Sidebar = memo(function Sidebar({
         value: t('Development and portable builds install from the release page; the installed app updates itself.')
       })
     }
-    return { title: `v${appUpdate.latest}`, rows }
+    return { title: `Pi Desktop v${appUpdate.latest}`, rows }
   }
   const updateTipContent = updateTipAnchor && appUpdate ? getUpdateTip() : null
 
+  // The popover carries the Markdown renderer; warm it while an update is
+  // offered so the first hover opens without a chunk-loading beat.
+  useEffect(() => {
+    if (appUpdate && showUpdateControl) UpdateTipBody.preload()
+  }, [appUpdate, showUpdateControl])
+
   useEffect(() => {
     if (!updateTipAnchor) return
-    const clear = () => setUpdateTipAnchor(null)
+    const clear = () => closeUpdateTip()
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
       // Escape closes the topmost thing first: while this tip is up it is the
@@ -553,7 +598,7 @@ export const Sidebar = memo(function Sidebar({
       document.removeEventListener('visibilitychange', onVisibility)
       document.documentElement.removeEventListener('mouseleave', clear)
     }
-  }, [updateTipAnchor])
+  }, [closeUpdateTip, updateTipAnchor])
 
   useEffect(() => {
     if (searchOpen) searchInputRef.current?.focus()
@@ -2475,18 +2520,30 @@ export const Sidebar = memo(function Sidebar({
                   ? 'Restart and install'
                   : !updateSupported
                     ? 'Open download page'
-                    : updateInstalling
+                    : updateRestarting
                       ? 'Restarting to install the update…'
-                      : updateDownloading
-                        ? 'Downloading update…'
-                        : 'Download update'
+                      : updateVerifying
+                        ? 'Verifying the update…'
+                        : updateDownloading
+                          ? 'Downloading update…'
+                          : 'Download update'
               )}
               aria-describedby={updateTipAnchor ? SIDEBAR_TIP_ID : undefined}
               aria-disabled={updateBusy || undefined}
-              onMouseEnter={(event) => setUpdateTipAnchor(event.currentTarget)}
-              onMouseLeave={() => setUpdateTipAnchor(null)}
-              onFocus={(event) => setUpdateTipAnchor(event.currentTarget)}
-              onBlur={() => setUpdateTipAnchor(null)}
+              onMouseEnter={(event) => {
+                clearUpdateTipClose()
+                setUpdateTipAnchor(event.currentTarget)
+              }}
+              onMouseLeave={closeUpdateTipSoon}
+              onFocus={(event) => {
+                clearUpdateTipClose()
+                setUpdateTipAnchor(event.currentTarget)
+              }}
+              onBlur={(event) => {
+                const next = event.relatedTarget
+                if (next instanceof Node && updateTipCardRef.current?.contains(next)) return
+                closeUpdateTipSoon()
+              }}
               onClick={() => void startAppUpdate()}
             >
               <span className="sidebar__update-mark" aria-hidden="true">
@@ -2515,8 +2572,22 @@ export const Sidebar = memo(function Sidebar({
           anchor={updateTipAnchor}
           title={updateTipContent.title}
           rows={updateTipContent.rows}
-          onDismiss={() => setUpdateTipAnchor(null)}
-        />
+          variant="update"
+          cardRef={updateTipCardRef}
+          onDismiss={closeUpdateTip}
+          onMouseEnter={clearUpdateTipClose}
+          onMouseLeave={closeUpdateTipSoon}
+        >
+          {appUpdate ? (
+            <UpdateTipBody
+              version={appUpdate.latest}
+              install={currentInstall}
+              supported={updateSupported}
+              onAction={() => void startAppUpdate()}
+              onDismiss={dismissUpdate}
+            />
+          ) : null}
+        </SidebarTip>
       ) : null}
 
       {pendingRemove ? (
@@ -3085,6 +3156,7 @@ const SessionRow = memo(function SessionRow({
             // The card is the pull request, not the conversation: its own title
             // is the row's, and no conversation metadata sits above it.
             title={title}
+            updatedAt={session.updatedAt}
             rows={[]}
             variant="pull-request"
             cardRef={tip.cardRef}
@@ -3096,6 +3168,7 @@ const SessionRow = memo(function SessionRow({
           <SidebarTip
             anchor={tip.tip.anchor}
             title={title}
+            updatedAt={session.updatedAt}
             rows={tip.tip.payload.rows}
             variant="conversation"
             onDismiss={tip.dismiss}

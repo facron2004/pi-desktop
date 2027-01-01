@@ -128,7 +128,6 @@ export const AppMenuBar = memo(function AppMenuBar({
   onOpenReview,
   onOpenCommands,
   onOpenBrowser,
-  onOpenImages,
   onOpenSwarm,
   onOpenScheduledTasks,
   onOpenMarketplace,
@@ -160,7 +159,6 @@ export const AppMenuBar = memo(function AppMenuBar({
   onOpenReview: () => void
   onOpenCommands: () => void
   onOpenBrowser: () => void
-  onOpenImages: () => void
   onOpenSwarm: () => void
   onOpenScheduledTasks: () => void
   onOpenMarketplace: () => void
@@ -404,7 +402,6 @@ export const AppMenuBar = memo(function AppMenuBar({
             { label: t('Commands'), onSelect: onOpenCommands, shortcut: chord('open-commands'), disabled: settingsOpen },
             { label: t('Project files'), onSelect: onOpenFiles, shortcut: chord('open-files'), disabled: settingsOpen },
             { label: t('Browser'), onSelect: onOpenBrowser, shortcut: chord('open-browser'), disabled: settingsOpen },
-            { label: t('Images'), onSelect: onOpenImages, shortcut: chord('open-images'), disabled: settingsOpen },
             { label: t('Swarm'), onSelect: onOpenSwarm, shortcut: chord('open-swarm'), disabled: settingsOpen },
             {
               label: t('Terminal'),

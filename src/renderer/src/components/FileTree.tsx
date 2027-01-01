@@ -472,6 +472,22 @@ export function FileTree({ root, onOpen }: FileTreeProps) {
                 event.preventDefault()
                 first.focus()
               }
+              return
+            }
+            // ArrowUp from the field lands on the last visible result, the way
+            // the review and commit-history filters reach the end of their lists.
+            if (event.key === 'ArrowUp') {
+              const visible = (selector: string) =>
+                [...(treeRef.current?.querySelectorAll<HTMLElement>(selector) ?? [])].filter(
+                  (row) => row.getClientRects().length > 0
+                )
+              const results = visible('[data-tree-result]')
+              const rows = results.length > 0 ? results : query.trim() ? [] : visible('[data-tree-row]')
+              const last = rows[rows.length - 1]
+              if (last) {
+                event.preventDefault()
+                last.focus()
+              }
             }
           }}
         />

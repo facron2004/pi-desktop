@@ -24,7 +24,6 @@ test('the panel derives each page chord from the one shortcut table', () => {
     ['browser', 'open-browser'],
     ['changes', 'open-changes'],
     ['review', 'open-review'],
-    ['images', 'open-images'],
     ['swarm', 'open-swarm']
   ] as const) {
     assert.match(

@@ -1,0 +1,164 @@
+.update-shutdown {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  display: grid;
+  place-items: center;
+  padding: var(--sp-6);
+  background: var(--scrim);
+  animation: fade var(--dur-fast) var(--ease);
+}
+
+.update-shutdown__card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-3);
+  text-align: center;
+  width: min(440px, 100%);
+  padding: var(--sp-5);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-lg);
+  background: var(--surface-overlay);
+  box-shadow: var(--shadow-lg);
+  animation: pop var(--dur-fast) var(--ease);
+}
+
+/* The app itself is updating, so the app's own icon stands in for the
+   progress spinner: still, centered, and unmistakably this app. */
+.update-shutdown__icon {
+  flex: 0 0 auto;
+  width: 48px;
+  height: 48px;
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-card);
+}
+
+.update-shutdown__title {
+  margin: var(--sp-1) 0 0;
+  color: var(--text-primary);
+  font-size: var(--text-md);
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.update-shutdown__detail {
+  margin: calc(var(--sp-1) * -1) 0 0;
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+  line-height: var(--leading-small);
+  overflow-wrap: anywhere;
+}
+
+/* A battery: one connected shell with a terminal cap on the right, and six
+   cells inside that charge up left to right and hold until the cycle resets. */
+.update-shutdown__track {
+  position: relative;
+  display: flex;
+  gap: 2px;
+  width: 100%;
+  height: 14px;
+  padding: 2px;
+  border: 1px solid color-mix(in srgb, var(--text-primary) 16%, transparent);
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
+}
+
+.update-shutdown__track::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  right: -6px;
+  width: 4px;
+  border-radius: 0 2px 2px 0;
+  background: color-mix(in srgb, var(--text-primary) 16%, transparent);
+}
+
+.update-shutdown__cell {
+  flex: 1 1 0;
+  border-radius: 2px;
+  background: var(--accent);
+  opacity: 0.18;
+  animation-duration: 2.4s;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+}
+
+.update-shutdown__cell:nth-child(1) {
+  animation-name: update-shutdown-charge-1;
+}
+
+.update-shutdown__cell:nth-child(2) {
+  animation-name: update-shutdown-charge-2;
+}
+
+.update-shutdown__cell:nth-child(3) {
+  animation-name: update-shutdown-charge-3;
+}
+
+.update-shutdown__cell:nth-child(4) {
+  animation-name: update-shutdown-charge-4;
+}
+
+.update-shutdown__cell:nth-child(5) {
+  animation-name: update-shutdown-charge-5;
+}
+
+.update-shutdown__cell:nth-child(6) {
+  animation-name: update-shutdown-charge-6;
+}
+
+/* Each cell stays dim until its turn, lights up, and the whole battery holds
+   a full charge before the cycle resets — charging, not flying blocks. */
+@keyframes update-shutdown-charge-1 {
+  0%, 2% { opacity: 0.18; }
+  6%, 90% { opacity: 1; }
+  96%, 100% { opacity: 0.18; }
+}
+
+@keyframes update-shutdown-charge-2 {
+  0%, 14% { opacity: 0.18; }
+  18%, 90% { opacity: 1; }
+  96%, 100% { opacity: 0.18; }
+}
+
+@keyframes update-shutdown-charge-3 {
+  0%, 26% { opacity: 0.18; }
+  30%, 90% { opacity: 1; }
+  96%, 100% { opacity: 0.18; }
+}
+
+@keyframes update-shutdown-charge-4 {
+  0%, 38% { opacity: 0.18; }
+  42%, 90% { opacity: 1; }
+  96%, 100% { opacity: 0.18; }
+}
+
+@keyframes update-shutdown-charge-5 {
+  0%, 50% { opacity: 0.18; }
+  54%, 90% { opacity: 1; }
+  96%, 100% { opacity: 0.18; }
+}
+
+@keyframes update-shutdown-charge-6 {
+  0%, 62% { opacity: 0.18; }
+  66%, 90% { opacity: 1; }
+  96%, 100% { opacity: 0.18; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .update-shutdown,
+  .update-shutdown__card {
+    animation: none;
+  }
+
+  /* A still frame: the battery rests half charged instead of cycling. */
+  .update-shutdown__cell {
+    animation: none;
+  }
+
+  .update-shutdown__cell:nth-child(-n + 3) {
+    opacity: 1;
+  }
+}

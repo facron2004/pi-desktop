@@ -203,11 +203,14 @@ export function summarizeTool(tool: ToolItem): ToolSummary {
       break
     }
     case 'goal': {
-      // The outcome is the card's verb: "Complete" alone would read as a
-      // nameless status on a tool that is not obviously Goal Mode's.
-      const status = str(args.status)
-      label = status === 'complete' ? 'Goal complete' : status === 'blocked' ? 'Goal blocked' : 'Goal'
-      detail = oneLine(str(args.summary))
+      // In continuous mode a completed step is progress. Only Pi's result
+      // says which kind of report was accepted. Old sessions only have args.
+      const reported = (tool.details as { status?: unknown } | undefined)?.status
+      const status = tool.status === 'ok' ? str(reported) || str(args.status) : ''
+      label = status === 'unchanged' ? 'No new progress'
+        : status === 'progress' ? 'Goal progress'
+        : status === 'complete' ? 'Goal complete' : status === 'blocked' ? 'Goal blocked' : 'Goal'
+      detail = status === 'unchanged' ? '' : oneLine(str(args.summary))
       break
     }
     case 'subagent': {

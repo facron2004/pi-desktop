@@ -2,7 +2,7 @@
   "name": "@facron2004/pi-office-excel",
   "version": "1.0.1",
   "displayName": "Excel 表格",
-  "description": "Python · 读取、生成与修改 Excel .xlsx/.csv：公式、格式、筛选、图表、大数据流式读写，交付前重新校验。",
+  "description": "Python · Read, create and edit Excel .xlsx and .csv files: formulas, formatting, filters, charts and a checked hand-off.",
   "keywords": [
     "pi-package",
     "office",
@@ -34,6 +34,7 @@
   ],
   "pi": {
     "displayName": "Excel 表格",
+    "annotation": "需要 Python · 读取、生成与修改 Excel .xlsx/.csv：公式、格式、筛选、图表、大数据流式读写，交付前重新校验。",
     "icon": "./icon.svg",
     "category": "office",
     "skills": [

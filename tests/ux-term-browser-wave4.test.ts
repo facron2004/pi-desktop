@@ -206,34 +206,6 @@ test('BrowserView resets stale navigation state across request/remount and shows
 })
 
 /* ------------------------------------------------------------------ *
- * ImageViewer: pan, wheel zoom, Copy image, fallback meta, spinner,
- * SVG & saveCopy guards, and narrow-width wrap
- * ------------------------------------------------------------------ */
-
-test('ImageViewer supports drag-pan, wheel zoom, Copy image, activeMeta fallback, loading spinner, SVG/save guards, and 360px wrap', () => {
-  const tsx = read('src/renderer/src/components/ImageViewer.tsx')
-  const css = read('src/renderer/src/styles/browser-and-images.css')
-
-  assert.match(tsx, /draggable=\{false\}/)
-  assert.match(tsx, /onPointerDown=/)
-  // The wheel is listened to on the stage node itself, so it can be
-  // non-passive and stop the page from scrolling under the picture.
-  assert.match(tsx, /addEventListener\('wheel', onWheel, \{ passive: false \}\)/)
-  assert.match(tsx, /new ClipboardItem\(\{ 'image\/png': blob \}\)/)
-  assert.match(tsx, /const activeMeta: ProjectImage \| null =[\s\S]{0,120}?activeInfo \?\?/)
-  assert.match(tsx, /loadingImage \?/)
-  assert.match(tsx, /natural && natural\.width > 0 && natural\.height > 0/)
-  assert.match(tsx, /const isSvg = Boolean\(activeMeta && \/\\\.svg\$\/i\.test\(activeMeta\.path\)\)/)
-  assert.match(tsx, /disabled=\{isSvg\}/)
-  assert.match(tsx, /if \(savingRef\.current\) return/)
-  assert.match(tsx, /if \(key === 'Escape'\) \{[\s\S]{0,120}?event\.preventDefault\(\)[\s\S]{0,60}?setZoom\('fit'\)/)
-  assert.match(css, /\.image-viewer__stage\[data-zoom='custom'\]\s*\{[\s\S]*?cursor:\s*grab;/)
-  assert.match(css, /\.image-viewer__stage\[data-panning='true'\]\s*\{[\s\S]*?cursor:\s*grabbing;/)
-  assert.match(css, /\.image-viewer__meta\s*\{[\s\S]*?flex-wrap:\s*wrap;/)
-  assert.match(css, /\.image-viewer__actions\s*\{[\s\S]*?gap:\s*var\(--sp-hair\);/)
-})
-
-/* ------------------------------------------------------------------ *
  * Main IPC: HTML browser routing, image openPath, imagesOnly pickFiles,
  * multi-folder workspaces:remove, and Unicode case-fold text search
  * ------------------------------------------------------------------ */

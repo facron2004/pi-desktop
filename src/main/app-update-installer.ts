@@ -443,6 +443,15 @@ async function streamReleaseAsset(
       verify,
       createWriteStream(target, { flags: 'w', mode: 0o600 })
     )
+    // Every byte is on disk; what remains is checking it. The final 100%
+    // downloading event still comes from the caller once the file is in place.
+    options.onProgress({
+      version,
+      stage: 'verifying',
+      percent: 99,
+      transferredBytes: asset.size,
+      totalBytes: asset.size
+    })
     if (transferred !== asset.size || hash.digest('hex') !== asset.digest.slice(7).toLowerCase()) {
       throw new Error('The update download failed verification. Please try again.')
     }

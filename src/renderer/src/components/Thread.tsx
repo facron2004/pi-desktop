@@ -750,6 +750,15 @@ export const Thread = memo(function Thread() {
   // says the request is on its way.
   const liveRunSummaryInTurn =
     isLiveRunSummary(run) && visibleTurns.length > 0 && runWorksInTurn(run, visibleTurns[visibleTurns.length - 1])
+  // The per-turn status row carries the live reading whenever the last turn
+  // owns the run — its prompt, or the notices it holds. A manual compaction on
+  // an otherwise settled conversation is one of those: `run.compaction` is set
+  // while `run.settled` stays true, so `isLiveRunSummary` says no, and gating
+  // the standalone row on it alone said "Compacting context…" twice — once in
+  // the turn and once below the transcript. The standalone row is only for a
+  // run no turn owns yet.
+  const liveStatusInTurn =
+    visibleTurns.length > 0 && runWorksInTurn(run, visibleTurns[visibleTurns.length - 1])
   const revealOlderHistory = useCallback(() => {
     if (firstVisibleTurn === 0) return
     writeHistoryFirstVisibleTurn(sessionKey, Math.max(0, firstVisibleTurn - HISTORY_PAGE_TURNS))
@@ -1805,7 +1814,7 @@ export const Thread = memo(function Thread() {
           })}
         </ThreadEnvStoreProvider>
 
-        {!liveRunSummaryInTurn && runOpen ? (
+        {runOpen && !liveStatusInTurn ? (
           <RunStatusRow
             run={run}
             transport={transport}

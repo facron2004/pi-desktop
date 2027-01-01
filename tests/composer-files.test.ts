@@ -587,3 +587,12 @@ test('FileTree drags non-deleted changed files, gates search spinner on workspac
   assert.match(tree, /setSearching\(hasQuery\)/)
   assert.match(tree, /if \(!workspaceSynced\) \{[\s\S]{0,120}?setSearching\(false\)/)
 })
+
+test('FileTree search field reaches the last visible row with ArrowUp', () => {
+  const tree = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/FileTree.tsx'), 'utf8')
+  const field = tree.slice(tree.indexOf('ref={searchInputRef}'))
+  const handler = field.slice(0, field.indexOf('/>'))
+  assert.match(handler, /if \(event\.key === 'ArrowUp'\)/)
+  assert.match(handler, /\[data-tree-result\]/)
+  assert.match(handler, /last\.focus\(\)/)
+})

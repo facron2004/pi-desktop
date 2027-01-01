@@ -24,9 +24,9 @@ import { AutoTitleService } from './auto-title'
 import { MemoryStore } from './memory/store'
 import { ScheduledTaskService } from './scheduled-tasks'
 import { ScheduledTaskBridgeServer } from './scheduled-tasks-bridge'
+import { listAvailableModelSpecs } from './model-availability'
 import { cleanupStaticExtensionCache, isActiveRuntimeScratchEntry, PiRuntime } from './pi/runtime'
 import { readAgentPresets } from './pi/agents'
-import { fetchNpmCatalog } from './npm-catalog'
 import { SessionSupervisor } from './pi/supervisor'
 import { MainConversationMirror } from './pi/main-mirror'
 import { SideChatBridgeServer } from './pi/side-chat-bridge'
@@ -876,6 +876,7 @@ async function cleanupOrphanedScratchFiles(): Promise<void> {
 interface CoreServices {
   settingsStore: SettingsStore
   supervisor: SessionSupervisor
+  remoteProviderStore: ProviderStore
   memoryService: MemoryService
   autoTitleService: AutoTitleService
   scheduledTaskService: ScheduledTaskService
@@ -1036,6 +1037,9 @@ async function initCoreServicesAndStandby(): Promise<CoreServices | null> {
   mem.attach(sup)
   mem.startupScan()
 
+  const remoteProviderStore = new ProviderStore(
+    process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), '.pi', 'agent')
+  )
   const scheduledTasks = new ScheduledTaskService({
     userData: app.getPath('userData'),
     settings: settingsStore,
@@ -1044,7 +1048,11 @@ async function initCoreServicesAndStandby(): Promise<CoreServices | null> {
       const user = settingsStore.get().customInstructions?.trim()
       const memory = mem.promptFor(cwd).trim()
       return [user, memory].filter(Boolean).join('\n\n---\n\n') || undefined
-    }
+    },
+    availableModels: () => listAvailableModelSpecs({
+      supervisor: sup,
+      listProfiles: () => remoteProviderStore.listAsync()
+    })
   })
   scheduledTaskService = scheduledTasks
   // The conversation's `desktop_schedule` tool creates a task through this
@@ -1106,6 +1114,7 @@ async function initCoreServicesAndStandby(): Promise<CoreServices | null> {
   return {
     settingsStore,
     supervisor: sup,
+    remoteProviderStore,
     memoryService: mem,
     autoTitleService: autoTitle,
     scheduledTaskService: scheduledTasks,
@@ -1147,6 +1156,7 @@ async function start(): Promise<void> {
   const {
     settingsStore,
     supervisor: sup,
+    remoteProviderStore,
     memoryService: mem,
     scheduledTaskService: scheduledTasks,
     sideChatBindings: sideBindings,
@@ -1168,9 +1178,6 @@ async function start(): Promise<void> {
   terminalManager = new TerminalManager(
     (channel, payload) => sendToWindow(mainWindow, channel, payload),
     lazyPtySpawn
-  )
-  const remoteProviderStore = new ProviderStore(
-    process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(), '.pi', 'agent')
   )
   remoteAccess = new RemoteAccessService({
     userData: app.getPath('userData'),
@@ -1291,15 +1298,6 @@ async function start(): Promise<void> {
 
   scheduleCapture({ window: mainWindow, supervisor: sup })
   scheduleWindowClose({ window: mainWindow })
-
-  // Warm the catalog index while the window settles: the desk page asks for
-  // its first page, and the npm-derived index is read once for every query
-  // rather than one server-rendered page per click. Harness runs stay offline
-  // so their captures are deterministic.
-  if (!process.env.PI_DESKTOP_SCREENSHOT) {
-    const warmup = setTimeout(() => void fetchNpmCatalog().catch(() => {}), 5000)
-    warmup.unref?.()
-  }
 
   app.on('activate', () => {
     if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {

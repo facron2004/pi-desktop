@@ -470,12 +470,36 @@
 
 /* The step being worked on now keeps full contrast and a filled ring; it is
    not a finished step, so it carries no check and no strike-through. Its own
-   hue is at full strength — the one chip in the column that is fully lit. */
+   hue is at full strength — the one chip in the column that is fully lit. It
+   also breathes, the same slow opacity pulse as a running status lamp: the
+   row and its lit chip dim together, so the reader can tell which step is
+   moving without a second spinner. */
 .task-panel__check[data-active] .task-panel__check-mark {
   border-color: var(--plan-step, var(--text-secondary));
   background: color-mix(in srgb, var(--plan-step, var(--text-secondary)) 18%, transparent);
   color: var(--plan-step, var(--text-secondary));
   font-weight: 600;
+}
+
+.task-panel__check[data-active] {
+  animation: task-step-breathe 1.6s ease-in-out infinite;
+}
+
+@keyframes task-step-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.55;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .task-panel__check[data-active] {
+    animation: none;
+  }
 }
 
 /* ---- deliverables ---------------------------------------------------- */

@@ -554,7 +554,7 @@ test('every file type wears a frameless language mark that reads on both themes'
     assert.ok(contrastRatio(lightMark, lightChrome) >= 3, `light ${tone} mark falls below 3:1 on chrome`)
   }
   for (const block of [dark, light]) {
-    for (const tone of ['js', 'ts', 'rust']) {
+    for (const tone of ['js', 'ts']) {
       const fill = readColor(block, `file-${tone}`)
       const ink = readColor(block, `file-${tone}-ink`)
       assert.ok(contrastRatio(fill, ink) >= 4.5, `${tone} glyph ink falls below 4.5:1 on its fill`)

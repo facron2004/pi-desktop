@@ -20,8 +20,8 @@ const PREVIEW_CHARS = 900
  * artifact is the card: a preview of it (the picture itself, or the top of the
  * rendered document), its name, its format and size, and an arrow that is the
  * door — a press opens the file in the right panel (the Files viewer renders a
- * document, an HTML page as the page itself, the Images page selects a
- * picture), where it is read at full size.
+ * document, an HTML page as the page itself, and the Canvas imports a picture),
+ * where it is read at full size.
  * There is no section head above the list: one artifact is one card, and a
  * count above them only repeated what the cards already say. The card is a
  * glance; it is not a second viewer.

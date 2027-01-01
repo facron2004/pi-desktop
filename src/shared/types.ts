@@ -288,13 +288,13 @@ export interface ForkTarget {
 
 /** What the app shell is asked to show in the inspector. */
 export interface InspectorRequest {
-  tab?: 'changes' | 'files' | 'review' | 'browser' | 'images' | 'side-chat' | 'context'
+  tab?: 'changes' | 'files' | 'review' | 'browser' | 'canvas' | 'side-chat' | 'context'
   /** A file to open, optionally at a line. */
   file?: string
   line?: number
   /** An absolute http(s) URL to load in the Browser page. */
   url?: string
-  /** An absolute image path to select in the Images page. */
+  /** An absolute image path for the Canvas to import. */
   image?: string
 }
 
@@ -657,7 +657,6 @@ export type AppMenuAction =
   | 'open-review'
   | 'open-files'
   | 'open-browser'
-  | 'open-images'
   | 'open-swarm'
   | 'toggle-terminal'
   | 'open-scheduled'
@@ -1160,7 +1159,7 @@ export type AppLanguage = 'en' | 'zh-CN'
 export type PermissionMode = 'ask' | 'auto' | 'full'
 /**
  * A conversation's task mode. Plan explores without writing and submits its
- * plan for approval; Goal keeps working until the goal is done or blocked;
+ * plan for approval; Goal keeps working until stopped or blocked by default;
  * Swarm makes it lead a team of named workers that stay alive across turns;
  * Plugin makes it build or modify a Pi extension.
  *
@@ -1526,9 +1525,12 @@ export interface UpdateCheckStamps {
   piCli?: number
 }
 
+/** The stages an in-app app-update operation moves through. */
+export type AppUpdateProgressStage = 'downloading' | 'verifying' | 'preparing' | 'installing'
+
 export interface AppUpdateProgress {
   version: string
-  stage: 'downloading' | 'installing'
+  stage: AppUpdateProgressStage
   percent: number
   /** Bytes already written to the staging file. */
   transferredBytes?: number
@@ -1542,6 +1544,24 @@ export interface DownloadedAppUpdate {
   /** Installer size in bytes. */
   bytes?: number
 }
+
+/** The Markdown release notes for one release, with where they came from. */
+export interface ReleaseNotes {
+  version: string
+  markdown: string
+  source: 'bundled' | 'cache' | 'remote'
+}
+
+/**
+ * What the previous update attempt produced, consumed once on the next launch.
+ *
+ * The old app writes the attempt before it quits. A new version sees `updated`
+ * and drops the progress bar; the old version coming back after a failed
+ * install sees `failed` and can say the update did not finish.
+ */
+export type UpdateOutcome =
+  | { kind: 'updated'; version: string }
+  | { kind: 'failed'; fromVersion: string; targetVersion: string }
 
 /** Progress of the bundled Pi CLI upgrade while npm is running. */
 export interface PiCliUpgradeProgress {
@@ -2266,6 +2286,10 @@ export interface PiDesktopBridge {
     updateState(): Promise<UpdateState | null>
     /** When each automatic check last answered, kept across launches. */
     updateCheckStamps(): Promise<UpdateCheckStamps>
+    /** The release notes for one version, defaulting to the running version. */
+    releaseNotes(version?: string): Promise<ReleaseNotes | null>
+    /** The outcome of the update attempt the previous launch started, read once. */
+    updateOutcome(): Promise<UpdateOutcome | null>
     /**
      * Download and verify an app release without restarting. The installer
      * stays on disk, so a restart can offer it again.

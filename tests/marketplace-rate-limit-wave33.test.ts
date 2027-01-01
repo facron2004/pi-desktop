@@ -38,15 +38,16 @@ test('403 and 429 become the rate-limit notice, everything else survives', () =>
   )
 })
 
-test('both catalog failure paths describe the error before showing it', () => {
+test('both shelf failure paths describe the error before showing it', () => {
   const marketplace = read('src/renderer/src/components/Marketplace.tsx')
   assert.match(
     marketplace,
     /import \{ describeMarketplaceError \} from '\.\.\/lib\/marketplace-error'/
   )
+  // A failed shelf read is a banner, not an empty shop.
   assert.match(marketplace, /setError\(describeMarketplaceError\(errorMessage\(cause\)\)\)/)
-  assert.match(
-    marketplace,
-    /truncateOutput\(t\(describeMarketplaceError\(errorMessage\(cause\)\)\)\)/
-  )
+  // An install failure summarizes its CLI output before it is shown, on both
+  // the answered-error and thrown-error paths.
+  assert.match(marketplace, /summarizeInstallFailure\(result\.output\) \|\| t\('Install failed'\)/)
+  assert.match(marketplace, /summarizeInstallFailure\(errorMessage\(cause\)\)/)
 })

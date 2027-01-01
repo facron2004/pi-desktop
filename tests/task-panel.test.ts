@@ -341,7 +341,7 @@ test('the rail stops inside a parallel batch and skips newer proposals', () => {
   ])
 })
 
-test('image deliverables are routed to the renderer, not the Files viewer', () => {
+test('image deliverables are routed to the Canvas, not the Files viewer', () => {
   // The set has to match IMAGE_MIME in main so a picture the viewer can draw
   // never falls through to a text tab.
   for (const name of ['shot.png', 'a.JPG', 'frame.jpeg', 'anim.gif', 'pic.webp', 'raw.bmp', 'vector.svg', 'fav.ico', 'next.avif']) {
@@ -365,7 +365,7 @@ test('image deliverables are routed to the renderer, not the Files viewer', () =
     'utf8'
   )
   assert.match(opener, /isImageName\(name\)/)
-  assert.match(opener, /tab: 'images', image: target/)
+  assert.match(opener, /tab: 'canvas', image: target/)
   assert.match(opener, /tab: 'files', file: target/)
   const rail = readFileSync(
     path.resolve(process.cwd(), 'src/renderer/src/components/TaskPanel.tsx'),
@@ -399,6 +399,17 @@ test('a turn’s artifacts are the documents and pictures it wrote, not source o
     ['report.md', 'report.md'],
     ['notes.md', 'notes.md']
   ])
+})
+
+test('a running checklist cannot announce completion before the tool succeeds', () => {
+  const first = tool({ id: 'first', toolName: 'desktop_todo', status: 'ok',
+    args: { items: [{ text: 'Check totals', status: 'in_progress' }] } })
+  const last = tool({ id: 'final', toolName: 'desktop_todo',
+    args: { items: [{ text: 'Check totals', status: 'completed' }] } })
+  for (const status of ['running', 'aborted', 'error', 'proposed'] as const) {
+    assert.equal(extractPlan([first, { ...last, status }])?.done, 0)
+  }
+  assert.equal(extractPlan([first, { ...last, status: 'ok' }])?.done, 1)
 })
 
 test('child progress skips checklist history but a simultaneous todo failure restores the previous plan', () => {
@@ -667,6 +678,29 @@ test("a step's rank wears its own hue, and a finished step leaves the palette", 
     css,
     /\[data-active\] \.task-panel__check-mark \{[^}]*border-color: var\(--plan-step, var\(--text-secondary\)\);/,
     'the active chip is not fully lit'
+  )
+  // The step being worked on breathes with the same slow opacity pulse as the
+  // running lamp; a done or idle row never animates, and reduced-motion
+  // readers get the still lit chip.
+  assert.match(
+    css,
+    /\.task-panel__check\[data-active\] \{[^}]*animation: task-step-breathe 1\.6s ease-in-out infinite;/,
+    'the active step does not blink'
+  )
+  assert.match(
+    css,
+    /@keyframes task-step-breathe \{[^}]*0%,\s*100% \{\s*opacity: 1;\s*\}\s*50% \{\s*opacity: 0\.55;\s*\}\s*\}/,
+    'the active step keyframes are missing or malformed'
+  )
+  assert.match(
+    css,
+    /@media \(prefers-reduced-motion: reduce\) \{\s*\.task-panel__check\[data-active\] \{\s*animation: none;\s*\}\s*\}/,
+    'reduced motion does not still the active step'
+  )
+  assert.doesNotMatch(
+    css,
+    /\.task-panel__check\[data-done\][^{]*\{[^}]*animation:/,
+    'a finished step animates'
   )
 })
 

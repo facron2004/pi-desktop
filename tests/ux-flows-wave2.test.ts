@@ -63,8 +63,14 @@ test('Finding 3: Marketplace opens real GitHub URLs, clears stale tab cards, ign
   const marketplace = read('src/renderer/src/components/Marketplace.tsx')
 
   assert.match(marketplace, /const target = entry\.repo \? `https:\/\/github\.com\/\$\{entry\.repo\}` : entry\.url/, 'openGithub must open github.com when entry.repo is set')
-  assert.match(marketplace, /const switchKind = \(next: MarketplaceKind\) => \{[\s\S]{0,200}?setSnapshot\(EMPTY_SNAPSHOT\)[\s\S]{0,120}?setStatus\('loading'\)/, 'switchKind must clear stale cards and show loading skeletons')
-  assert.match(marketplace, /Promise<'ok' \| 'error' \| 'stale'>/, 'loadPage must distinguish stale requests from errors')
+  assert.match(
+    marketplace,
+    /const switchKind = \(next: MarketplaceKind\) => \{[\s\S]{0,160}?setKind\(next\)[\s\S]{0,80}?setCategory\(null\)/,
+    'switchKind only changes the section; the shelf is already local'
+  )
+  assert.doesNotMatch(marketplace, /piCatalog|setSnapshot\(EMPTY_SNAPSHOT\)/, 'the shop must not read the Pi community catalog')
+  assert.match(marketplace, /officialMarketplaceEntries\(\)/, 'curated upstream packages are part of the shelf')
+  assert.match(marketplace, /Promise<'ok' \| 'error' \| 'stale'>/, 'refresh must distinguish a stale shelf read from an error')
   assert.match(marketplace, /if \(outcome === 'ok'\) showToast\('success', t\('Marketplace updated'\)\)\s*else if \(outcome === 'error'\) showToast\('error', t\('Could not refresh the marketplace'\)\)/, 'refresh must not toast an error on stale requests')
   // The shop keeps two sections and one search row: themes and prompt
   // templates are files the agent reads, and the sort control and Mine filter

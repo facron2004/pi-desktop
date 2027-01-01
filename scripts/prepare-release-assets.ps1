@@ -72,6 +72,15 @@ foreach ($entry in $assets.GetEnumerator()) {
   $published += $target
 }
 
+# 应用内更新读取的发布说明，与 GitHub Release 正文同源（docs/releases/v<版本>.md）。
+# 它是给更新弹窗用的普通资产，不参与二进制的校验和；缺了只警告，不拦发布。
+$notesSource = Join-Path $root "docs/releases/v$Version.md"
+if (Test-Path -LiteralPath $notesSource -PathType Leaf) {
+  Copy-Item -LiteralPath $notesSource -Destination (Join-Path $out 'RELEASE_NOTES.md') -Force
+} else {
+  Write-Warning "找不到发布说明 $notesSource，本次发布不含应用内更新说明（RELEASE_NOTES.md）"
+}
+
 # 校验值跟发布页上的文件名一致。
 $lines = foreach ($file in $published) {
   $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()

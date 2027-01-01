@@ -2,7 +2,7 @@
   "name": "@facron2004/pi-xiaohongshu",
   "version": "1.0.1",
   "displayName": "小红书运营",
-  "description": "CLI 登录 · 小红书内容运营：账号定位、选题、爆款标题、笔记正文、封面文案、标签、内容日历与数据复盘。",
+  "description": "CLI sign-in · Xiaohongshu content work: positioning, topics, titles, note copy, covers, tags, a content calendar and a metrics review.",
   "keywords": [
     "pi-package",
     "xiaohongshu",
@@ -38,6 +38,7 @@
   ],
   "pi": {
     "displayName": "小红书运营",
+    "annotation": "命令行登录 · 小红书内容运营：账号定位、选题、爆款标题、笔记正文、封面文案、标签、内容日历与数据复盘。",
     "icon": "./icon.svg",
     "category": "social",
     "skills": [

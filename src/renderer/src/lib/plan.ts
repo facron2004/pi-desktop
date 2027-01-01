@@ -349,6 +349,9 @@ function todoPlan(items: ThreadItem[]): Plan | null {
     if (item.status === 'proposed' || item.status === 'error' || item.status === 'aborted') continue
     const entries = todoEntries(item)
     if (!entries) continue
+    // Pi announces the start before it validates a call. Preview a new plan
+    // immediately, but keep prior progress until a checkmark is accepted.
+    if (item.status === 'running' && entries.some(entry => entry.done)) continue
     let plan = planObjectCache.get(item)
     if (!plan) {
       plan = {

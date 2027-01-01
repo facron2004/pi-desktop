@@ -52,6 +52,7 @@ import type {
   PiEvent,
   PiCatalogQuery,
   PiCliUpgradeProgress,
+  ReleaseNotes,
   RuntimeEnsureOptions,
   RuntimeEvent,
   RuntimeQueueEvent,
@@ -69,6 +70,7 @@ import type {
   TerminalCreateOptions,
   TextSearchResult,
   TrayConversation,
+  UpdateOutcome,
   UpdateState,
   UpgradeResult,
   VersionCheckResult,
@@ -101,6 +103,8 @@ import {
   readUpdateStateForVersion,
   writeUpdateState
 } from './update-state'
+import { isReleaseVersion, loadReleaseNotes } from './update-notes'
+import { clearUpdateAttempt, consumeUpdateAttempt, recordUpdateAttempt } from './update-attempt'
 import { beginBundledPiCliMaintenance, checkAuth, killProcessTree, piVersion, runPiCli } from './pi/cli'
 import { suggestNextPrompt } from './prompt-prediction'
 import { forgetPiLaunchCache, resolvePiLaunch } from './pi/locate'
@@ -1621,6 +1625,11 @@ function traceIpcHandlers(): void {
 export function registerIpc(context: IpcContext): void {
   traceIpcHandlers()
   const { supervisor, settings, getWindow, terminals } = context
+  // The previous launch's update attempt is consumed once when the app starts:
+  // the file is removed whether or not the renderer asks, and only the first
+  // `app:updateOutcome` call may read the verdict.
+  const startupUpdateOutcome = consumeUpdateAttempt(app.getPath('userData'), app.getVersion())
+  let startupUpdateOutcomeRead = false
 
   /**
    * What the system fallback of `openFile` may hand to the OS, by extension.
@@ -2123,6 +2132,33 @@ export function registerIpc(context: IpcContext): void {
     return readUpdateStateForVersion(app.getPath('userData'), app.getVersion())
   })
 
+  // Release notes for one version, defaulting to the running one. The current
+  // version ships its notes inside the app, so they read offline; other
+  // versions come from the cache or the release asset. Invalid input and every
+  // failure answer null rather than throwing.
+  ipcMain.handle('app:releaseNotes', async (_event, version?: unknown): Promise<ReleaseNotes | null> => {
+    try {
+      const currentVersion = app.getVersion()
+      const target = version === undefined || version === null ? currentVersion : version
+      if (typeof target !== 'string' || !isReleaseVersion(target)) return null
+      return await loadReleaseNotes(target, {
+        userDataDir: app.getPath('userData'),
+        appPath: app.getAppPath(),
+        currentVersion
+      })
+    } catch {
+      return null
+    }
+  })
+
+  // The update attempt the previous launch recorded, delivered once. The file
+  // was already consumed at startup, so a repeat call is always null.
+  ipcMain.handle('app:updateOutcome', (): UpdateOutcome | null => {
+    if (startupUpdateOutcomeRead) return null
+    startupUpdateOutcomeRead = true
+    return startupUpdateOutcome
+  })
+
   // Downloading is separate from installing: a release can arrive in the
   // background while the app keeps working, and the finished installer waits
   // for the reader to restart. No task is interrupted to fetch a file.
@@ -2215,10 +2251,12 @@ export function registerIpc(context: IpcContext): void {
           directory: updatesDirectory(),
           onProgress
         })
+        onProgress({ version, stage: 'preparing', percent: 100 })
         finishMaintenance = await beginBundledPiCliMaintenance()
         prepared = await supervisor.prepareForCliUpgrade()
         if (!prepared) throw new Error('Finish or stop active tasks before updating Pi Desktop.')
         onProgress({ version, stage: 'installing', percent: 100 })
+        recordUpdateAttempt(app.getPath('userData'), app.getVersion(), version)
         await launchAppInstaller(installer)
         restarting = true
         // Return the IPC result before the normal shutdown path closes the window.
@@ -2236,6 +2274,9 @@ export function registerIpc(context: IpcContext): void {
         return { success: false, error: error instanceof Error ? error.message : String(error) }
       } finally {
         if (!restarting) {
+          // The handoff did not happen (or the launch failed): a later launch
+          // must not mistake this attempt for an update that just installed.
+          clearUpdateAttempt(app.getPath('userData'))
           if (prepared) supervisor.finishCliUpgrade()
           finishMaintenance?.()
         }

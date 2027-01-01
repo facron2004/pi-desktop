@@ -17,6 +17,9 @@ files:
   - out/remote/**/*
   - out/renderer/**/*
   - setup/**/*
+  # The release notes of each version, so the installed app can show the
+  # running version's notes offline without asking GitHub.
+  - docs/releases/**/*
   - package.json
   - '!**/*.map'
   - '!**/node_modules/*/{test,tests,__tests__,example,examples,docs,doc}/**'

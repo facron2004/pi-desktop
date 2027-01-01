@@ -755,7 +755,7 @@ test('the sidebar mark and the card are wired, and the store reads per folder', 
   assert.match(store, /refreshSessionPullRequests: \(cwds: string\[\], options\?: \{ maxAgeMs\?: number \}\) => Promise<void>/)
   assert.match(store, /bridge\.sessionPullRequests\(asked\)/)
   assert.match(store, /refreshCreatedPullRequests: \(urls: string\[\], options\?: \{ maxAgeMs\?: number \}\) => Promise<void>/)
-  assert.match(store, /bridge\.pullRequestsByUrl\(asked\)/)
+  assert.match(store, /bridge\.pullRequestsByUrl\(batch\)/)
   // A settled turn that wrote to the tree re-reads its own folder's pull
   // request, so a `gh pr create` or a merge lands on the row at once.
   assert.match(store, /refreshSessionPullRequests\(\[settledCwd\], \{ maxAgeMs: 0 \}\)/)
@@ -952,9 +952,14 @@ test('only the conversation that opened a pull request carries its mark', () => 
   const sidebar = read('src', 'renderer', 'src', 'components', 'Sidebar.tsx')
   // The row reads its own conversation's attribution, not the folder's reading.
   assert.match(sidebar, /useCreatedPullRequests\(session\.file, session\.cwd, !!tip\.tip\)/)
+  assert.match(sidebar, /updatedAt=\{session\.updatedAt\}/)
   assert.match(sidebar, /pullRequests\.map\(\(pr\) => <SidebarPullRequestCard/)
   const watcher = read('src', 'renderer', 'src', 'components', 'PullRequestChip.tsx')
   assert.match(watcher, /state\.createdPullRequests\[file\]/)
+  // Every page is read before the card opens, newest first; the old row-only
+  // prefetch left a multi-PR hover card with only its newest page filled in.
+  assert.match(watcher, /\[\.\.\.created\]\.reverse\(\)\.flatMap/)
+  assert.doesNotMatch(watcher, /slice\(-1\)/)
   assert.match(watcher, /createdPullRequestViews\(created, readings, branch\)/)
   assert.match(watcher, /window\.setInterval\(refresh, SESSION_PULL_REQUESTS_FRESH_MS\)/)
 
@@ -1152,6 +1157,12 @@ test('a page stays linked without inventing a GitHub state and same-number PRs s
   assert.equal(createdPullRequestViews([b], { [b.url]: branch })[0].state, undefined)
   assert.equal(createdPullRequestViews([{ number: 7 }], {}, branch)[0].state, 'merged')
   assert.deepEqual(createdPullRequestViews([{ number: 9 }], {}, branch), [])
+  // Host casing or a trailing slash is the same page; one reading must fill
+  // the row instead of dropping back to a bare repository link.
+  assert.equal(
+    createdPullRequestViews([{ number: 7, url: 'https://GitHub.com/me/a/pull/7/' }], { [a.url]: branch })[0]?.state,
+    'merged'
+  )
   assert.deepEqual(createdPullRequestsInItems([
     { kind: 'tool', toolName: 'bash', args: { command: 'gh pr create' }, result: a.url, status: 'ok', exitCode: 1 }
   ]), [])
@@ -1231,4 +1242,34 @@ test('readPullRequestsByUrl keys holds by hostname, limits machine holds to gh-m
   const checkoutMissing = await readPullRequest(process.cwd(), 'main', missingGh)
   assert.equal(checkoutMissing.reason, 'gh-missing')
   assert.equal(missingCalls, 1, 'gh-missing must set a machine-wide hold')
+})
+
+test('a single unreadable pull request page does not hold every page on its host', async () => {
+  const bad = 'https://github.com/owner/repo/pull/1'
+  const good = 'https://github.com/owner/repo/pull/2'
+  let calls = 0
+  const runGh = async (args: string[]) => {
+    calls += 1
+    if (args[2] === bad) throw Object.assign(new Error('timed out'), { killed: true })
+    return {
+      stdout: JSON.stringify({
+        number: 2,
+        title: 'Healthy neighbour',
+        state: 'OPEN',
+        isDraft: false,
+        url: good,
+        headRefName: 'main'
+      })
+    }
+  }
+  const [failed] = await readPullRequestsByUrl([bad], process.cwd(), runGh)
+  assert.equal(failed.reading.status, 'unavailable')
+  assert.equal(failed.reading.reason, 'error')
+  const afterFailure = calls
+  const [healthy] = await readPullRequestsByUrl([good], process.cwd(), runGh)
+  assert.equal(healthy.reading.status, 'found')
+  assert.equal(calls, afterFailure + 1, 'another page on the same host is still asked')
+  const [held] = await readPullRequestsByUrl([bad], process.cwd(), runGh)
+  assert.equal(held.reading.status, 'unavailable')
+  assert.equal(calls, afterFailure + 1, 'the failed page itself stays held for the transient window')
 })

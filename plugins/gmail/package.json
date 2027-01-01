@@ -32,6 +32,7 @@
   ],
   "pi": {
     "displayName": "Gmail",
+    "annotation": "命令行登录 · 用 gmcli 搜索邮件、阅读会话、管理标签、写草稿和发信。每个账号做一次 Google 授权。",
     "icon": "./icon.svg",
     "category": "productivity",
     "skills": [

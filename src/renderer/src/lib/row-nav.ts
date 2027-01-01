@@ -57,3 +57,26 @@ export function hunkIndexAfterJump(
   }
   return 0
 }
+
+/**
+ * Whether a forward hunk jump is stuck on the last rendered hunk while the
+ * diff still has rows behind "Show more".
+ *
+ * The diff paints at most a page of rows, so the next changed hunk may not be
+ * in the document yet. Forward then lands on the last rendered block, and if
+ * that block is already at or above the top edge the jump cannot move. The
+ * caller loads the next page and asks again. A last block that still starts
+ * below the edge is a real destination, so it is not treated as stuck.
+ */
+export function hunkJumpNeedsMoreRows(
+  index: number | undefined,
+  blockCount: number,
+  targetTop: number | undefined,
+  hasMore: boolean,
+  direction: 1 | -1,
+  slack = 4
+): boolean {
+  if (direction !== 1 || !hasMore || index === undefined || blockCount <= 0) return false
+  if (index !== blockCount - 1) return false
+  return targetTop !== undefined && targetTop <= slack
+}

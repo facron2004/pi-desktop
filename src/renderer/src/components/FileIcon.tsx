@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { fileTone, type FileTone } from '../lib/files'
+import { RUST_MARK_PATH } from '../lib/rust-mark'
 
 /** A bold monogram, sized so two or three letters stay legible at 15px. */
 function monogram(
@@ -52,8 +53,8 @@ function brandSquare(label: string, fill: string, ink: string, size: number): Re
  * for Java, a gem for Ruby, braces for JSON, a snake for Python, a bird for
  * Swift, the Vue chevron, the Svelte S, the Kotlin K.
  *
- * The Python, Swift and Svelte glyphs adapt those projects' own marks (via
- * Devicon and Simple Icons) to the 16-unit grid; the rest were drawn here.
+ * The Python, Swift, Svelte and Rust glyphs adapt those projects' own marks
+ * (via Devicon and Simple Icons) to the 16-unit grid; the rest were drawn here.
  */
 const GLYPHS: Record<FileTone, ReactNode> = {
   ts: brandSquare('TS', 'var(--file-ts)', 'var(--file-ts-ink)', 7.9),
@@ -128,28 +129,9 @@ const GLYPHS: Record<FileTone, ReactNode> = {
     </g>
   ),
   rust: (
-    <>
-      <g fill="var(--file-rust)">
-        {[0, 36, 72, 108, 144, 180, 216, 252, 288, 324].map((angle) => (
-          <path
-            key={angle}
-            d="M6.88 3.05 7.32.75h1.36l.44 2.3Z"
-            transform={`rotate(${angle} 8 8)`}
-          />
-        ))}
-        <circle cx="8" cy="8" r="5.15" />
-      </g>
-      <text
-        x="8"
-        y="10.65"
-        textAnchor="middle"
-        fontSize="7.6"
-        fill="var(--file-rust-ink)"
-        className="file-icon__mark"
-      >
-        R
-      </text>
-    </>
+    <g transform="scale(0.6666667)">
+      <path d={RUST_MARK_PATH} fill="var(--file-rust)" />
+    </g>
   ),
   go: monogram('GO', 8.5, '-0.4', 'italic'),
   c: monogram('C', 10.2),

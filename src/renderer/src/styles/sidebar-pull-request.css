@@ -75,6 +75,14 @@
   max-height: min(55vh, 420px);
   overflow-y: auto;
   overscroll-behavior: contain;
+  /* The card's padding keeps the rows in. The scrollbar is the one thing
+     that sits on the edge, a hair inside the radius. */
+  margin-right: calc(var(--sp-3) * -1 + 2px);
+  padding-right: var(--sp-2);
+}
+
+.sidebar-tip--pull-request .sidebar-tip__rich::-webkit-scrollbar-thumb {
+  border-width: 2px;
 }
 
 .sidebar-pr + .sidebar-pr {

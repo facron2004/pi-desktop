@@ -28,7 +28,7 @@ import { relativePath, resolveAgainst } from '../lib/path'
 import { PROJECT_GIT_FRESH_MS, useAppStore } from '../store/useAppStore'
 import { useT } from '../lib/i18n'
 import { errorText } from '../lib/ipc-error'
-import { hunkIndexAfterJump, rowIndexAfterKey } from '../lib/row-nav'
+import { hunkIndexAfterJump, hunkJumpNeedsMoreRows, rowIndexAfterKey } from '../lib/row-nav'
 import { ConfirmDialog } from './ConfirmDialog'
 import { DiffView } from './DiffView'
 import { FileIcon } from './FileIcon'
@@ -521,13 +521,56 @@ export function ReviewView({
             const blocks = scroller ? Array.from(scroller.querySelectorAll<HTMLElement>('.diff__block')) : []
             if (scroller && blocks.length > 0) {
               event.preventDefault()
-              const top = scroller.getBoundingClientRect().top
-              const tops = blocks.map((block) => block.getBoundingClientRect().top - top)
-              const index = hunkIndexAfterJump(tops, event.key === ']' ? 1 : -1)
-              if (index !== undefined) {
-                const block = blocks[index]
-                scroller.scrollTop += block.getBoundingClientRect().top - top
+              const direction = event.key === ']' ? 1 : -1
+              const jump = async () => {
+                let current = Array.from(scroller.querySelectorAll<HTMLElement>('.diff__block'))
+                const measure = () => {
+                  const top = scroller.getBoundingClientRect().top
+                  return current.map((block) => block.getBoundingClientRect().top - top)
+                }
+                const offsetOf = (block: HTMLElement) =>
+                  block.getBoundingClientRect().top - scroller.getBoundingClientRect().top
+                let tops = measure()
+                let index = hunkIndexAfterJump(tops, direction)
+                // A diff longer than one page keeps later hunks behind "Show more".
+                // Forward can also stop with the next hunk still below the top edge:
+                // the pane is already at the end of the rendered rows, so that hunk
+                // cannot scroll up until the next page adds rows beneath it.
+                for (let guard = 0; guard < 64; guard += 1) {
+                  const more = scroller.querySelector<HTMLButtonElement>('.diff > button.diff__gap')
+                  if (
+                    hunkJumpNeedsMoreRows(
+                      index,
+                      current.length,
+                      index === undefined ? undefined : tops[index],
+                      Boolean(more),
+                      direction
+                    )
+                  ) {
+                    more!.click()
+                    await new Promise<void>((resolve) => setTimeout(resolve, 0))
+                    current = Array.from(scroller.querySelectorAll<HTMLElement>('.diff__block'))
+                    tops = measure()
+                    index = hunkIndexAfterJump(tops, direction)
+                    continue
+                  }
+                  if (direction !== 1 || !more || index === undefined) break
+                  const candidate = current[index]
+                  if (!candidate || tops[index] <= 4) break
+                  scroller.scrollTop += offsetOf(candidate)
+                  if (offsetOf(candidate) <= 4) break
+                  more.click()
+                  await new Promise<void>((resolve) => setTimeout(resolve, 0))
+                  current = Array.from(scroller.querySelectorAll<HTMLElement>('.diff__block'))
+                  tops = measure()
+                  index = hunkIndexAfterJump(tops, direction)
+                }
+                if (index !== undefined) {
+                  const block = current[index]
+                  if (block) scroller.scrollTop += offsetOf(block)
+                }
               }
+              void jump()
             }
             return
           }

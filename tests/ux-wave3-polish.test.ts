@@ -371,7 +371,7 @@ test('the canvas zoom chip opens a scale menu of preset ratios', () => {
   assert.match(css, /\.image-canvas__zoom-menu \{[\s\S]{0,80}?min-width: 104px;/)
 })
 
-test('ToolCard handles settled standalone pictures, TurnArtifacts removes padding and announces failures, and ImageViewer guards Thumb/group semantics', () => {
+test('ToolCard handles settled standalone pictures, TurnArtifacts removes padding and announces failures, and ProjectPictureStrip guards Thumb/group semantics', () => {
   const toolTsx = read('src/renderer/src/components/ToolCard.tsx')
   const globalCss = read('src/renderer/src/styles/global.css')
   assert.match(
@@ -397,21 +397,19 @@ test('ToolCard handles settled standalone pictures, TurnArtifacts removes paddin
   assert.match(artifactsTsx, /title=\{file\.path\}/)
   assert.match(artifactsTsx, /<span className="sr-only">\{t\('This image could not be loaded\.'\)\}<\/span>/)
 
-  const viewerTsx = read('src/renderer/src/components/ImageViewer.tsx')
-  assert.match(viewerTsx, /role=\{onAdd \? 'group' : 'listbox'\}/)
+  const stripTsx = read('src/renderer/src/components/ProjectPictures.tsx')
+  assert.match(stripTsx, /role="group"/)
   assert.match(
-    viewerTsx,
-    /aria-label=\{onAdd \? `\$\{t\('Pictures in this project'\)\} · \$\{t\('Add to canvas'\)\}` : t\('Pictures in this project'\)\}/
+    stripTsx,
+    /aria-label=\{`\$\{t\('Pictures in this project'\)\} · \$\{t\('Add to canvas'\)\}`\}/
   )
-  assert.match(viewerTsx, /const selector = onAdd \? 'button\.image-viewer__thumb' : '\[role="option"\]'/)
-  assert.match(viewerTsx, /role=\{onAdd \? undefined : 'option'\}/)
-  assert.match(viewerTsx, /aria-selected=\{onAdd \? undefined : image\.path === active\}/)
-  assert.match(viewerTsx, /aria-label=\{onAdd \? `\$\{t\('Add to canvas'\)\} · \$\{image\.name\}` : undefined\}/)
-  assert.match(viewerTsx, /data-active=\{onAdd \? undefined : image\.path === active\}/)
+  assert.match(stripTsx, /querySelectorAll<HTMLElement>\('button\.image-viewer__thumb'\)/)
+  assert.match(stripTsx, /aria-label=\{`\$\{t\('Add to canvas'\)\} · \$\{image\.name\}`\}/)
+  assert.match(stripTsx, /onClick=\{\(\) => \{\s*setActive\(image\.path\)\s*onAdd\(image\.path\)\s*\}\}/)
 
-  const thumbStart = viewerTsx.indexOf('function Thumb({')
-  assert.ok(thumbStart >= 0, 'Thumb function not found in ImageViewer.tsx')
-  const thumbFn = viewerTsx.slice(thumbStart)
+  const thumbStart = stripTsx.indexOf('function Thumb({')
+  assert.ok(thumbStart >= 0, 'Thumb function not found in ProjectPictures.tsx')
+  const thumbFn = stripTsx.slice(thumbStart)
   assert.match(thumbFn, /const \[failed, setFailed\] = useState\(false\)/)
   assert.match(thumbFn, /setFailed\(!value\)/)
   assert.match(thumbFn, /onError=\{\(\) => \{\s*setData\(null\)\s*setFailed\(true\)\s*\}\}/)

@@ -12,6 +12,11 @@ import {
 } from '../memory/policy'
 import { TOOL_TYPES } from './tool-types'
 import { WORKSPACE_TOOL_HOOKS } from './workspace-tools'
+import { GOAL_MEMORY_HOOKS } from './goal-memory'
+import { GOAL_METHOD_HOOKS } from './goal-methods'
+import { GOAL_PROGRESS_HOOKS } from './goal-progress'
+import { GOAL_RECOVERY_HOOKS } from './goal-recovery'
+import { GOAL_REVIEW_HOOKS } from './goal-review'
 import { TURN_UNDO_HOOKS } from './turn-undo'
 import { BRANCH_READER } from './branch-reader'
 
@@ -36,7 +41,7 @@ export const PROGRESS_COMMENTARY_GUIDELINE =
  * is left with.
  */
 export const ANSWER_SUMMARY_GUIDELINE =
-  "Follow the user's requested final format exactly. Otherwise answer in their language. The first line says what is now true, with the key number, file or check as evidence. Make the reply self-contained. Skip greetings and do not replay the tool steps. Name what is not verified or still open."
+  "Follow the user's requested final format exactly. Otherwise answer in their language. The first line says what is now true, with the key number, file or check as evidence. Before replying, compare actual results with every requested outcome and constraint, including later corrections. Resolve gaps within scope. Report only checks you performed. Name what is not verified or still open. Make the reply self-contained. Skip greetings and do not replay the tool steps."
 
 /**
  * Runs inside Pi so mode state, tool selection and goal continuation belong to the session.
@@ -70,6 +75,7 @@ export function taskModesExtension(
   const seededMode = defaultMode === 'plan' ? 'plan' : 'default'
   const seededSkillContext = skillContext === 'all' ? 'all' : 'on-demand'
   return `${TOOL_TYPES}
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 export default function (pi) {
   const stateType = ${JSON.stringify(TASK_MODE_STATUS_KEY)};
@@ -173,8 +179,7 @@ export default function (pi) {
   // its own question and review tools.
   const managedTools = new Set([finishTool, exitPlanTool, subagentTool, computerTool, browserTool, todoTool, scheduleTool, skillTool, questionTool, ...swarmTools]);
   const modes = ${JSON.stringify(AGENT_MODES)};
-  // Bound every automatic continuation, including a request to report the outcome.
-  const maxGoalRounds = 40;
+  const maxTodoSteps = 20;
   // The mode a conversation starts in when its own session entries say nothing.
   const startMode = ${JSON.stringify(seededMode)};
   let mode = startMode;
@@ -184,6 +189,7 @@ export default function (pi) {
   let seedPending = false;
   let planReviewState = 'ready';
   let questionCallId;
+  let batchToolCount = 0;
   let questionDismissed = false;
   let computerEnabled = ${computerUse ? 'true' : 'false'};
   let browserEnabled = ${browserUse ? 'true' : 'false'};
@@ -195,10 +201,12 @@ export default function (pi) {
   let skillCatalog = [];
   let goal;
   let goalTextForRequest;
+  let goalTextForTurn;
+  let staleGoalRound = false;
   let originalTools;
-  let goalRounds = 0;
-  let goalRoundWorked = false;
-  let goalAskedForOutcome = false;
+  let idleGoalRounds = 0;
+  let nextGoalDelay = 0;
+  let wakeGoalWait;
   // Options the composer handed over for the next image generation. They are
   // one-shot: the run they belong to consumes them, a later prompt does not.
   let imageRequest;
@@ -208,6 +216,11 @@ export default function (pi) {
 
   ${WORKSPACE_TOOL_HOOKS}
   ${TURN_UNDO_HOOKS}
+  ${GOAL_METHOD_HOOKS}
+  ${GOAL_MEMORY_HOOKS}
+  ${GOAL_PROGRESS_HOOKS}
+  ${GOAL_RECOVERY_HOOKS}
+  ${GOAL_REVIEW_HOOKS}
 
   function isLocalToolImplementation(name, tool) {
     if (localBuiltinTools.has(name)) return tool?.sourceInfo?.source === 'builtin';
@@ -311,14 +324,87 @@ export default function (pi) {
   function hasActiveGoal() {
     return mode === 'goal' && goal?.status === 'active';
   }
-  function resetGoalRounds() {
-    goalRounds = 0;
-    goalRoundWorked = false;
-    goalAskedForOutcome = false;
+  // Keep the checklist and its open positions on the private goal checkpoint.
+  // Pi persists the result before turn_end. Replay it too, in case the process
+  // stopped before the next checkpoint. A rejected call changes nothing.
+  function recordGoalChecklist(result) {
+    if (result.toolName !== todoTool || result.isError || !hasActiveGoal()) return;
+    if (goalTextForRequest !== undefined && goalTextForRequest !== goal.text) return;
+    const items = result.details?.items;
+    if (!Array.isArray(items) || !items.length || items.length > maxTodoSteps) return;
+    const openSteps = [];
+    for (const [index, item] of items.entries()) {
+      if (item?.status === 'in_progress') openSteps.unshift(index + 1);
+      else if (item?.status === 'pending') openSteps.push(index + 1);
+      else if (item?.status !== 'completed') return;
+    }
+    goal = { ...goal, steps: goalSteps(items), openSteps: openSteps.length ? openSteps : undefined };
   }
-  function goalContinueContent(askForOutcome = false) {
-    if (askForOutcome) return 'Goal Mode is still active. If all the work is verified complete, call desktop_goal_finish with status complete now instead of replying with text only. If work remains, continue it. If you need the user, call desktop_goal_finish with status blocked and explain the blocker.';
-    return 'Continue toward the active goal. If all work is verified complete, call desktop_goal_finish with complete. If progress requires user input or an external change, call it with blocked and explain the blocker.';
+  function resetToolBatch() {
+    questionCallId = undefined;
+    batchToolCount = 0;
+  }
+  function resetGoalRounds() {
+    staleGoalRound = false;
+    resetGoalEvidence();
+    resetGoalNotes();
+    idleGoalRounds = 0;
+    nextGoalDelay = 0;
+    wakeGoalWait?.();
+  }
+  // Wait inside the next Pi run, where the abort signal is live. A timer never
+  // starts a run itself. A stop, edit or new instruction releases this wait.
+  function waitForGoalWork(ctx) {
+    const delay = nextGoalDelay;
+    nextGoalDelay = 0;
+    const signal = ctx.signal;
+    if (!delay || !signal || signal.aborted || ctx.hasPendingMessages?.()) return;
+    return new Promise(resolve => {
+      const wake = () => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', wake);
+        if (wakeGoalWait === wake) wakeGoalWait = undefined;
+        resolve();
+      };
+      const timer = setTimeout(wake, delay);
+      wakeGoalWait = wake;
+      signal.addEventListener('abort', wake, { once: true });
+    });
+  }
+  const goalRoundNotices = {
+    progress: 'Continue toward the active goal. Use the last verified result to resolve the next unverified requirement.',
+    idle: 'Goal Mode is still active. Produce a new result this round. Avoid repeating a plan or status report.',
+    failed: 'Goal Mode is still active. The last attempt failed. Identify its cause, change the approach or tackle an independent gap before retrying.',
+    repeat: 'Goal Mode is still active. The last approach gave no new evidence. Reuse the result. Choose a different unresolved requirement, test a different hypothesis or address an uncovered edge case. Do not repeat the same operation.'
+  };
+  function goalContinueContent(kind = 'progress', { step, kind: focusKind, review } = goalFocus()) {
+    const focus = Number.isInteger(step) && step > 0 && step <= maxTodoSteps
+      ? ' Start with unfinished checklist step ' + step + '.' : '';
+    const instruction = review ? goalReviewPrompt(focusKind) : goalFocusHints[focusKind] + focus;
+    return goalRoundNotices[kind] + instruction + (goal?.stopWhenDone
+      ? ' Verify all requirements before calling desktop_goal_finish with complete. Report a genuine blocker with blocked.'
+      : ' State what changed or was learned and how it advances the objective. Stay in scope and avoid repeating side effects.');
+  }
+  function isGoalReminder(text) {
+    if (typeof text !== 'string') return false;
+    const suffix = text.indexOf(recoveryIntro);
+    if (suffix >= 0) {
+      if (!recoverySuffixes.has(text.slice(suffix))) return false;
+      text = text.slice(0, suffix);
+    }
+    const step = Number(/ Start with unfinished checklist step (\\d{1,2})\\./.exec(text)?.[1]);
+    const kind = Object.keys(goalRoundNotices).find(key => text.startsWith(goalRoundNotices[key]));
+    if (!kind) return false;
+    if (text.startsWith(goalRoundNotices[kind] + goalReviewIntro)) {
+      return Object.keys(goalReviewHints).some(focus =>
+        text === goalContinueContent(kind, { kind: focus, review: true }));
+    }
+    return Object.keys(goalFocusHints).some(focus => text === goalContinueContent(kind, { step, kind: focus }));
+  }
+  function interruptedGoal(aborted) {
+    return aborted
+      ? { ...goal, status: 'paused', summary: undefined }
+      : { ...goal, status: 'blocked', summary: 'The runtime could not continue' };
   }
   function baseTools() {
     return originalTools ?? pi.getActiveTools().filter(name => !managedTools.has(name));
@@ -367,7 +453,9 @@ export default function (pi) {
       // Freeze the clock at the moment the reader paused, not when the aborted
       // run happens to settle: the pause is the end of the work either way.
       closeGoalSegment();
+      if (hasActiveGoal()) finishGoalRound();
       goal = { ...goal, status: 'paused' };
+      resetGoalRounds();
       persist(ctx);
       // Pause means stop spending work now, not after an arbitrarily long run.
       // The settled handler keeps the paused status because it only reacts to
@@ -387,7 +475,7 @@ export default function (pi) {
       // goal never writes a user message the user did not type.
       pi.sendMessage({
         customType: goalContinueCustomType,
-        content: goalContinueContent(),
+        content: goalContinueContent() + goalRecoveryPrompt(),
         display: false,
         // Pi timestamps the wire message and its saved entry separately.
         details: { resumedAt: Date.now() }
@@ -415,6 +503,8 @@ export default function (pi) {
       // and the next settle boundary finds no active goal to continue toward, so
       // the work stops there instead of opening another round. The turn already
       // in flight is left alone: interrupting it is the Stop control's job.
+      // A delayed continuation has not sent a request yet.
+      if (wakeGoalWait && stopGoalRun) ctx.abort();
       goal = undefined;
       resetGoalRounds();
       if (mode === 'goal') {
@@ -427,7 +517,10 @@ export default function (pi) {
     if (action === 'edit') {
       if (!goal) throw new Error('No goal to edit');
       if (!rest) throw new Error('Usage: /desktop-goal edit <text>');
-      goal = { ...goal, text: rest };
+      if (goal.text !== rest) {
+        goal = { ...goal, text: rest, summary: undefined, openSteps: undefined, steps: undefined, work: undefined };
+        resetGoalRounds();
+      }
       persist(ctx);
       return;
     }
@@ -442,9 +535,10 @@ export default function (pi) {
     mode = startMode; goal = undefined; originalTools = undefined; imageRequest = undefined; imageRunActive = false; imageRunInstruction = undefined; imageRunStartedAt = 0;
     seedPending = false;
     planReviewState = 'ready';
-    questionCallId = undefined;
+    resetToolBatch();
     questionDismissed = false;
     goalTextForRequest = undefined;
+    goalTextForTurn = undefined;
     resetGoalRounds();
     externalToolOverrides.clear();
     externalContextUsed = false;
@@ -481,7 +575,13 @@ export default function (pi) {
           }
         }
       }
+      if (entry.type === 'custom_message' && entry.customType === goalContinueCustomType &&
+          entry.display === false && entry.details?.goalRound && hasActiveGoal()) {
+        const work = readGoalWork(entry.details.goalRound);
+        if (work) goal = { ...goal, work };
+      }
       if (entry.type === 'message' && entry.message) {
+        if (entry.message.role === 'toolResult') recordGoalChecklist(entry.message);
         if (entry.message.role === 'user') hasUserMessage = true;
         if (entry.message.role === 'system') hasSystemMessage = true;
         if (entry.message.role === 'assistant' && Array.isArray(entry.message.content)) {
@@ -505,7 +605,8 @@ export default function (pi) {
       if (entry.type === 'custom' && entry.customType === stateType && entry.data) {
         mode = modes.includes(entry.data.mode) ? entry.data.mode : 'default';
         restoredMode = true;
-        goal = entry.data.goal;
+        const saved = entry.data.goal;
+        goal = saved ? { ...saved, steps: goalSteps(saved.steps), work: readGoalWork(saved.work) } : undefined;
         originalTools = Array.isArray(entry.data.originalTools)
           ? entry.data.originalTools.filter(name => name !== subagentTool)
           : undefined;
@@ -722,7 +823,7 @@ export default function (pi) {
   });
 
   pi.registerCommand('goal', {
-    description: 'Set a goal, or use /goal off|pause|resume|complete',
+    description: 'Keep working until stopped. Use /goal --once <objective> to finish automatically, or /goal pause|resume|complete|off',
     handler: async (value, ctx) => {
       const text = (value || '').trim();
       const action = text.toLowerCase();
@@ -730,18 +831,21 @@ export default function (pi) {
         await goalAction('clear', ctx);
         return;
       }
-      if (action === 'pause' || action === 'resume' || action === 'complete') {
-        await goalAction(text, ctx);
+      if (action === 'pause' || action === 'stop' || action === 'resume' || action === 'complete') {
+        await goalAction(action === 'stop' ? 'pause' : action, ctx);
         return;
       }
       if (text) {
         if (!ctx.isIdle()) throw new Error('Stop the current run before changing modes');
+        const once = /^--once(?:\\s|$)/.test(text);
+        const objective = once ? text.slice('--once'.length).trim() : text;
+        if (!objective) throw new Error('Usage: /goal --once <objective>');
         mode = 'goal';
-        goal = { text, status: 'active' };
+        goal = { text: objective, status: 'active', ...(once ? { stopWhenDone: true } : {}) };
         resetGoalRounds();
         applyTools();
         persist(ctx);
-        pi.sendUserMessage(text);
+        pi.sendUserMessage(objective);
         return;
       }
       setMode('goal', ctx);
@@ -757,6 +861,12 @@ export default function (pi) {
     // An image-only message carries no objective, and a slash command is not
     // one either: neither should define or extend the goal.
     if (mode !== 'goal' || event.source === 'extension' || !text || text.startsWith('/')) return;
+    // Only a standalone request from the reader controls an existing goal.
+    // Files, extension messages and instructions like "stop the server" are work.
+    if ((hasActiveGoal() || goal?.status === 'blocked') && !event.images?.length &&
+        /^(?:(?:请)?(?:先)?(?:停下来|停下|停|停止|暂停)(?:一下|执行|目标|当前目标)?(?:吧|了)?|(?:please )?(?:stop|pause)(?: now| the goal)?)[。.!！]*$/i.test(text)) {
+      return goalAction('pause', ctx).then(() => ({ action: 'handled' }));
+    }
     // A paused goal is the user's to resume: this message is a one-off prompt,
     // not a new objective. A blocked goal keeps its objective and the message
     // is the input it was waiting for. An active goal keeps its objective too:
@@ -772,6 +882,14 @@ export default function (pi) {
       goal = { ...goal, status: 'active', summary: undefined };
       changed = true;
     }
+    const cycle = goal.work?.cycle;
+    const continuing = !event.images?.length && /^(?:(?:请)?继续(?:执行|做|吧)?|continue|keep going)[。.!！]*$/i.test(text);
+    const methods = goal.work?.methods;
+    if (!continuing && (goal.work?.alignment || cycle?.plan || goal.work?.stall || methods?.pending)) {
+      updateGoalWork({ cycle: cycle && { ...cycle, plan: undefined }, alignment: undefined, stall: undefined,
+        methods: methods && { ...methods, pending: undefined }, proposed: '', verifyWith: '' });
+      changed = true;
+    }
     resetGoalRounds();
     if (changed) persist(ctx);
   });
@@ -785,9 +903,12 @@ export default function (pi) {
     // delivered into the previous one: both follow a tool result on disk.
     pi.appendEntry(runStartCustomType, { at: Date.now() });
     resetUndoRecording();
-    if (!hasActiveGoal() || goal.runStartedAt !== undefined) return;
-    goal = { ...goal, runStartedAt: Date.now() };
-    persist(ctx);
+    if (!hasActiveGoal()) return;
+    if (goal.runStartedAt === undefined) {
+      goal = { ...goal, runStartedAt: Date.now() };
+      persist(ctx);
+    }
+    return waitForGoalWork(ctx);
   });
 
   function splitMemoryAddendum(text) {
@@ -946,9 +1067,13 @@ export default function (pi) {
   pi.on('message_end', ({ message }) => {
     if (message?.role !== 'assistant') return;
     // The next assistant request sees the answer before it chooses which other tools to run.
-    questionCallId = Array.isArray(message.content)
-      ? message.content.find(block => block.type === 'toolCall' && block.name === questionTool)?.id
-      : undefined;
+    resetToolBatch();
+    if (!Array.isArray(message.content)) return;
+    for (const block of message.content) {
+      if (block?.type !== 'toolCall') continue;
+      batchToolCount++;
+      if (block.name === questionTool) questionCallId ??= block.id;
+    }
   });
 
   pi.on('tool_call', (event, ctx) => {
@@ -964,7 +1089,7 @@ export default function (pi) {
       }
       return;
     }
-    if (mode !== 'plan') return recordUndoBefore(event, ctx);
+    if (mode !== 'plan') return guardGoalCheck(event) || recordUndoBefore(event, ctx);
     if (imageRunActive && event.toolName === 'generate_image') return;
     if (planReviewState === 'waiting-feedback') return { block: true, reason: waitForPlanFeedback, terminate: true };
     const tool = pi.getAllTools().find(candidate => candidate.name === event.toolName);
@@ -1081,6 +1206,7 @@ export default function (pi) {
       if (!signal?.aborted) {
         questionDismissed = true;
         if (hasActiveGoal()) {
+          updateGoalWork({ previousBlocker: noteText(question) });
           goal = { ...goal, status: 'blocked', summary: question };
           persist(ctx);
         }
@@ -1120,11 +1246,27 @@ export default function (pi) {
   });
 
   pi.registerTool({
-    name: finishTool, label: 'Finish goal',
-    description: 'End Goal Mode work after verifying completion, or report a blocker that requires user input or an external change. Never report incomplete work as complete.',
-    parameters: Type.Object({ status: Type.Union([Type.Literal('complete'), Type.Literal('blocked')]), summary: Type.String({ minLength: 1 }) }),
+    name: finishTool, label: 'Report goal progress',
+    description: 'Call alone after reviewing results. Use progress for a verified intermediate outcome even with open steps. Summarize the change and evidence, supply the current remaining issues and propose the highest-impact next action and its check. Complete requires all steps verified and ends only one-time goals. Use blocked only when external help is essential and no independent work remains.',
+    parameters: Type.Object({
+      status: Type.Union([Type.Literal('progress'), Type.Literal('complete'), Type.Literal('blocked')]),
+      summary: Type.String({ minLength: 1 }),
+      alignment: Type.Optional(Type.Union([Type.Literal('on_track'), Type.Literal('off_track'), Type.Literal('uncertain')],
+        { description: 'During a goal review, assess recent work against the requested outcomes. For off_track, put the corrected action in next.' })),
+      method: Type.Optional(Type.Object({
+        name: Type.String({ minLength: 1, maxLength: 100, description: 'Stable name of the approach actually tried. Omit commands and secrets.' }),
+        check: Type.String({ minLength: 1, maxLength: 160, description: 'The observable acceptance criterion for this approach.' }),
+        outcome: Type.Union([Type.Literal('pending'), Type.Literal('effective'), Type.Literal('ineffective')]),
+        recheck: Type.Optional(Type.Boolean({ description: 'Set only if passing the sole known failing operation verifies this method.' })),
+        checkId: Type.Optional(Type.String({ maxLength: 256, description: 'Tool call id of the decisive check when several ran together.' }))
+      }, { description: 'When changing approach, report the method and put the observed evidence in summary. Pending means applied but still unverified.' })),
+      ruledOut: Type.Optional(Type.String({ maxLength: 160, description: 'When stalled, name an approach ruled out by a new observation and why. Omit guesses and sensitive output.' })),
+      remaining: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 160 }), { maxItems: 4, description: 'Replace the leading unresolved issues. List the gap targeted by next first. Send [] when resolved.' })),
+      next: Type.Optional(Type.String({ maxLength: 160, description: 'The next action and why it has the most impact.' })),
+      verify: Type.Optional(Type.String({ maxLength: 160, description: 'An observable check for that action.' }))
+    }),
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
-    async execute(_id, input, _signal, _onUpdate, ctx) {
+    async execute(_id, input, signal, _onUpdate, ctx) {
       // A goal can be deleted mid-run. A late report then has nothing to report
       // on, and stopping is the point of the deletion: end the batch here rather
       // than handing the model a tool error it would try to work around.
@@ -1132,23 +1274,47 @@ export default function (pi) {
         return { content: [{ type: 'text', text: 'There is no goal any more. Stop working toward it and end this turn.' }], details: { status: 'cleared' }, terminate: true };
       }
       if (!hasActiveGoal()) throw new Error('No active goal');
-      if (goalTextForRequest !== undefined && goalTextForRequest !== goal.text) {
+      if (supersededGoalTurn()) {
         throw new Error('The goal was edited during this request. Use the current goal before reporting an outcome.');
       }
-      goal = { ...goal, status: input.status, summary: input.summary };
-      // Completion ends Goal Mode; blocked keeps it so the bar's Resume action
-      // can pick the same objective up again.
+      if (signal?.aborted) throw new Error('The goal report was aborted.');
+      // Calls in one response were chosen before any of their results existed,
+      // even when Pi happens to run the calls sequentially.
+      if (batchToolCount > 1) throw new Error('Call desktop_goal_finish on its own after reviewing all tool results.');
+      const summary = input.summary.trim();
+      if (!summary) throw new Error('Give a nonempty summary of the verified outcome or the blocker.');
+      if (input.status === 'complete' && Array.isArray(goal.openSteps) && goal.openSteps.length &&
+          pi.getActiveTools().includes(todoTool) &&
+          isLocalToolImplementation(todoTool, pi.getAllTools().find(tool => tool.name === todoTool))) {
+        const message = 'Unfinished checklist steps ' + goal.openSteps.join(', ') +
+          '. Verify them and sync desktop_todo, or report blocked if you cannot proceed.';
+        throw new Error(message);
+      }
+      const verdict = input.status !== 'blocked' && rememberGoalMethod(input);
+      if (input.status === 'complete' && goal.stopWhenDone &&
+          (goal.work?.methods?.pending || (input.method && !verdict))) {
+        throw new Error('Verify the pending method against its criterion before completing this goal.');
+      }
+      // Terminate this tool batch so the normal settlement boundary can add
+      // exactly one continuation, preserving the objective and its clock.
+      if (input.status === 'progress' || (input.status === 'complete' && !goal.stopWhenDone)) {
+        if (goalReportIsStale(summary)) {
+          return { content: [{ type: 'text', text: 'No new result verified. Use the previous evidence to address a different gap.' }], details: { status: 'unchanged' }, terminate: true };
+        }
+        rememberGoalReport(input);
+        return { content: [{ type: 'text', text: summary }], details: { status: 'progress' }, terminate: true };
+      }
+      if (input.status === 'blocked') updateGoalWork({ previousBlocker: noteText(summary) });
+      goal = { ...goal, status: input.status, summary };
+      // One-time completion leaves Goal Mode. A blocker remains resumable.
       if (input.status === 'complete') {
         mode = 'default';
         resetGoalRounds();
         applyTools();
       }
       persist(ctx);
-      // An outcome ends the turn. The model has just said everything there is
-      // to say about it, so letting it continue produces a second message after
-      // "marked complete" — a chat that goes on about work that is already
-      // done. terminate closes the tool batch without another request.
-      return { content: [{ type: 'text', text: input.summary }], details: { status: input.status }, terminate: true };
+      // No further request is needed for a blocker or a one-time completion.
+      return { content: [{ type: 'text', text: summary }], details: { status: input.status }, terminate: true };
     }
   });
 
@@ -1157,20 +1323,30 @@ export default function (pi) {
     description: 'Replace the checklist of steps for the current task. Send the full list on every call: pending steps, at most one in_progress, completed only after the step is verified.',
     promptSnippet: 'Keep the checklist of the current task',
     promptGuidelines: [
-      'Use desktop_todo whenever a task takes more than two steps: send the whole list each time, keep at most one step in_progress, and mark a step completed only after it is verified. Update the list when the plan changes. Send the initial checklist alongside independent read-only checks in the same batch when possible.',
-      'If you used desktop_todo, sync the final checklist before replying. Keep unfinished or blocked steps pending. If you cannot call the tool, include the same steps in the same order and with the same text as a Markdown checklist in your final reply, checking off only verified steps.',
+      'Use desktop_todo for tasks with more than two steps. Cover each deliverable and how to verify it. Send the full current list, keep at most one step in_progress and mark only verified steps completed. Revise it when scope changes. Batch the initial checklist with independent reads when possible.',
+      'If you used desktop_todo, review tool results first, then sync the final checklist on its own before replying. Keep unfinished or blocked steps pending. If you cannot call the tool, include the same steps in the same order and with the same text as a Markdown checklist in your final reply, checking off only verified steps.',
       progressGuideline
     ],
     parameters: Type.Object({
       items: Type.Array(Type.Object({
         text: Type.String({ minLength: 1, maxLength: 200 }),
+        priority: Type.Optional(Type.Union([Type.Literal('high'), Type.Literal('normal'), Type.Literal('low')], {
+          description: 'High for a required result that unlocks other steps or addresses a material risk. Low for polish.'
+        })),
         status: Type.Union([Type.Literal('pending'), Type.Literal('in_progress'), Type.Literal('completed')])
-      }), { minItems: 1, maxItems: 20 })
+      }), { minItems: 1, maxItems: maxTodoSteps })
     }),
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     async execute(_id, input) {
       const items = input.items;
+      if (items.some(item => !item.text.trim())) throw new Error('Each checklist step needs nonempty text.');
+      if (items.filter(item => item.status === 'in_progress').length > 1) {
+        throw new Error('Only one checklist step can be in_progress.');
+      }
       const done = items.filter(item => item.status === 'completed').length;
+      if (done === items.length && batchToolCount > 1) {
+        throw new Error('Wait for tool results before marking the whole checklist completed.');
+      }
       const lines = items.map(item => '- [' + (item.status === 'completed' ? 'x' : ' ') + '] ' + item.text + (item.status === 'in_progress' ? ' (in progress)' : ''));
       return { content: [{ type: 'text', text: 'Todo (' + done + '/' + items.length + '):\\n' + lines.join('\\n') }], details: { items } };
     }
@@ -1317,16 +1493,34 @@ export default function (pi) {
     });
   }
 
+  // An edit can race a request already in flight. A later preview of the
+  // context must not transfer its results to the revised objective.
+  pi.on('turn_start', () => {
+    goalTextForTurn = hasActiveGoal() ? goal.text : undefined;
+  });
+  function supersededGoalTurn() {
+    const objective = goalTextForTurn ?? goalTextForRequest;
+    return objective !== undefined && objective !== goal?.text;
+  }
   pi.on('turn_end', (event, ctx) => {
-    questionCallId = undefined;
-    if (!hasActiveGoal()) return;
+    resetToolBatch();
+    staleGoalRound = supersededGoalTurn();
+    goalTextForTurn = undefined;
+    if (!hasActiveGoal() || staleGoalRound) {
+      clearGoalBatch();
+      return;
+    }
     // A retry or an older event may carry no results; an absent list is an
     // empty round, not a reason to throw inside the extension.
     const results = Array.isArray(event.toolResults) ? event.toolResults : [];
-    if (results.some(result => !result.isError && result.toolName !== todoTool)) {
-      goalRoundWorked = true;
-    }
-    if (results.some(result => result.isError && /did not approve|not approved|approval is unavailable/i.test(JSON.stringify(result.content)))) {
+    const before = goal.steps;
+    for (const result of results) recordGoalChecklist(result);
+    if (before && before !== goal.steps && goal.steps.some(step => step.status === 'completed' &&
+        before.some(old => old.status !== 'completed' && old.text === step.text))) goalRoundClosed = true;
+    observeGoalTurn(event.message, results);
+    clearGoalBatch();
+    if (results.some(goalPermissionRefused)) {
+      updateGoalWork({ previousBlocker: 'A tool operation was not approved' });
       goal = { ...goal, status: 'blocked', summary: 'A tool operation was not approved' };
       persist(ctx);
     }
@@ -1335,39 +1529,42 @@ export default function (pi) {
   pi.on('agent_before_settle', (event, ctx) => {
     if (!hasActiveGoal()) return;
     if (event.outcome !== 'completed') {
-      goal = { ...goal, status: 'blocked', summary: event.outcome === 'aborted' ? 'Stopped by user' : 'The runtime could not continue' };
-      persist(ctx); return;
+      finishGoalRound();
+      goal = interruptedGoal(event.outcome === 'aborted');
+      persist(ctx);
+      return;
     }
     if (event.continue) return;
-    if (goalRounds >= maxGoalRounds) {
-      goal = { ...goal, status: 'blocked', summary: 'Reached the continuation limit; resume to keep working toward the goal' };
-      persist(ctx);
-      return;
-    }
-    if (!goalRoundWorked && goalAskedForOutcome) {
-      goal = { ...goal, status: 'blocked', summary: 'The last rounds made no progress with tools; resume when the goal needs more work' };
-      persist(ctx);
-      return;
-    }
-    // Give a round without a successful work tool one chance to report its outcome.
-    goalAskedForOutcome = !goalRoundWorked;
-    goalRounds += 1;
+    // No round budget. Repeated empty replies, failed probes and bookkeeping
+    // slow down to one request per minute. The first retry and real work stay fast.
+    const details = finishGoalRound(!staleGoalRound);
+    staleGoalRound = false;
+    const unproductive = goal.work?.stall && (goalRoundFailed || goalRoundRepeated);
+    idleGoalRounds = goalRoundWorked && !unproductive ? 0 : Math.min(idleGoalRounds + 1, 8);
+    nextGoalDelay = idleGoalRounds < 2 ? 0 : Math.min(60_000, 1000 * 2 ** (idleGoalRounds - 2));
+    const kind = goalObstacle ?? (unproductive ? (goalRoundFailed ? 'failed' : 'repeat') : goalRoundWorked ? 'progress' : 'idle');
+    const notice = goalContinueContent(kind) + goalRecoveryPrompt();
+    resetGoalRecoveryRound();
     goalRoundWorked = false;
+    goalObstacle = undefined;
     return { continue: true, entries: [...(event.entries ?? []), { type: 'custom_message', customType: goalContinueCustomType, display: false,
-      content: goalContinueContent(goalAskedForOutcome) }] };
+      content: notice, ...(details ? { details } : {}) }] };
   });
 
   pi.on('agent_settled', (event, ctx) => {
     imageRunActive = false;
     imageRunInstruction = undefined;
     imageRunStartedAt = 0;
-    questionCallId = undefined;
+    resetToolBatch();
+    if (hasActiveGoal()) finishGoalRound();
+    goalTextForTurn = undefined;
+    resetGoalRounds();
     questionDismissed = false;
     // The session-level run is over (retries, compaction and goal
     // continuations included), so the live segment ends here.
     let changed = closeGoalSegment();
     if (hasActiveGoal()) {
-      goal = { ...goal, status: 'blocked', summary: event.aborted ? 'Stopped by user' : 'The runtime could not continue' };
+      goal = interruptedGoal(event.aborted);
       changed = true;
     }
     if (changed) persist(ctx);
@@ -1398,7 +1595,7 @@ export default function (pi) {
     return position;
   }
 
-  // An automatic continuation extends the same objective. Accept only the two
+  // An automatic continuation extends the same objective. Accept only the
   // hidden reminders we generate. A user edit, attachment, compaction or any
   // unfamiliar context still needs the full current goal.
   function goalPromptIndex(messages, objective) {
@@ -1407,8 +1604,9 @@ export default function (pi) {
       const message = messages[i];
       if (message.role === 'assistant' || message.role === 'toolResult') continue;
       if (message.role === 'custom' && message.customType === goalContinueCustomType &&
-          message.display === false && message.details === undefined &&
-          (message.content === goalContinueContent() || message.content === goalContinueContent(true))) continue;
+          message.display === false && (message.details === undefined ||
+            (message.details?.goalRound?.version === 1 && Object.keys(message.details).length === 1)) &&
+          isGoalReminder(message.content)) continue;
       if (message.role !== 'user') break;
       const content = message.content;
       const text = Array.isArray(content) && content.length === 1 && content[0]?.type === 'text'
@@ -1486,6 +1684,7 @@ export default function (pi) {
       return true;
     });
     let goalIndex = -1;
+    let goalReminder = '';
     if (activeGoal) {
       goalIndex = goalPromptIndex(messages, goal.text);
       // Removing a reminder shifts every tool result after it. Keep the ones
@@ -1496,6 +1695,21 @@ export default function (pi) {
         const previousLength = messages.length;
         messages = messages.filter((m, i) => i >= start || m.customType !== goalContinueCustomType);
         if (goalIndex >= 0) goalIndex -= previousLength - messages.length;
+      }
+      // A prompt from a previous objective or review must not ask for a
+      // second review after an edit. Keep long, intact histories byte-stable.
+      if (goalIndex < 0 && start >= 0) {
+        const reminder = messages.find(message => message.customType === goalContinueCustomType);
+        const text = reminder?.content;
+        if (typeof text === 'string') {
+          const action = goalReviewAction();
+          const recovery = goalRecoveryPrompt();
+          if ((text.includes(methodCheckHint) && !goal.work?.methods?.pending) ||
+              (text.includes(goalReviewIntro) && (!action || !text.includes(goalReviewPrompt(action)))) ||
+              (text.includes(recoveryIntro) && (!recovery || !text.endsWith(recovery)))) {
+            messages = messages.filter(message => message !== reminder);
+          } else goalReminder = text;
+        }
       }
     }
     omitFinishedReasoning(messages, model);
@@ -1514,11 +1728,16 @@ export default function (pi) {
     if (activeGoal) {
       // Keep the instructions next to the exact objective and leave tool
       // results last. A separate reminder after them breaks prefix reuse.
-      const instruction = goalIndex < 0 ? 'Goal: ' + goalTextForRequest
+      const instruction = goalIndex < 0 ? goalWorkContext(goalReminder) + 'Goal: ' + goalTextForRequest
         : 'The following user request is the full active goal. Call each required tool in the same response as its progress note.';
       messages.splice(goalIndex < 0 ? messages.length : goalIndex, 0, {
         role: 'custom', customType: goalContextType, display: false, timestamp: Date.now(),
-        content: 'Goal Mode is active. Keep working toward the user goal and verify the outcome. Before finishing, call desktop_goal_finish with status complete and a summary only when all requested work is done, or status blocked when user input, approval or an unavailable external dependency prevents progress. Do not mark incomplete work complete. ' + instruction
+        content: 'Goal Mode is active. ' + (goal.stopWhenDone
+          ? 'Work until all requested outcomes are verified, then call desktop_goal_finish with complete on its own.'
+          : 'Keep working until the user stops you. At the start of each round, compare the goal with the existing evidence. Pick one unmet requirement and a check that can resolve it. Act, verify and report only the new result, its evidence and the remaining gap. A repeated check needs a changed input, a fix or a concrete reason to expect a different result. A complete report to desktop_goal_finish records progress and work continues. Stay within the original scope and later corrections. Never repeat a one-time action, invent new work or make unnecessary changes to stay busy. If no further change is warranted, avoid busywork and wait for a meaningful change. Never rerun checks merely to keep the goal active.') +
+          ' Only the latest continuation sets the focus for this round. Before acting, compare unresolved issues with the latest user directions. Prefer a verified fix for a blocking failure, a check that reduces serious uncertainty or a step that unlocks other required work. Prefer high impact over polish. Reassess prior suggestions. Explain the choice briefly and act on it. Use desktop_goal_finish with progress to preserve a meaningful intermediate result, remaining issues, next action and verification when useful. Do not spend a round just updating notes.' +
+          ' When changing methods, state a pass condition, try the method and verify its effect. Record method and evidence in desktop_goal_finish. If a check is pending, perform it before switching again. Prefer proven methods under matching conditions. Revisit a failed one only with specific changed evidence. Never repeat side effects.' +
+          ' Try a different permitted approach when stuck. Use desktop_goal_finish with blocked only when no safe progress is possible without user input, approval or an external change. Explain the specific blocker. ' + instruction
       });
     }
     return messages;

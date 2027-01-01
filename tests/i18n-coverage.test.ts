@@ -228,6 +228,10 @@ test('a main-process message with a value keeps its reading', () => {
     translate('Image generation failed (HTTP 502): upstream is down', 'zh-CN'),
     '图片生成失败（HTTP 502）：upstream is down'
   )
+  assert.equal(
+    translate('Unfinished checklist steps 2, 3. Verify them and sync desktop_todo, or report blocked if you cannot proceed.', 'zh-CN'),
+    '清单中第 2, 3 步尚未完成。请验证后更新清单，无法继续时请说明阻碍。'
+  )
   // The wording this project does not own still passes through untouched.
   assert.equal(translate('fatal: not a git repository', 'zh-CN'), 'fatal: not a git repository')
 })

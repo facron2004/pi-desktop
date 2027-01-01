@@ -19,12 +19,19 @@ export interface AvailableAppUpdate {
 /**
  * Where the installer for an offered release stands.
  *
- * `downloading` is the ring; `ready` means the verified setup file is on disk
- * and a click restarts into it; `installing` is the moment between that click
- * and the app quitting. A failed download or install keeps the record with
- * `error` set, so the icon can say why instead of silently going back to idle.
+ * `downloading` and `verifying` fill the bar; `ready` means the verified setup
+ * file is on disk and a click restarts into it; `preparing` and `installing`
+ * are the moments between that click and the app quitting. A failed download
+ * or install keeps the record with `error` set, so the icon can say why instead
+ * of silently going back to idle.
  */
-export type AppUpdateStage = 'downloading' | 'ready' | 'installing' | 'error'
+export type AppUpdateStage =
+  | 'downloading'
+  | 'verifying'
+  | 'ready'
+  | 'preparing'
+  | 'installing'
+  | 'error'
 
 export interface AppUpdateInstall {
   version: string
@@ -161,6 +168,21 @@ export function subscribeAppUpdateInstall(listener: InstallListener): () => void
   return () => { installListeners.delete(listener) }
 }
 
+/** Whether the stage is still moving toward a restart. */
+export function isAppUpdateBusyStage(stage: AppUpdateStage | undefined): boolean {
+  return (
+    stage === 'downloading' ||
+    stage === 'verifying' ||
+    stage === 'preparing' ||
+    stage === 'installing'
+  )
+}
+
+/** Whether the app is on its way to quit and hand over to the installer. */
+export function isAppUpdateRestarting(stage: AppUpdateStage | undefined): boolean {
+  return stage === 'preparing' || stage === 'installing'
+}
+
 function publishInstall(next: AppUpdateInstall | null): void {
   if (
     install?.version === next?.version &&
@@ -190,21 +212,50 @@ function percentOf(progress: AppUpdateProgress): number {
  *
  * The event carries the newest reading, never an increment, and only the
  * release being downloaded may move it: a stale event from an earlier attempt
- * must not repaint the ring.
+ * must not repaint the bar. Stages only move forward: once the restart is
+ * under way, a late download or verification event cannot take the bar back.
  */
 export function noteAppUpdateProgress(progress: AppUpdateProgress): void {
   const current = install
   if (!current || current.version !== progress.version) return
-  // A finished download is not "99% again": late events from the stream must
-  // not take the record back out of the ready state.
-  if (current.stage === 'ready') return
-  const percent = progress.stage === 'installing' ? 100 : percentOf(progress)
-  publishInstall({
-    version: current.version,
-    stage: progress.stage === 'installing' ? 'installing' : 'downloading',
-    percent,
+  // A finished download is not "99% again", and a failed attempt keeps its
+  // explanation until the reader retries: late stream events must not erase it.
+  if (current.stage === 'ready' || current.stage === 'error') return
+  const bytes = {
     ...(progress.transferredBytes !== undefined ? { transferredBytes: progress.transferredBytes } : {}),
     ...(progress.totalBytes !== undefined ? { totalBytes: progress.totalBytes } : {})
+  }
+  if (progress.stage === 'installing') {
+    publishInstall({ version: current.version, stage: 'installing', percent: 100, ...bytes })
+    return
+  }
+  if (progress.stage === 'preparing') {
+    if (current.stage === 'installing') return
+    publishInstall({ version: current.version, stage: 'preparing', percent: 100, ...bytes })
+    return
+  }
+  if (isAppUpdateRestarting(current.stage)) return
+  if (progress.stage === 'verifying') {
+    publishInstall({
+      version: current.version,
+      stage: 'verifying',
+      percent: Math.min(100, percentOf(progress)),
+      ...bytes
+    })
+    return
+  }
+  // The final 100% event follows verification; keep the verifying stage on
+  // screen until the IPC call itself answers `ready`.
+  if (current.stage === 'verifying' && percentOf(progress) >= 100) {
+    publishInstall({ version: current.version, stage: 'verifying', percent: 100, ...bytes })
+    return
+  }
+  const percent = percentOf(progress)
+  publishInstall({
+    version: current.version,
+    stage: 'downloading',
+    percent,
+    ...bytes
   })
 }
 
@@ -293,7 +344,7 @@ function armInstallWatchdog(version: string): void {
   installWatchdog = setTimeout(() => {
     installWatchdog = undefined
     const current = install
-    if (!current || current.version !== version || current.stage !== 'installing') return
+    if (!current || current.version !== version || !isAppUpdateRestarting(current.stage)) return
     publishInstall({
       version: current.version,
       stage: 'ready',
@@ -312,9 +363,13 @@ function armInstallWatchdog(version: string): void {
 export async function applyAppUpdate(): Promise<UpgradeResult | null> {
   const current = install
   if (!current || current.stage !== 'ready') return null
+  // A ready installer restored from an earlier launch never went through
+  // `startAppUpdateDownload`, so the progress listener has to be wired here as
+  // well; otherwise the restart strip stays on "preparing" forever.
+  ensureProgressSubscription()
   publishInstall({
     version: current.version,
-    stage: 'installing',
+    stage: 'preparing',
     percent: 100,
     ...(current.transferredBytes !== undefined ? { transferredBytes: current.transferredBytes } : {}),
     ...(current.totalBytes !== undefined ? { totalBytes: current.totalBytes } : {})
@@ -450,7 +505,7 @@ function publishAppStatus(
   if (
     !app.error &&
     install &&
-    install.stage !== 'installing' &&
+    !isAppUpdateRestarting(install.stage) &&
     (!next || next.latest !== install.version)
   ) {
     forgetAppUpdateDownload()

@@ -1,12 +1,13 @@
-# Marketplace: Pi's official package catalog
+# Marketplace: Pi Desktop's official shelf
 
-The desk page behind the sidebar's **插件与技能 / Plugins & skills** entry is a
-client for Pi's package gallery — the npm packages tagged `pi-package`, which
-`https://pi.dev/packages` displays. It is laid out as a shop aisle: two kind tabs (插件 / 技能)
-with the page's actions on the right, a centred search, the catalog's category
+The desk page behind the sidebar's **插件与技能 / Plugins & skills** entry is
+Pi Desktop's own shelf. It does not read Pi's community catalog
+(`pi.dev/packages` or the npm `pi-package` index). Two kind tabs (插件 / 技能)
+with the page's actions on the right, a centred search, the shelf's category
 chips, and then two columns of compact card rows — mark, name and description,
-one meta line, an **安装 / Install** button — with an infinite **加载更多** list
-under them. Every card installs through `pi install npm:<package>`; a card that
+one meta line, an **安装 / Install** button. A shipped card installs from its
+npm name, falling back to the folder in this build; a curated card installs
+from the upstream source named in `official-catalog.ts`. A card that
 is already installed shows **使用 / Use** instead, and that action leaves the
 shop for a new conversation whose composer wears the plugin or skill as a chip —
 the same capsule a slash command gets, labelled with the entry's own name. A
@@ -61,62 +62,48 @@ next turn through `/desktop-skills all|on-demand`.
 
 ## Where the data comes from
 
-The gallery's eligibility rule is npm's `pi-package` keyword. `pi.dev/packages`
-renders the gallery on the server, and every dynamic route (`?page=`, `?name=`)
-now answers a desktop `fetch` with a Cloudflare challenge — which is what broke
-search and **加载更多 / Load more**; a browser solves the challenge, a plain
-HTTP client cannot. The page therefore reads an npm-derived index instead
-(`src/main/npm-catalog.ts`):
-`https://pi-package.rectorspace.com/data/packages.min.json` — an unofficial
-community index built from npm search, each package's manifest types, monthly
-downloads and repository, rebuilt daily. One document (~3 MB) answers every
-query: search, the type tabs, sorting and paging run locally, so the server's
-cold page is no longer on the reader's path.
+The page lists two kinds of card, and nothing else:
 
-The index is cached twice: in memory and in `<userData>/npm-catalog.json`. A copy
-younger than six hours answers without the network; an older copy (up to a week)
-is painted immediately while a fresh one is fetched for the next query, and a
-manual refresh waits for the network. Revalidation sends the document's `ETag`
-and `Last-Modified`, so an unchanged index costs a 304 instead of megabytes. A
-failed refresh keeps the kept index — a shop showing yesterday's catalog is
-better than an empty error screen. The app prefetches the index a few seconds
-after the window is up (harness runs excepted).
+- **Official** — the packages in [`plugins/`](../plugins). Each one ships its
+  own icon, an English description and a Chinese annotation (`pi.annotation`).
+- **Curated** — a short list in `src/shared/official-catalog.ts`. These are
+  upstream plugins and skills we selected. The description, Chinese annotation
+  and icon are written here; the install source is still the upstream package
+  (`npm:`, `git:github.com/…` or `skills:github.com/…`). The renderer sends only
+  the `official:` id, and `installMarketplaceEntry` looks that id up.
 
-`pi.dev`'s server-rendered first page remains the fallback when the index cannot
-be read at all. `src/main/pi-catalog.ts` still parses its markup, deliberately
-tolerantly — attributes first, visible text as a fallback — so a small markup
-change loses a field rather than the whole page. Its dynamic routes stay
-unusable, so the fallback serves only page 1 of a type with no search term; the
-same module keeps its own in-memory and disk caches
-(`<userData>/marketplace-catalog.json`).
+Search, the type tabs and the category chips run on that list. There is no
+network catalog and no **加载更多 / Load more**. Refresh re-reads the shipped
+`plugins/` folder. The old npm index reader (`src/main/npm-catalog.ts`) and the
+`pi.dev` fallback (`src/main/pi-catalog.ts`) are no longer on this page's path,
+and the app does not prefetch them.
+
+The gallery used to follow npm's `pi-package` keyword. `pi.dev/packages`
+renders that gallery on the server, and its dynamic routes answer a desktop
+`fetch` with a Cloudflare challenge. Those readers are still in the tree for
+their tests. The page does not call them, and startup does not prefetch the
+index.
 
 The bundled `marketplace-data.ts` snapshot and the GitHub topic search in
-`src/main/marketplace.ts` are still there — the install paths, the package
-manager and their tests use them — but the page no longer reads them. The card
-renders either shape: a catalog entry shows monthly downloads and its author, a
-bundled GitHub entry shows stars and forks.
+`src/main/marketplace.ts` remain for the install paths, the package manager and
+their tests. The page does not read them. A curated card shows the note and
+icon written here, not a download count or a star count.
 
-## What npm adds to a card
+## What a card shows
 
-The catalog's card says what a package is called, who publishes it and how many
-downloads it gets. Everything a reader checks before installing — the version
-actually published, the licence, the README, how many entries its `pi` manifest
-declares, the project homepage — lives in npm's registry. The card's mark and
-the details sheet are built from that split:
+A shipped package and a curated package both wear the icon that ships with this
+build. The card line is the Chinese annotation when the UI is Chinese, and the
+English description otherwise. A curated sheet shows the note written in
+`official-catalog.ts` and does not ask npm for a README. A shipped package may
+still ask `marketplace:piPackageDetails` when its sheet opens, because its
+folder does not carry the registry's version and weekly count:
 
-- **The mark** is the GitHub owner's avatar (`github.com/<owner>.png`), read from
-  the repository the index row (or the fallback card) carries. A card whose first GitHub link is the
-  catalog's own report link would otherwise wear the same mark as every other
-  package, so `repositoryOf` only accepts an exact two-segment repository path.
-  A package with no repository link tries its npm scope as an owner; the
-  deterministic initial tile is the fallback for a blocked image or an offline
-  machine, never a broken frame. The avatar fades in when its bytes arrive, and
-  the card's repository line is a button that opens the project on GitHub.
-- **The version** is read from the index row itself and shown in the card's meta
-  line, so a card is complete before npm answers. (A pi.dev fallback card reads
-  it from the card's own report link, `package-version=…`.)
-- **The details sheet** asks `marketplace:piPackageDetails` for one package when
-  it opens. The main process reads `/latest` (version, licence, keywords,
+- **The mark** on a card without its own icon would be the GitHub owner's avatar
+  (`github.com/<owner>.png`). The shelf's cards all have an icon, so that avatar
+  is only the fallback. The repository line is a button that opens the project
+  on GitHub.
+- **The details sheet** for a shipped package asks `marketplace:piPackageDetails`
+  when it opens. The main process reads `/latest` (version, licence, keywords,
   author, maintainers, engines, the `pi` manifest), npm's weekly counter and the
   README file from the package's own tarball — pinned to the version `/latest`
   named, so a package with a long history does not make the sheet download its
@@ -139,8 +126,9 @@ the details sheet are built from that split:
 
 | Path | Role |
 |---|---|
-| `src/main/npm-catalog.ts` | Reads the npm-derived package index: row mapping, local search/type/sort/paging, the memory + disk cache, ETag revalidation and stale-while-revalidate |
-| `src/main/pi-catalog.ts` | Fetches and parses `pi.dev/packages` for the fallback first page: search, type, sort, paging, the repository/version fields, the memory + disk page cache |
+| `src/shared/official-catalog.ts` | The curated upstream shelf: descriptions, Chinese annotations, icons and install sources. The page renders it directly; install looks an id up here |
+| `src/main/npm-catalog.ts` | The old npm-derived index reader. The shop no longer calls it |
+| `src/main/pi-catalog.ts` | The old `pi.dev/packages` reader. The shop no longer calls it |
 | `src/main/local-packages.ts` | Reads the packages this build ships in `plugins/`: manifest, category, declared skills/extensions, icon, README and `pi.setup`, with the folder itself as the install source |
 | `src/main/marketplace-setup.ts` | Runs a package's finish step: an API key on the CLI's stdin, or an MCP server through `pi mcp add` |
 | `src/main/npm-details.ts` | Reads npm's `latest` manifest, full document and weekly counter for one package; validates names, normalises repository URLs and caches the reading |
@@ -245,7 +233,7 @@ package the scan produced; the renderer never names one.
 
 The shelf currently ships Mermaid, the Product Manager Suite, Hithink iFinD
 (API-key setup), the Gmail package (one skill driving `gmcli`, which owns OAuth
-and the Gmail calls), three separate Office packages — Word, Excel and PowerPoint,
+and the Gmail calls), four separate Office packages — Word, Excel, PowerPoint and PDF,
 each with a scoped name and GitHub Packages `publishConfig` — and the
 Xiaohongshu and Douyin content packages, which drive their own CLIs
 (`xhs` from `xhs-cli`; the official `douyin-open-cli`) instead of registering an

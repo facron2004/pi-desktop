@@ -696,13 +696,15 @@ test('desktop UI P1/P2 audit fixes hold across modals, settings, panels, chat, a
   assert.match(fileTree, /const dirs = new Set<string>\(\[root, \.\.\.expandedRef\.current\]\)/)
   assert.match(fileTree, /for \(const dir of dirs\) \{\s*void load\(dir, true\)/)
 
-  // P1 #12 & P2 #9: ImageViewer gates useProjectPictures on workspaceSynced and uses passive:false wheel
-  const imageViewer = read('src/renderer/src/components/ImageViewer.tsx')
-  assert.match(imageViewer, /const workspaceSynced = useAppStore\(/)
-  assert.match(imageViewer, /if \(!workspaceSynced\) return/)
-  assert.match(imageViewer, /\[workspace\?\.path, workspaceSynced, scanToken\]/)
-  assert.match(imageViewer, /node\.addEventListener\('wheel', onWheel, \{ passive: false \}\)/)
-  assert.doesNotMatch(imageViewer, /onWheel=\{/)
+  // P1 #12 & P2 #9: the project picture strip gates on workspaceSynced, and
+  // ImageCanvas listens to wheel on the stage with passive:false.
+  const projectPictures = read('src/renderer/src/components/ProjectPictures.tsx')
+  assert.match(projectPictures, /const workspaceSynced = useAppStore\(/)
+  assert.match(projectPictures, /if \(!workspaceSynced\) return/)
+  assert.match(projectPictures, /\[workspace\?\.path, workspaceSynced, scanToken\]/)
+  const imageCanvas = read('src/renderer/src/components/ImageCanvas.tsx')
+  assert.match(imageCanvas, /node\.addEventListener\('wheel', wheel, \{ passive: false \}\)/)
+  assert.doesNotMatch(imageCanvas, /onWheel=\{/)
 
   // P1 #13, #20, P2 #7, #8: Composer enter-image-mode target guard, discardQueueOpen reset, clientKey locks, replacers
   const composer = read('src/renderer/src/components/Composer.tsx')
@@ -751,10 +753,12 @@ test('desktop UI P1/P2 audit fixes hold across modals, settings, panels, chat, a
   assert.match(launcher, /if \(tokens\.length && conversationAvailable !== false\)/)
   assert.match(launcher, /command\.description \? t\(command\.description\) : undefined/)
 
-  // P2 #6 & #7: Error translation & safe replacer callbacks
+  // P2 #6 & #7: Error translation & safe replacer callbacks. The shelf page
+  // describes an install failure before showing it, and a superseded shelf
+  // read returns 'stale' instead of painting over the newer one.
   const marketplace = read('src/renderer/src/components/Marketplace.tsx')
-  assert.match(marketplace, /truncateOutput\(t\(describeMarketplaceError\(errorMessage\(cause\)\)\)\)/)
-  assert.match(marketplace, /if \(append && seq === requestSeq\.current\) setLoadingMore\(false\)/)
+  assert.match(marketplace, /summarizeInstallFailure\(errorMessage\(cause\)\)/)
+  assert.match(marketplace, /if \(seq !== requestSeq\.current\) return 'stale'/)
   assert.match(marketplace, /toast\.tone === 'error' \? t\(toast\.note\) : toast\.note/)
   assert.match(marketplace, /t\('Install \{name\}\?'\)\.replace\('\{name\}', \(\) => pendingInstall\.name\)/)
 

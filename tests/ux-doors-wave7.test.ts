@@ -119,7 +119,6 @@ test('Launcher copy-project-path confirms with toast, gates invisible settings t
   for (const label of [
     'Toggle tools panel',
     'Review',
-    'Images',
     'Swarm',
     'Scheduled tasks',
     'Plugin and skill marketplace'
@@ -131,7 +130,6 @@ test('Launcher copy-project-path confirms with toast, gates invisible settings t
   assert.deepEqual(actions, [
     'toggle-tools-panel',
     'open-review',
-    'open-images',
     'open-swarm',
     'open-scheduled',
     'open-marketplace'
@@ -139,7 +137,6 @@ test('Launcher copy-project-path confirms with toast, gates invisible settings t
   for (const menuCase of [
     "case 'toggle-tools-panel':",
     "case 'open-review':",
-    "case 'open-images':",
     "case 'open-swarm':",
     "case 'open-scheduled':",
     "case 'open-marketplace':"

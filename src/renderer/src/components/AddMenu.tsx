@@ -16,7 +16,7 @@ type DiagramTemplateItem = ReturnType<typeof mermaidTemplateList>[number]
 
 const ACTIONS = [
   { key: 'files', label: 'Add files', description: 'Attach files from this project', icon: Paperclip },
-  { key: 'goal', label: 'Goal', description: 'Set a goal to keep working toward', icon: GoalTargetIcon },
+  { key: 'goal', label: 'Goal', description: 'Keep working until you stop or input is required', icon: GoalTargetIcon },
   { key: 'plan', label: 'Plan Mode', description: 'Explore read-only, then review a plan', icon: ListChecks },
   { key: 'image', label: 'Image generation', description: 'Generate a picture in the composer', icon: WandSparkles },
   { key: 'diagrams', label: 'Diagrams', description: 'Insert a Mermaid diagram template', icon: Workflow },

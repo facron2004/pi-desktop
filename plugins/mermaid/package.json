@@ -34,6 +34,7 @@
   ],
   "pi": {
     "displayName": "Mermaid Diagrams",
+    "annotation": "免配置 · 把问题画成清楚的 Mermaid 图：13 种起步模板、语法检查，以及一份面向产品的作图技能。",
     "icon": "./icon.svg",
     "category": "dev",
     "extensions": [

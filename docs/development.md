@@ -126,7 +126,7 @@ npx electron .
 
 提交前运行 `npm run lint`、`npm run typecheck`、相关测试和 `git diff --check`。对界面与打包改动，应同时保存实际运行证据。
 
-发布时同步 `package.json` 与 `package-lock.json` 的版本，更新 [`CHANGELOG.md`](../CHANGELOG.md) 和版本说明。构建后的 EXE、ZIP 与校验文件通过 GitHub Release 分发，不提交到 Git。
+发布时同步 `package.json` 与 `package-lock.json` 的版本，更新 [`CHANGELOG.md`](../CHANGELOG.md) 和 `docs/releases/v<版本>.md`。`docs/releases/` 是版本说明的唯一来源：它既是 GitHub Release 正文，也是应用内「更新内容」的离线副本；`scripts/prepare-release-assets.ps1` 同时会把它复制为发布资产 `RELEASE_NOTES.md`，供旧版本在检查到新版本后单独读取。构建后的 EXE、ZIP 与校验文件通过 GitHub Release 分发，不提交到 Git。
 
 发布包应在独立配置与会话目录中实际启动，检查应用版本、内置 Pi、关键页面与正常退出，并核对包中构建文件。ARM64 构建成功与在 ARM64 设备实际运行是不同的验证范围，发布说明应分别记录。
 
@@ -135,11 +135,13 @@ npx electron .
 `.github/workflows/release.yml` 在推上 `v*` 标签时自动打包并发布 Windows 版：
 
 1. 核对标签与 `package.json` 的版本一致，然后跑类型检查、单元测试和 `npm run dist`。
-2. 用 `scripts/prepare-release-assets.ps1` 整理产物：免安装 zip、发布用的文件名（`Pi.Desktop-<版本>-x64.exe` 这种不带空格的名字）和 `SHA256SUMS.txt`。
+2. 用 `scripts/prepare-release-assets.ps1` 整理产物：免安装 zip、发布用的文件名（`Pi.Desktop-<版本>-x64.exe` 这种不带空格的名字）、`RELEASE_NOTES.md` 和 `SHA256SUMS.txt`。
 3. 用 `gh release create` 建 Release，版本说明取 `docs/releases/<标签>.md`；没有这份文件就用 GitHub 生成的说明。同名 Release 已存在时改成覆盖上传。
 4. 单独一个 job 把 README 里的下载链接改到新版本，并提交回默认分支。
 
 发布本身不做代码签名。应用内更新读的是 `releases/latest`，所以 Release 不能是草稿或预发布，否则旧版本收不到更新提示。
+
+应用内更新不占用整条横幅，而集中在侧栏「设置」旁的更新按钮浮窗里：浮窗列出当前版本、安装包大小、是否可重启安装，并直接呈现该版本的更新内容；下载时显示百分比与已下载字节数，随后依次是校验安装包、等待重启、准备重启和正在重启安装，操作按钮也放在浮窗内。「关于」页保留相同的阶段说明、完整更新内容入口与手动更新按钮。点击重启后，屏幕中央会显示一条浮条展示更新进度，应用关闭时浮条随窗口一起消失。浮窗读取更新内容时使用 `docs/releases/v<版本>.md`（当前版本随包内置）或发布资产 `RELEASE_NOTES.md`，主进程把读到的内容缓存在 `userData/update-notes/v<版本>.md`。点击重启前会在 `userData/update-attempt.json` 写下这次尝试；新版本启动时消费该记录并让浮窗随旧进程自然消失，旧版本在安装失败后重新启动时则提示更新未完成，可重试。
 
 发布步骤：
 
@@ -150,4 +152,3 @@ git push origin v0.11.7
 ```
 
 也可以在 Actions 页面手动触发这个工作流，填上版本号，并选择建草稿还是预发布。
-

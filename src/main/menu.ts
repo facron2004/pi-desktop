@@ -55,7 +55,6 @@ export function buildApplicationMenuTemplate(
     action(zh ? '审阅' : 'Review', 'open-review', 'CommandOrControl+Alt+R'),
     action(zh ? '项目文件' : 'Project files', 'open-files', 'CommandOrControl+Shift+E'),
     action(zh ? '浏览器' : 'Browser', 'open-browser', 'CommandOrControl+Alt+B'),
-    action(zh ? '图片' : 'Images', 'open-images', 'CommandOrControl+Alt+I'),
     action(zh ? '蜂群' : 'Swarm', 'open-swarm', 'CommandOrControl+Alt+S'),
     action(zh ? '终端' : 'Terminal', 'toggle-terminal', 'CommandOrControl+`'),
     { type: 'separator' },

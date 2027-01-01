@@ -87,7 +87,7 @@ export const APP_COMMANDS: PiCommand[] = [
   },
   {
     name: 'goal',
-    description: 'Set a goal this conversation keeps working toward',
+    description: 'Keep working until stopped. Use --once to finish automatically.',
     source: 'app',
     takesArgument: true
   },

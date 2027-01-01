@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { hunkIndexAfterJump, rowIndexAfterKey } from '../src/renderer/src/lib/row-nav'
+import { hunkIndexAfterJump, hunkJumpNeedsMoreRows, rowIndexAfterKey } from '../src/renderer/src/lib/row-nav'
 
 /**
  * Row lists beyond the ones that already had arrows — the two changed-file
@@ -127,6 +127,22 @@ test('Review binds ] and [ to hunk jumps outside editable controls', () => {
   assert.match(root, /event\.key === '\]' \|\| event\.key === '\['/)
   assert.match(root, /!event\.nativeEvent\.isComposing/)
   assert.match(root, /target\.isContentEditable/)
-  assert.match(root, /hunkIndexAfterJump\(tops, event\.key === '\]' \? 1 : -1\)/)
+  assert.match(root, /hunkIndexAfterJump\(tops, direction\)/)
+  assert.match(root, /hunkJumpNeedsMoreRows\(/)
+  assert.ok(root.includes(".diff > button.diff__gap"))
   assert.match(root, /\.change-preview__body/)
+})
+
+test('a forward hunk jump asks for the next page only when the last rendered hunk cannot move', () => {
+  // Last rendered hunk is already at the top, and more rows are hidden.
+  assert.equal(hunkJumpNeedsMoreRows(2, 3, 0, true, 1), true)
+  assert.equal(hunkJumpNeedsMoreRows(2, 3, -120, true, 1), true)
+  // The last rendered hunk still starts below the edge, so it is the destination.
+  assert.equal(hunkJumpNeedsMoreRows(2, 3, 180, true, 1), false)
+  // A hunk before the last rendered one is reachable without loading more.
+  assert.equal(hunkJumpNeedsMoreRows(1, 3, 0, true, 1), false)
+  // Nothing more to load, or the jump goes backward.
+  assert.equal(hunkJumpNeedsMoreRows(2, 3, 0, false, 1), false)
+  assert.equal(hunkJumpNeedsMoreRows(2, 3, -40, true, -1), false)
+  assert.equal(hunkJumpNeedsMoreRows(undefined, 0, undefined, true, 1), false)
 })

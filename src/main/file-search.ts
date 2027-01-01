@@ -16,7 +16,7 @@
  * project large enough to hit the entry cap is never kept; it walks every time, the
  * way it always did.
  */
-import { opendir, stat } from 'node:fs/promises'
+import { readdir, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { FileEntry, FileSearchResult } from '@shared/types'
 
@@ -204,9 +204,12 @@ export async function walkProjectFiles(
         stopped = true
         return
       }
-      let directory
+      let entries
       try {
-        directory = await opendir(dir)
+        // One readdir reads the whole directory in a single request, where
+        // opendir asks again for every entry (about a third of the walk on
+        // Windows, measured on this repository of about 15,000 folders).
+        entries = await readdir(dir, { withFileTypes: true })
       } catch {
         truncated = true
         return
@@ -217,7 +220,7 @@ export async function walkProjectFiles(
         const prefix = dir.endsWith(path.sep) ? dir : dir + path.sep
         const relativeDir = path.relative(base, dir).replace(/\\/g, '/').toLowerCase()
         const searchPrefix = relativeDir ? relativeDir + '/' : ''
-        for await (const entry of directory) {
+        for (const entry of entries) {
           if (stopped) break
           if (superseded()) {
             stopped = true

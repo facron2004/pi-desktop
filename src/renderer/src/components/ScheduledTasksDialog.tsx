@@ -668,8 +668,10 @@ export function ScheduledTasksDialog() {
       modelOptions.push({ value: modelSpec(model), label: model.name || model.id, group: provider })
     }
   }
-  if (draft?.model && !models.some((model) => modelSpec(model) === draft.model)) {
-    modelOptions.push({ value: draft.model, label: draft.model })
+  const draftModel = draft?.model ?? ''
+  const modelUnavailable = Boolean(draftModel) && !models.some((model) => modelSpec(model) === draftModel)
+  if (draftModel && modelUnavailable) {
+    modelOptions.push({ value: draftModel, label: `${draftModel} · ${t('Unavailable')}` })
   }
   const effortOptions: SettingsSelectOption[] = [
     { value: '', label: t('Follow app default') },
@@ -1368,6 +1370,12 @@ export function ScheduledTasksDialog() {
                       />
                     </div>
                   </div>
+                  {modelUnavailable ? (
+                    <p className="scheduled-tasks__hint" data-warning="true">
+                      <AlertTriangle size={13} />
+                      {t('This model is no longer available. Runs use the app default until you choose another.')}
+                    </p>
+                  ) : null}
                   {draft.id && draft.kind === 'once' && new Date(draft.dateTime).getTime() <= Date.now() ? (
                     <p className="scheduled-tasks__hint" data-warning="true">
                       <Clock size={13} />

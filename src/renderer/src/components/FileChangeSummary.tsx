@@ -283,7 +283,7 @@ export const FileChangeSummary = memo(function FileChangeSummary({
                 scheduleClose()
               }}
             >
-              <FileChangePreview key={hovered.path} change={hovered} onClose={() => closePreview(true)} />
+              <FileChangePreview key={hovered.path} change={hovered} />
             </div>,
             // A turn carries `content-visibility: auto`, which makes it the
             // containing block for fixed descendants: inside the turn the

@@ -160,9 +160,8 @@ export async function measurePrefix({ agentDir, workspace, createSupervisor, wir
     const thoughts = history.messages.filter(m => m.role === 'assistant')
       .flatMap(m => m.content.filter(p => p.type === 'thinking').map(p => p.thinking))
     assert.deepEqual(thoughts, [0, 1, 2, 3].map(n => 'Synthetic reasoning for request ' + n))
-    await supervisor.request(sessionKey, 'prompt', { message: '/desktop-mode goal' })
     const goal = 'Read sector-0.txt and verify its code.\n' + 'Details of the test case.\n'.repeat(500) + 'End of goal.'
-    await prompt(goal)
+    await prompt('/goal --once ' + goal)
     // Two ordinary text stops after successful reads force Pi to emit
     // agent_before_settle twice before the finish tool closes the goal.
     assert.equal(requests.length, 9)
@@ -179,8 +178,11 @@ export async function measurePrefix({ agentDir, workspace, createSupervisor, wir
       assert.ok(previous.messages.every((m, j) => JSON.stringify(m) === JSON.stringify(requests[i].messages[j])),
         'goal continuation lost the prefix at request ' + i)
     }
-    assert.equal(requests[8].messages.filter(m =>
-      JSON.stringify(m.content).includes('Continue toward the active goal.')).length, 2)
+    // The second successful read returned exactly the same bytes. The prompt
+    // keeps its prefix and steers the next round toward a different check.
+    const reminders = requests[8].messages.map(m => JSON.stringify(m.content))
+    assert.equal(reminders.filter(text => text.includes('Continue toward the active goal.')).length, 1)
+    assert.equal(reminders.filter(text => text.includes('gave no new evidence')).length, 1)
     assert.equal(requests[5].messages.filter(m => m.role === 'tool').length, files.length + 1)
     assert.equal(requests[5].messages.at(-1).role, 'tool')
     assert.equal(requests[5].messages.at(-2).reasoning_content, 'Synthetic reasoning for request 4')

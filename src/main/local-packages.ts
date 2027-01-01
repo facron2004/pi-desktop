@@ -324,6 +324,7 @@ export async function listLocalPackages(root: string = localPluginsRoot()): Prom
       /* keep the fallback stamp */
     }
     const displayName = text(manifest.displayName) || text(pi?.displayName) || name
+    const annotation = text(pi?.annotation).slice(0, 400)
     const categoryValue = text(pi?.category).toLowerCase()
     // No category is a card without a chip, not a shelf called "Local".
     const category = CATEGORY_PATTERN.test(categoryValue) ? categoryValue : ''
@@ -348,6 +349,7 @@ export async function listLocalPackages(root: string = localPluginsRoot()): Prom
       repo: repositoryName(manifest.repository),
       url: '',
       description: text(manifest.description),
+      ...(annotation ? { annotation } : {}),
       stars: 0,
       forks: 0,
       language: null,
@@ -361,7 +363,7 @@ export async function listLocalPackages(root: string = localPluginsRoot()): Prom
       install: `npm:${name}`,
       npmPackage: name,
       localPath: path.resolve(dir),
-      official: false,
+      official: true,
       category,
       tags,
       source: 'local',

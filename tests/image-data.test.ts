@@ -4,9 +4,8 @@ import { draggedPicture, endPictureDrag, imagePayloadOf, startPictureDrag } from
 
 /**
  * The stage holds a picture as a `data:` URL, but `fs:saveImage` takes base64
- * bytes and a media type. A save is the one action the Images page could not
- * offer, so the conversion is a function of its own rather than a regex in the
- * component.
+ * bytes and a media type. The conversion is a function of its own rather than a
+ * regex in the component.
  */
 test('a picture data URL splits into the bytes fs:saveImage wants', () => {
   const payload = imagePayloadOf('data:image/png;base64,iVBORw0KGgo=')

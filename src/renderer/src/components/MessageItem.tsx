@@ -29,8 +29,12 @@ import { useDelayedUnmount } from '../hooks/useDelayedUnmount'
 import {
   createThinkingSplitter,
   joinedThinkingLength,
+  parseThinkingCodeStep,
   parseThinkingInline,
+  parseThinkingProseBlocks,
+  type ThinkingCodeBlock,
   type ThinkingInlineToken,
+  type ThinkingProseBlock,
   type ThinkingSplitter
 } from '../lib/thinking-format'
 import { useThreadEnv } from './conversation/ThreadEnvContext'
@@ -475,6 +479,60 @@ const ThinkingParagraph = memo(function ThinkingParagraph({ text }: { text: stri
   return <p className="thinking__text">{renderThinkingTokens(tokens)}</p>
 })
 
+const ThinkingInline = memo(function ThinkingInline({ text }: { text: string }) {
+  const tokens = useMemo(() => parseThinkingInline(text), [text])
+  return <>{renderThinkingTokens(tokens)}</>
+})
+
+const ThinkingList = memo(function ThinkingList({
+  block
+}: {
+  block: Extract<ThinkingProseBlock, { kind: 'list' }>
+}) {
+  const List = block.ordered ? 'ol' : 'ul'
+  return (
+    <List className="thinking__list" data-ordered={block.ordered ? 'true' : undefined}>
+      {block.items.map((item, index) => (
+        <li
+          key={index}
+          className="thinking__item"
+          style={{ '--thinking-depth': item.depth } as CSSProperties}
+        >
+          <ThinkingInline text={item.text} />
+        </li>
+      ))}
+    </List>
+  )
+})
+
+const ThinkingProse = memo(function ThinkingProse({ text }: { text: string }) {
+  const blocks = useMemo(() => parseThinkingProseBlocks(text), [text])
+  return (
+    <>
+      {blocks.map((block, index) =>
+        block.kind === 'list' ? (
+          <ThinkingList key={index} block={block} />
+        ) : (
+          <ThinkingParagraph key={index} text={block.text} />
+        )
+      )}
+    </>
+  )
+})
+
+const ThinkingCodeBlockView = memo(function ThinkingCodeBlockView({ block }: { block: ThinkingCodeBlock }) {
+  return (
+    <pre className="thinking__codeblock" data-language={block.language || undefined}>
+      <code>{block.code}</code>
+    </pre>
+  )
+})
+
+const ThinkingStep = memo(function ThinkingStep({ text }: { text: string }) {
+  const code = useMemo(() => parseThinkingCodeStep(text), [text])
+  return code ? <ThinkingCodeBlockView block={code} /> : <ThinkingProse text={text} />
+})
+
 export const ThinkingBlock = memo(
   function ThinkingBlock({
     rowId,
@@ -565,7 +623,9 @@ export const ThinkingBlock = memo(
             aria-controls={open ? bodyId : undefined}
             onClick={toggle}
           >
-            <Brain size={14} className="thinking__icon" aria-hidden="true" />
+            <span className="thinking__icon" aria-hidden="true">
+              <Brain size={14} />
+            </span>
             <span className="thinking__title">{t('Thinking content')}</span>
             <ChevronRight size={13} className="caret" data-open={open} aria-hidden="true" />
           </button>
@@ -586,7 +646,7 @@ export const ThinkingBlock = memo(
             }}
           >
             {paragraphs.map((paragraph, index) => (
-              <ThinkingParagraph key={index} text={paragraph} />
+              <ThinkingStep key={index} text={paragraph} />
             ))}
           </div>
         ) : null}

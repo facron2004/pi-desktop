@@ -2,7 +2,7 @@
   "name": "@facron2004/pi-douyin",
   "version": "1.0.1",
   "displayName": "抖音短视频",
-  "description": "CLI 登录 · 抖音短视频策划：选题、3 秒钩子、口播/剧情/测评/教程脚本、分镜表、标题话题、发布节奏与数据复盘。",
+  "description": "CLI sign-in · Douyin short-video planning: topics, a 3-second hook, scripts, a shot list, titles, a posting cadence and a metrics review.",
   "keywords": [
     "pi-package",
     "douyin",
@@ -38,6 +38,7 @@
   ],
   "pi": {
     "displayName": "抖音短视频",
+    "annotation": "命令行登录 · 抖音短视频策划：选题、3 秒钩子、口播/剧情/测评/教程脚本、分镜表、标题话题、发布节奏与数据复盘。",
     "icon": "./icon.svg",
     "category": "social",
     "skills": [

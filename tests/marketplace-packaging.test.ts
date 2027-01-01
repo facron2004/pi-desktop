@@ -71,22 +71,16 @@ test('the main process validates the name, bounds the reading and caches it', ()
   assert.match(preload, /ipcRenderer\.invoke\('marketplace:piPackageDetails', name\)/)
 })
 
-test('a superseded append cannot leave the footer loading', () => {
+test('a superseded shelf read cannot overwrite a newer one', () => {
   const marketplace = read('src/renderer/src/components/Marketplace.tsx')
-  // Two requests can overlap: an append, then a search that supersedes it. The
-  // search clears the footer itself when it starts — its results replace the
-  // append's, so the footer must not keep saying "Loading…" — and the request
-  // that lost the race must not clear it for the one that won, or a newer
-  // append's spinner disappears under it.
-  assert.match(marketplace, /if \(append\) setLoadingMore\(true\)\s*else \{[\s\S]{0,260}?setLoadingMore\(false\)/)
-  assert.match(
-    marketplace,
-    /finally \{\s*if \(append && seq === requestSeq\.current\) setLoadingMore\(false\)/
-  )
-  assert.doesNotMatch(
-    marketplace,
-    /if \(append\) setLoadingMore\(false\)/,
-    'a superseded append clears the footer the newer request owns'
+  // The shelf is one local read, but a refresh and the mount's own read can
+  // still overlap, so every state write after an await is behind the same
+  // sequence guard — a stale response returns 'stale' and paints nothing.
+  assert.match(marketplace, /const seq = \+\+requestSeq\.current/)
+  const stale = marketplace.match(/if \(seq !== requestSeq\.current\) return 'stale'/g) ?? []
+  assert.ok(
+    stale.length >= 3,
+    'every state write after an await is behind the sequence guard'
   )
 })
 
