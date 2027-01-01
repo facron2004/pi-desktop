@@ -136,21 +136,8 @@ function rootOrderKey(root: string): string {
 }
 
 function isInsideRoot(root: string, file: string): boolean {
-  // Asked once per cached file for every eviction while the cache is full, so
-  // the common case avoids path.relative, which resolves both paths. Walked
-  // paths are absolute and built from the resolved root: a path under the
-  // root's own prefix is inside it. Anything else keeps the exact test.
-  if (file === root) return true
-  if (!file.includes('..') && !root.includes('..')) {
-    const prefix = root.endsWith(path.sep) ? root : root + path.sep
-    const fold = process.platform === 'win32'
-    const head = file.slice(0, prefix.length)
-    if (file.length > prefix.length && (fold ? head.toLowerCase() === prefix.toLowerCase() : head === prefix)) {
-      return true
-    }
-  }
   const rel = path.relative(root, file)
-  return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel))
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
 }
 
 function rememberWalkOrder(rootKey: string, order: Map<string, number>): void {
