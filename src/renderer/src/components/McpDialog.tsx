@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, FileJson, RefreshCw, Server, ShieldOff, X } from 'lucide-react'
 import type { McpConfig, McpServerInfo } from '@shared/types'
+import { rowIndexAfterKey } from '../lib/row-nav'
 import { useDialogFocus } from '../hooks/useDialogFocus'
 import { useT } from '../lib/i18n'
 import '../styles/mcp.css'
@@ -61,6 +62,24 @@ export function McpDialog({ onClose }: { onClose: () => void }) {
         aria-labelledby="mcp-title"
         tabIndex={-1}
         onMouseDown={(event) => event.stopPropagation()}
+        onKeyDown={(event) => {
+          if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+          if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+          const target = event.target
+          if (!(target instanceof HTMLElement)) return
+          const rows = Array.from(event.currentTarget.querySelectorAll<HTMLLIElement>('.mcp__list > .mcp__server'))
+          if (rows.length === 0) return
+          let next: number | undefined
+          if (target === event.currentTarget) {
+            if (event.key === 'ArrowDown' || event.key === 'Home') next = 0
+            else if (event.key === 'ArrowUp' || event.key === 'End') next = rows.length - 1
+          } else {
+            next = rowIndexAfterKey(event.key, rows.indexOf(target as HTMLLIElement), rows.length)
+          }
+          if (next === undefined) return
+          event.preventDefault()
+          rows[next]?.focus()
+        }}
       >
         <div className="modal__head">
           <h2 id="mcp-title" className="modal__title">
@@ -184,7 +203,7 @@ function McpServerRow({ server }: { server: McpServerInfo }) {
   ].filter((part): part is string => Boolean(part))
 
   return (
-    <li className="mcp__server" data-disabled={!server.enabled || undefined}>
+    <li className="mcp__server" tabIndex={0} data-disabled={!server.enabled || undefined}>
       <div className="mcp__server-head">
         <Server size={13} className="mcp__server-icon" />
         <span className="mcp__server-name">{server.name}</span>

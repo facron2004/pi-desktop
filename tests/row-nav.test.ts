@@ -421,3 +421,54 @@ test('context statistics tabs and rows support focus-only arrow navigation', () 
   )
   assert.doesNotMatch(source, /rows\[next\]\?\.click\(\)/)
 })
+
+test('context statistics turn view walks its non-row controls by focus only', () => {
+  const source = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/ContextStatistics.tsx'),
+    'utf8'
+  )
+  assert.match(
+    source,
+    /!target\.classList\.contains\('context-stats__row'\)[\s\S]{0,200}?querySelector\('\.context-turn__caption'\)[\s\S]{0,700}?controls\[next\]\?\.focus\(\)/
+  )
+  assert.match(source, /!button\.closest\('\.context-stats__tabs'\)/)
+  assert.doesNotMatch(source, /controls\[next\]\?\.click\(\)/)
+  const turns = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/ContextTurnRows.tsx'),
+    'utf8'
+  )
+  assert.match(turns, /className="context-turn__caption"/)
+  assert.match(turns, /className="context-stats__more"/)
+})
+
+test('MCP dialog walks configured servers by focus only', () => {
+  const source = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/McpDialog.tsx'),
+    'utf8'
+  )
+  assert.match(source, /import \{ rowIndexAfterKey \} from '\.\.\/lib\/row-nav'/)
+  assert.match(source, /<li className="mcp__server" tabIndex=\{0\}/)
+  const handler = source.slice(source.indexOf('onKeyDown={(event) => {'), source.indexOf('<div className="modal__head">'))
+  assert.match(handler, /event\.defaultPrevented \|\| event\.altKey \|\| event\.ctrlKey \|\| event\.metaKey \|\| event\.shiftKey/)
+  assert.match(handler, /event\.nativeEvent\.isComposing \|\| event\.nativeEvent\.keyCode === 229/)
+  assert.match(handler, /rowIndexAfterKey\(event\.key, rows\.indexOf\(target as HTMLLIElement\), rows\.length\)/)
+  assert.match(handler, /rows\[next\]\?\.focus\(\)/)
+  assert.doesNotMatch(handler, /\.click\(|Escape|onClose|load\(\)/)
+  assert.match(source, /useDialogFocus\(dialogRef, onClose, \{ initialFocus: 'dialog' \}\)/)
+})
+
+test('process trail moves focus between its disclosure and its own tool rows', () => {
+  const source = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/ProcessTrail.tsx'),
+    'utf8'
+  )
+  const handler = source.slice(source.indexOf('function moveProcessFocus'), source.indexOf('/** A consecutive group of tool calls'))
+  assert.match(handler, /event\.defaultPrevented \|\| event\.altKey \|\| event\.ctrlKey \|\| event\.metaKey \|\| event\.shiftKey/)
+  assert.match(handler, /event\.nativeEvent\.isComposing \|\| event\.nativeEvent\.keyCode === 229/)
+  assert.match(handler, /child\.matches\('\.process__body'\) && !child\.hasAttribute\('data-closing'\)/)
+  assert.match(handler, /:scope > \.tool-link > \.tool-link__toggle/)
+  assert.match(handler, /rowIndexAfterKey\(key, index, available\.length\)/)
+  assert.match(handler, /available\[next\]\?\.focus\(\)/)
+  assert.doesNotMatch(handler, /\.click\(|Escape|setManualOpen|writeProcessOpen/)
+  assert.equal((source.match(/onKeyDown=\{moveProcessFocus\}/g) ?? []).length, 2, 'both the folded and the live trail navigate')
+})

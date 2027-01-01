@@ -80,6 +80,26 @@ export function ContextStatistics({ snapshot, breakdown, used, onFilter }: {
           if (next !== current) buttons[next]?.focus()
           return
         }
+        // The turn view also holds controls that are not rows: the "largest
+        // turns first" toggle, the message buttons inside an expanded turn and
+        // the "show more" buttons. Once the focus is on one of those, Up/Down/
+        // Home/End walk every button of the view in document order, again by
+        // moving the focus only. A turn row keeps stepping between turn rows.
+        if (
+          !target.classList.contains('context-stats__row') &&
+          event.currentTarget.querySelector('.context-turn__caption')
+        ) {
+          const controls = Array.from(
+            event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')
+          ).filter((button) => !button.closest('.context-stats__tabs'))
+          const current = controls.indexOf(target)
+          if (current < 0) return
+          const next = rowIndexAfterKey(event.key, current, controls.length)
+          if (next === undefined) return
+          event.preventDefault()
+          controls[next]?.focus()
+          return
+        }
         // Category, tool and turn rows: Up/Down/Home/End move the focus only,
         // so passing over a row never applies its filter or expands a turn.
         if (!target.classList.contains('context-stats__row')) return
