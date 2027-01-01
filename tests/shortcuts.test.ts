@@ -353,3 +353,20 @@ test('withChordHint formats macOS glyphs when given darwin platform and FileView
     /\(event\.ctrlKey \|\| event\.metaKey\) &&[\s\S]{0,60}!event\.altKey &&[\s\S]{0,60}!event\.shiftKey &&[\s\S]{0,60}event\.key\.toLowerCase\(\) === 'f'/
   )
 })
+
+test('ShortcutsList wires / search focus (guarded while recording) and ArrowDown/ArrowUp into editable rows', () => {
+  const source = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/ShortcutsList.tsx'), 'utf8')
+  assert.ok(source.includes('if (!searchable || recording) return'))
+  assert.ok(source.includes("event.key !== '/'"))
+  assert.ok(source.includes('searchRef.current?.select()'))
+  assert.ok(source.includes("event.key !== 'ArrowDown' && event.key !== 'ArrowUp'"))
+  assert.ok(source.includes('.shortcut-pill--editable:not(:disabled)'))
+})
+
+test('ArchivedSessionsSettings wires / search focus and ArrowDown/ArrowUp into archived rows', () => {
+  const source = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/ArchivedSessionsSettings.tsx'), 'utf8')
+  assert.ok(source.includes("event.key !== '/'"))
+  assert.ok(source.includes('searchRef.current?.select()'))
+  assert.ok(source.includes('handleSearchNavKey(event)'))
+  assert.ok(source.includes("event.key !== 'ArrowDown' && event.key !== 'ArrowUp'"))
+})

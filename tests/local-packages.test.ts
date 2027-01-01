@@ -471,3 +471,31 @@ test('a managed row opens the folder it lives in, or reveals its file', async ()
     cleanup()
   }
 })
+test('parallel local package scanning preserves sorted folder order and expands multiple skills', async () => {
+  const { plugins, cleanup } = fixture()
+  try {
+    for (const folder of ['zeta', 'alpha', 'mu']) {
+      const dir = path.join(plugins, folder)
+      packageAt(dir, {
+        name: `pi-${folder}`,
+        pi: { skills: ['./skills'] }
+      })
+      for (const skill of ['s-one', 's-two']) {
+        mkdirSync(path.join(dir, 'skills', skill), { recursive: true })
+        writeFileSync(path.join(dir, 'skills', skill, 'SKILL.md'), '---\nname: ' + skill + '\n---\n', 'utf8')
+      }
+      writeFileSync(path.join(dir, 'README.md'), `# ${folder}\n`, 'utf8')
+    }
+    const packages = await listLocalPackages(plugins)
+    assert.deepEqual(
+      packages.map((pkg) => pkg.id),
+      ['local:pi-alpha', 'local:pi-mu', 'local:pi-zeta']
+    )
+    for (const pkg of packages) {
+      assert.deepEqual(pkg.entry.declares?.skills?.slice().sort(), ['s-one', 's-two'])
+      assert.ok(pkg.entry.readme?.startsWith('# '))
+    }
+  } finally {
+    cleanup()
+  }
+})

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { sessionMetrics } from '../src/renderer/src/lib/session-metrics'
-import { applyEventBatch, applyEvents, type AssistantItem, type ThreadItem, type UserItem } from '../src/renderer/src/lib/thread'
+import { applyEventBatch, applyEvents, type AssistantItem, type ThreadItem, type UserItem, applyStreamEvent } from '../src/renderer/src/lib/thread'
 import { resetStreamState } from '../src/renderer/src/lib/stream-events'
 import type { SessionStats } from '../src/shared/types'
 
@@ -1085,4 +1085,111 @@ test('real upstream pi-ai toolcall_start does not double UsageBar stepCount', ()
   const metrics = sessionMetrics(items, undefined, { settled: true })
   assert.equal(metrics.stepCount, 1, 'live stepCount must count one real tool call, not a ghost + real pair')
   resetStreamState()
+})
+
+test('sessionMetrics reuses unchanged tail digest across streaming text and running tool output deltas identically to cold scan', () => {
+  const base: ThreadItem[] = [
+    { id: 'u1', kind: 'user', text: 'turn 1', timestamp: 1000, order: 1 },
+    {
+      id: 'a1',
+      kind: 'assistant',
+      blocks: [{ type: 'text', text: 'reply 1' }],
+      streaming: false,
+      timestamp: 1100,
+      order: 2,
+      usage: { input: 100, output: 50, cacheRead: 20, cacheWrite: 0, totalTokens: 170 }
+    },
+    { id: 'u2', kind: 'user', text: 'turn 2', timestamp: 2000, order: 3 },
+    {
+      id: 'a2',
+      kind: 'assistant',
+      blocks: [{ type: 'text', text: 'step 1' }],
+      streaming: false,
+      timestamp: 2100,
+      order: 4,
+      usage: { input: 200, output: 40, cacheRead: 30, cacheWrite: 0, totalTokens: 270 }
+    }
+  ]
+  const timing = {
+    modelDurationsMs: { 'assistant:1100': 1000, 'assistant:2100': 800 },
+    ttftDurationsMs: {},
+    toolDurationsMs: {},
+    runDurationsMs: {},
+    generationWindowMs: {},
+    generationOutputTokens: {}
+  }
+  const run = { settled: true }
+  // Prime cache on base
+  sessionMetrics(base, undefined, run, timing)
+
+  let live = applyStreamEvent(base, {
+    type: 'message.started',
+    threadId: 'th-sm',
+    runId: 'r-sm',
+    turnId: 't-sm',
+    messageId: 'm-live',
+    message: { role: 'assistant', timestamp: 2200 }
+  })
+  sessionMetrics(live, undefined, run, timing)
+
+  for (let i = 0; i < 5; i += 1) {
+    live = applyStreamEvent(live, {
+      type: 'message.delta',
+      threadId: 'th-sm',
+      runId: 'r-sm',
+      turnId: 't-sm',
+      messageId: 'm-live',
+      contentIndex: 0,
+      blockType: 'text',
+      delta: 'chunk-' + i + ' '
+    })
+    assert.deepEqual(
+      sessionMetrics(live, undefined, run, timing),
+      sessionMetrics([...live], undefined, run, timing)
+    )
+  }
+
+  live = applyStreamEvent(live, {
+    type: 'tool.started',
+    threadId: 'th-sm',
+    runId: 'r-sm',
+    turnId: 't-sm',
+    toolCallId: 'tc-live',
+    toolName: 'bash',
+    args: { command: 'echo hi' },
+    timestamp: 2300
+  })
+  sessionMetrics(live, undefined, run, timing)
+
+  for (let i = 0; i < 5; i += 1) {
+    live = applyStreamEvent(live, {
+      type: 'tool.output.delta',
+      threadId: 'th-sm',
+      runId: 'r-sm',
+      turnId: 't-sm',
+      toolCallId: 'tc-live',
+      toolName: 'bash',
+      output: 'line ' + i + '\n'
+    })
+    assert.deepEqual(
+      sessionMetrics(live, undefined, run, timing),
+      sessionMetrics([...live], undefined, run, timing)
+    )
+  }
+
+  // Transition to terminal tool status must invalidate unchanged-tail reuse
+  live = applyStreamEvent(live, {
+    type: 'tool.finished',
+    threadId: 'th-sm',
+    runId: 'r-sm',
+    turnId: 't-sm',
+    toolCallId: 'tc-live',
+    toolName: 'bash',
+    output: 'done',
+    isError: false,
+    durationMs: 75
+  })
+  const afterFinish = sessionMetrics(live, undefined, run, timing)
+  assert.deepEqual(afterFinish, sessionMetrics([...live], undefined, run, timing))
+  assert.equal(afterFinish.toolTimeMs, 75)
 })

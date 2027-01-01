@@ -363,3 +363,95 @@ test('the emoji font is fetched only when the system cannot draw one', () => {
   assert.match(app, /if \(systemRendersEmoji\(canvasEmojiSurface\(\)\)\) return/)
   assert.match(app, /\.emojiFont\(\)/)
 })
+
+test('the session tree filter is reachable with / and steps into the rows with arrows and Enter', () => {
+  const dialog = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/SessionTreeDialog.tsx'), 'utf8')
+  // '/' focuses the filter from anywhere in the dialog, except while typing or composing.
+  assert.match(dialog, /event\.key === '\/'[\s\S]{0,200}?event\.nativeEvent\.isComposing/)
+  assert.match(dialog, /const input = filterRef\.current\s*if \(!editable && input\) \{[\s\S]{0,160}?input\.focus\(\)\s*input\.select\(\)/)
+  // Down and Enter go to the first visible row, Up to the last visible row.
+  assert.match(
+    dialog,
+    /if \(event\.key === 'ArrowDown' \|\| event\.key === 'Enter'\) \{\s*const first = dialogRef\.current\?\.querySelector<HTMLElement>\('\[data-tree-row-id\]'\)/
+  )
+  assert.match(
+    dialog,
+    /if \(event\.key !== 'ArrowUp'\) return\s*const rows = dialogRef\.current\?\.querySelectorAll<HTMLElement>\('\[data-tree-row-id\]'\)[\s\S]{0,200}?last\.focus\(\)/
+  )
+})
+
+test('bounded title shortening and cached index invariants match full tree semantics', () => {
+  const tree = normalizeTree({
+    tree: [
+      {
+        entry: {
+          id: 'u1',
+          type: 'message',
+          message: {
+            role: 'user',
+            content: [
+              { type: 'text', text: '  Hello\u00a0\t\nworld  ' },
+              { type: 'text', text: '  from  multi-block  ' }
+            ]
+          }
+        },
+        children: [
+          {
+            entry: {
+              id: 'a1',
+              type: 'message',
+              message: {
+                role: 'assistant',
+                content: [
+                  { type: 'text', text: '' },
+                  { type: 'text', text: '   ' },
+                  { type: 'text', text: 'x'.repeat(148) + '   tail-beyond-limit ' + 'y'.repeat(10_000) }
+                ]
+              }
+            },
+            children: [{ entry: { id: 'bk1', type: 'custom_bookkeeping' }, children: [] }]
+          },
+          {
+            entry: {
+              id: 'a2',
+              type: 'message',
+              message: {
+                role: 'assistant',
+                content: '  exact150 ' + 'z'.repeat(141)
+              }
+            },
+            children: []
+          }
+        ]
+      }
+    ],
+    leafId: 'bk1'
+  })
+
+  // Mutation isolation: mutating returned sets/arrays must not corrupt cached index.
+  const b1 = branchIds(tree)
+  b1.clear()
+  assert.deepEqual([...branchIds(tree)], ['u1', 'a1'])
+
+  const p1 = pathToLeaf(tree)
+  p1.clear()
+  assert.deepEqual([...pathToLeaf(tree)], ['bk1', 'a1', 'u1'])
+
+  const t1 = branchTips(tree)
+  t1.length = 0
+  assert.deepEqual(branchTips(tree), ['a1', 'a2'])
+
+  const rows = flattenTree(tree, branchIds(tree))
+  assert.equal(rows[0].title, 'Hello world from multi-block')
+  assert.equal(rows[0].prompt, 'Hello world from multi-block')
+  assert.equal(rows[1].title, 'x'.repeat(148) + '…')
+  assert.equal(rows[1].leaf, true)
+  assert.equal(rows[2].title, 'exact150 ' + 'z'.repeat(141))
+
+  // Updating leafId invalidates the cached active/leaf projection.
+  tree.leafId = 'a2'
+  assert.deepEqual([...pathToLeaf(tree)], ['a2', 'u1'])
+  const updatedRows = flattenTree(tree, branchIds(tree))
+  assert.equal(updatedRows[1].leaf, false)
+  assert.equal(updatedRows[2].leaf, true)
+})

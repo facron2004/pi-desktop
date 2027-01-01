@@ -3,6 +3,9 @@ import assert from 'node:assert/strict'
 import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { open } from 'node:fs/promises'
+import { contextMessageRecords, contextSnapshot } from '../src/main/session-context'
+import { buildTranscript } from '../src/main/memory/prompt'
 import {
   clearSessionCache,
   configureSessionIndexSnapshot,
@@ -15,6 +18,13 @@ import {
   getSessionCacheSize,
   listSessions,
   pathsEqual,
+  readHydratedSessionConversation,
+  readSavedContext,
+  readSavedContextSnapshot,
+  readSessionConversation,
+  readSessionMessages,
+  readToolOutputs,
+  truncateHydratedToolOutputs,
   resolveSessionRoot,
   searchSessions
 } from '../src/main/sessions'
@@ -524,4 +534,297 @@ test('concurrent session index and usage index flushes serialize cleanly without
     [],
     'no temporary files should remain after concurrent saves'
   )
+})
+
+test('listSessions metadata fast path matches full JSON.parse across large toolResult, bashExecution, system, assistant, and fallback records', async (t) => {
+  const tmpDir = mkdtempSync(path.join(tmpdir(), 'pi-fast-meta-'))
+  t.after(() => rmSync(tmpDir, { recursive: true, force: true }))
+  const sessionRoot = path.join(tmpDir, 'sessions')
+  const ws = path.join(tmpDir, 'ws')
+  mkdirSync(ws, { recursive: true })
+  const wsDir = path.join(sessionRoot, encodeWorkspaceDir(ws))
+  mkdirSync(wsDir, { recursive: true })
+
+  const bigPayload = 'x'.repeat(2048)
+  const fileA = path.join(wsDir, 'large-records.jsonl')
+  writeFileSync(
+    fileA,
+    [
+      JSON.stringify({ type: 'session', version: 3, id: 's-fast', cwd: ws, timestamp: '2026-06-01T00:00:00.000Z' }),
+      JSON.stringify({ type: 'message', id: 'sys1', parentId: null, timestamp: '2026-06-01T00:00:01.000Z', message: { role: 'system', content: bigPayload } }),
+      JSON.stringify({ type: 'message', id: 'u1', parentId: 'sys1', timestamp: '2026-06-01T00:00:02.000Z', message: { role: 'user', content: 'first prompt here' } }),
+      JSON.stringify({
+        type: 'message',
+        id: 'a1',
+        parentId: 'u1',
+        timestamp: '2026-06-01T00:00:03.000Z',
+        message: { role: 'assistant', content: [{ type: 'text', text: bigPayload }], model: 'fast-model-v1', usage: { input: 100, output: 20 } }
+      }),
+      JSON.stringify({
+        type: 'message',
+        id: 't1',
+        parentId: 'a1',
+        timestamp: '2026-06-01T00:00:04.000Z',
+        message: { role: 'toolResult', toolCallId: 'c1', content: [{ type: 'text', text: bigPayload }] }
+      }),
+      JSON.stringify({
+        type: 'message',
+        id: 'b1',
+        parentId: 't1',
+        timestamp: '2026-06-01T00:00:05.000Z',
+        message: { role: 'bashExecution', command: 'echo hi', output: bigPayload }
+      }),
+      // Assistant without usage block (must fall back to JSON.parse and still count)
+      JSON.stringify({
+        type: 'message',
+        id: 'a2',
+        parentId: 'b1',
+        timestamp: '2026-06-01T00:00:06.000Z',
+        message: { role: 'assistant', content: [{ type: 'text', text: bigPayload }], model: 'fallback-model' }
+      }),
+      // Truncated unterminated trailing line at EOF (must fall back to JSON.parse and be ignored)
+      '{"type":"message","id":"bad","parentId":"a2","timestamp":"2026-06-01T00:00:07.000Z","message":{"role":"toolResult","content":"' + bigPayload
+    ].join('\n'),
+    'utf8'
+  )
+
+  const listed = await listSessions(ws, sessionRoot)
+  assert.equal(listed.length, 1)
+  const meta = listed[0]!
+  assert.equal(meta.id, 's-fast')
+  assert.equal(meta.preview, 'first prompt here')
+  assert.equal(meta.model, 'fast-model-v1')
+  // user (u1) + assistant (a1) + toolResult (t1) + bashExecution (b1) + assistant (a2) = 5; system & truncated line excluded
+  assert.equal(meta.messageCount, 5)
+})
+
+test('getAggregatedUsage and searchSessions buffer fast paths preserve exact counts and Unicode matches', async (t) => {
+  const tmpDir = mkdtempSync(path.join(tmpdir(), 'pi-usage-search-fast-'))
+  const prevSessionDir = process.env.PI_CODING_AGENT_SESSION_DIR
+  const prevAgentDir = process.env.PI_CODING_AGENT_DIR
+  const sessionRoot = path.join(tmpDir, 'sessions')
+  process.env.PI_CODING_AGENT_SESSION_DIR = sessionRoot
+  process.env.PI_CODING_AGENT_DIR = tmpDir
+  t.after(() => {
+    if (prevSessionDir === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+    else process.env.PI_CODING_AGENT_SESSION_DIR = prevSessionDir
+    if (prevAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = prevAgentDir
+    rmSync(tmpDir, { recursive: true, force: true })
+  })
+  const ws = path.join(tmpDir, 'ws')
+  mkdirSync(ws, { recursive: true })
+  const wsDir = path.join(sessionRoot, encodeWorkspaceDir(ws))
+  mkdirSync(wsDir, { recursive: true })
+
+  const bigNoise = 'x'.repeat(2048)
+  const file = path.join(wsDir, 'usage-search.jsonl')
+  writeFileSync(
+    file,
+    [
+      JSON.stringify({ type: 'session', version: 3, id: 's-us', cwd: ws, timestamp: '2026-07-01T00:00:00.000Z' }),
+      // Large system message containing needle that must NOT be returned by searchSessions
+      JSON.stringify({ type: 'message', id: 'sys1', parentId: null, timestamp: '2026-07-01T00:00:01.000Z', message: { role: 'system', content: '清理系统提示 ' + bigNoise } }),
+      JSON.stringify({ type: 'message', id: 'u1', parentId: 'sys1', timestamp: '2026-07-01T00:00:02.000Z', message: { role: 'user', content: '请帮我清理缓存 DeepSeek' } }),
+      // Large assistant message with usage + cost + responseModel
+      JSON.stringify({
+        type: 'message',
+        id: 'a1',
+        parentId: 'u1',
+        timestamp: '2026-07-01T00:00:03.000Z',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: '好的，马上处理 ' + bigNoise }],
+          api: 'openai',
+          provider: 'test',
+          model: 'test-model',
+          responseModel: 'test-model-resp',
+          usage: { input: 120, output: 30, cacheRead: 50, cacheWrite: 0, totalTokens: 200, cost: { total: 0.0125 } },
+          stopReason: 'stop',
+          timestamp: 1782864003000
+        }
+      }),
+      // Large toolResult with escaped "usage" inside text (must not trigger usage metric or search hit)
+      JSON.stringify({
+        type: 'message',
+        id: 't1',
+        parentId: 'a1',
+        timestamp: '2026-07-01T00:00:04.000Z',
+        message: { role: 'toolResult', toolCallId: 'c1', content: [{ type: 'text', text: 'log: "usage": 999 DeepSeek ' + bigNoise }] }
+      })
+    ].join('\n') + '\n',
+    'utf8'
+  )
+
+  const usage = await getAggregatedUsage(sessionRoot)
+  assert.equal(usage.allTime.tokens.input, 120)
+  assert.equal(usage.allTime.tokens.output, 30)
+  assert.equal(usage.allTime.tokens.cacheRead, 50)
+  assert.equal(usage.allTime.tokens.totalTokens, 200)
+  assert.equal(usage.allTime.messageCount, 1)
+  assert.equal(usage.byModel[0]?.model, 'test-model-resp')
+
+  const cnHits = await searchSessions('清理缓存', 10, { sessionRoots: [sessionRoot] })
+  assert.equal(cnHits.length, 1)
+  assert.equal(cnHits[0]?.role, 'user')
+
+  const asciiHits = await searchSessions('deepseek', 10, { sessionRoots: [sessionRoot] })
+  assert.equal(asciiHits.length, 1)
+  assert.equal(asciiHits[0]?.role, 'user')
+})
+
+test('readToolOutputs: raw Buffer pre-filter matches BOM, JSON-escaped ids, Unicode ids, and skips non-matching lines', async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'pi-tool-out-buf-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const sessionRoot = path.join(dir, 'sessions')
+  const wsDir = path.join(sessionRoot, encodeWorkspaceDir(path.join(dir, 'ws')))
+  mkdirSync(wsDir, { recursive: true })
+  const file = path.join(wsDir, '2026-12-31T00-00-00-000Z_toolbuf.jsonl')
+  const bigNoise = 'x'.repeat(200_000)
+  const escapedId = 'call"slash\\id'
+  const unicodeId = 'call_中文_🚀'
+  const lines = [
+    '\uFEFF' + JSON.stringify({ type: 'message', id: 'm0', parentId: null, timestamp: '2026-12-31T00:00:00.000Z', message: { role: 'toolResult', toolCallId: 'call_bom', content: [{ type: 'text', text: 'bom-ok' }] } }),
+    JSON.stringify({ type: 'message', id: 'm1', parentId: 'm0', timestamp: '2026-12-31T00:00:01.000Z', message: { role: 'assistant', content: [{ type: 'text', text: 'mentions ' + escapedId + ' ' + bigNoise }] } }),
+    JSON.stringify({ type: 'message', id: 'm2', parentId: 'm1', timestamp: '2026-12-31T00:00:02.000Z', message: { role: 'toolResult', toolCallId: escapedId, content: [{ type: 'text', text: 'escaped-ok' }] } }),
+    JSON.stringify({ type: 'message', id: 'm3', parentId: 'm2', timestamp: '2026-12-31T00:00:03.000Z', message: { role: 'toolResult', toolCallId: unicodeId, content: [{ type: 'text', text: 'unicode-ok' }] } }),
+    JSON.stringify({ type: 'message', id: 'm4', parentId: 'm3', timestamp: '2026-12-31T00:00:04.000Z', message: { role: 'toolResult', toolCallId: 'call_other', content: [{ type: 'text', text: bigNoise }] } })
+  ]
+  writeFileSync(file, lines.join('\n') + '\n', 'utf8')
+  const found = await readToolOutputs(file, ['call_bom', escapedId, unicodeId, 'call_missing'], [sessionRoot])
+  assert.equal(found['call_bom']?.text, 'bom-ok')
+  assert.equal(found[escapedId]?.text, 'escaped-ok')
+  assert.equal(found[unicodeId]?.text, 'unicode-ok')
+  assert.equal(found['call_missing'], undefined)
+  assert.equal(Object.keys(found).length, 3)
+})
+
+test('readHydratedSessionConversation matches truncated readSessionConversation across image, escape, and cache cases', async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'pi-hydrate-img-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const sessionRoot = path.join(dir, 'sessions')
+  const wsDir = path.join(sessionRoot, encodeWorkspaceDir(path.join(dir, 'ws')))
+  mkdirSync(wsDir, { recursive: true })
+  const file = path.join(wsDir, '2026-12-31T00-00-00-000Z_hydrate.jsonl')
+  const bigB64 = 'A'.repeat(40_000)
+  const smallB64 = 'B'.repeat(4_000)
+  const utf8BelowCharLimit = '中'.repeat(10_000)
+  const lines = [
+    JSON.stringify({ type: 'session', id: 's1', timestamp: '2026-12-31T00:00:00.000Z', cwd: path.join(dir, 'ws') }),
+    JSON.stringify({ type: 'message', id: 'u1', parentId: 's1', timestamp: '2026-12-31T00:00:01.000Z', message: { role: 'user', content: [{ type: 'text', text: 'check screenshots' }], timestamp: 1 } }),
+    JSON.stringify({ type: 'message', id: 't1', parentId: 'u1', timestamp: '2026-12-31T00:00:02.000Z', message: { role: 'toolResult', toolCallId: 'c1', toolName: 'computer', content: [{ type: 'text', text: 'shot' }, { type: 'image', data: bigB64, mimeType: 'image/png' }], details: { image: { data: bigB64, mimeType: 'image/png' } }, isError: false, timestamp: 2 } }),
+    JSON.stringify({ type: 'message', id: 't2', parentId: 't1', timestamp: '2026-12-31T00:00:03.000Z', message: { role: 'toolResult', toolCallId: 'c2', toolName: 'computer', content: [{ type: 'text', text: 'thumb' }], details: { image: { data: smallB64, mimeType: 'image/png' } }, isError: false, timestamp: 3 } }),
+    JSON.stringify({ type: 'message', id: 't3', parentId: 't2', timestamp: '2026-12-31T00:00:04.000Z', message: { role: 'toolResult', toolCallId: 'c3', toolName: 'bash', content: [{ type: 'text', text: 'quoted {"type":"image","data":"' + bigB64 + '"} __pi_hydrated_image_clipped__' }], isError: true, timestamp: 4 } }),
+    JSON.stringify({ type: 'message', id: 't4', parentId: 't3', timestamp: '2026-12-31T00:00:05.000Z', message: { role: 'toolResult', toolCallId: 'c4', toolName: 'custom', content: [{ type: 'text', text: 'nested' }], details: { other: { image: { data: bigB64 } } }, isError: false, timestamp: 5 } }),
+    JSON.stringify({ type: 'message', id: 't5', parentId: 't4', timestamp: '2026-12-31T00:00:06.000Z', message: { role: 'toolResult', toolCallId: 'c5', toolName: 'custom', content: [{ type: 'text', text: 'utf8' }], details: { image: { data: utf8BelowCharLimit } }, isError: false, timestamp: 6 } }),
+    JSON.stringify({ type: 'message', id: 't6', parentId: 't5', timestamp: '2026-12-31T00:00:07.000Z', message: { role: 'toolResult', toolCallId: 'c6', toolName: 'read', content: [{ type: 'text', text: 'multi' }, { type: 'image', data: bigB64, mimeType: 'image/png' }, { type: 'text', text: 'tail' }], isError: false, timestamp: 7 } })
+  ]
+  writeFileSync(file, lines.join('\n') + '\n', 'utf8')
+
+  const expectedOf = async () => {
+    clearSessionCache()
+    const full = await readSessionConversation(file)
+    const trunc = truncateHydratedToolOutputs(full.messages)
+    return {
+      messages: trunc.messages,
+      ...(full.originalSession ? { originalSession: true as const } : {}),
+      historyTruncated: full.historyTruncated,
+      ...(full.taskMode ? { taskMode: full.taskMode } : {}),
+      ...(trunc.truncated.length > 0 ? { toolOutputsTruncated: trunc.truncated } : {})
+    }
+  }
+
+  clearSessionCache()
+  const fast = await readHydratedSessionConversation(file)
+  const cached = await readHydratedSessionConversation(file)
+  const expected = await expectedOf()
+  assert.deepEqual(fast, expected)
+  assert.deepEqual(cached, expected)
+
+  appendFileSync(file, JSON.stringify({ type: 'message', id: 'u2', parentId: 't6', timestamp: '2026-12-31T00:00:08.000Z', message: { role: 'user', content: [{ type: 'text', text: 'after append' }], timestamp: 8 } }) + '\n', 'utf8')
+  const afterAppend = await readHydratedSessionConversation(file)
+  const expectedAppend = await expectedOf()
+  assert.deepEqual(afterAppend, expectedAppend)
+  assert.ok(afterAppend.messages.some((message) => message.role === 'user' && JSON.stringify(message.content).includes('after append')))
+
+  clearSessionCache()
+  const afterClear = await readHydratedSessionConversation(file)
+  assert.deepEqual(afterClear, expectedAppend)
+})
+test('readSavedContext stripImageData matches full read for contextSnapshot and contextMessageRecords', async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'pi-saved-ctx-strip-'))
+  t.after(() => {
+    clearSessionCache()
+    rmSync(root, { recursive: true, force: true })
+  })
+  const file = path.join(root, 'session.jsonl')
+  const bigB64 = 'A'.repeat(20000)
+  const smallB64 = 'B'.repeat(128)
+  const lines = [
+    JSON.stringify({ type: 'session', version: 3, id: 's1', timestamp: '2026-12-31T00:00:00.000Z', cwd: root }),
+    JSON.stringify({ type: 'message', id: 'u1', parentId: 's1', timestamp: '2026-12-31T00:00:01.000Z', message: { role: 'user', content: [{ type: 'text', text: 'check screenshot' }, { type: 'image', data: bigB64, mimeType: 'image/png' }], timestamp: 1 } }),
+    JSON.stringify({ type: 'message', id: 't1', parentId: 'u1', timestamp: '2026-12-31T00:00:02.000Z', message: { role: 'toolResult', toolCallId: 'c1', toolName: 'computer', content: [{ type: 'text', text: 'shot' }, { type: 'image', data: bigB64, mimeType: 'image/png' }], details: { image: { data: bigB64, mimeType: 'image/png' } }, isError: false, timestamp: 2 } }),
+    JSON.stringify({ type: 'message', id: 't2', parentId: 't1', timestamp: '2026-12-31T00:00:03.000Z', message: { role: 'toolResult', toolCallId: 'c2', toolName: 'computer', content: [{ type: 'text', text: 'thumb' }, { type: 'image', data: smallB64, mimeType: 'image/jpeg' }], details: { image: { data: smallB64, mimeType: 'image/jpeg' } }, isError: false, timestamp: 3 } }),
+    JSON.stringify({ type: 'message', id: 't3', parentId: 't2', timestamp: '2026-12-31T00:00:04.000Z', message: { role: 'toolResult', toolCallId: 'c3', toolName: 'bash', content: [{ type: 'text', text: 'quoted {"type":"image","data":"' + bigB64 + '"} __pi_hydrated_image_clipped__' }], isError: true, timestamp: 4 } }),
+    JSON.stringify({ type: 'message', id: 't4', parentId: 't3', timestamp: '2026-12-31T00:00:05.000Z', message: { role: 'toolResult', toolCallId: 'c4', toolName: 'custom', content: [{ type: 'text', text: 'nested' }], details: { other: { image: { data: bigB64 } } }, isError: false, timestamp: 5 } })
+  ]
+  writeFileSync(file, lines.join('\n') + '\n', 'utf8')
+  const handle = await open(file, 'r')
+  try {
+    clearSessionCache()
+    const full = await readSavedContext(file, handle)
+    const stripped = await readSavedContext(file, handle, { stripImageData: true })
+    const snapViaFast = await readSavedContextSnapshot(file, handle)
+    assert.equal(stripped.partial, full.partial)
+    assert.deepEqual(contextSnapshot(stripped.messages, 'saved', stripped.partial), contextSnapshot(full.messages, 'saved', full.partial))
+    assert.deepEqual(snapViaFast.snapshot, contextSnapshot(full.messages, 'saved', full.partial))
+    assert.deepEqual(
+      [...contextMessageRecords(snapViaFast.snapshot, stripped.messages).entries()],
+      [...contextMessageRecords(snapViaFast.snapshot, full.messages).entries()]
+    )
+    // Default readSavedContext preserves raw image data; stripImageData clears oversized payloads without leaking sentinels
+    const fullUserImg = (full.messages[0]?.content as Array<{ type?: string; data?: string }> | undefined)?.find((b) => b.type === 'image')
+    const strippedUserImg = (stripped.messages[0]?.content as Array<{ type?: string; data?: string }> | undefined)?.find((b) => b.type === 'image')
+    assert.equal(fullUserImg?.data, bigB64)
+    assert.equal(strippedUserImg?.data, '')
+    assert.ok(!JSON.stringify(stripped.messages.slice(0, 3)).includes('__pi_hydrated_image_clipped__'))
+  } finally {
+    await handle.close()
+  }
+})
+
+test('readSessionConversation stripImageData strips oversized images without polluting the full cache', async (t) => {
+  const root = mkdtempSync(path.join(tmpdir(), 'pi-conv-strip-'))
+  t.after(() => {
+    clearSessionCache()
+    rmSync(root, { recursive: true, force: true })
+  })
+  const file = path.join(root, '2026-12-31T00-00-00-000Z_s1.jsonl')
+  const bigB64 = 'A'.repeat(20000)
+  const lines = [
+    JSON.stringify({ type: 'session', version: 3, id: 's1', timestamp: '2026-12-31T00:00:00.000Z', cwd: root }),
+    JSON.stringify({ type: 'message', id: 'u1', parentId: 's1', timestamp: '2026-12-31T00:00:01.000Z', message: { role: 'user', content: [{ type: 'text', text: 'inspect this screenshot' }, { type: 'image', data: bigB64, mimeType: 'image/png' }], timestamp: 1 } }),
+    JSON.stringify({ type: 'message', id: 'a1', parentId: 'u1', timestamp: '2026-12-31T00:00:02.000Z', message: { role: 'assistant', content: [{ type: 'text', text: 'looks good' }], timestamp: 2 } }),
+    JSON.stringify({ type: 'message', id: 't1', parentId: 'a1', timestamp: '2026-12-31T00:00:03.000Z', message: { role: 'toolResult', toolCallId: 'c1', toolName: 'computer', content: [{ type: 'text', text: 'captured' }, { type: 'image', data: bigB64, mimeType: 'image/png' }], details: { image: { data: bigB64, mimeType: 'image/png' } }, isError: false, timestamp: 3 } })
+  ]
+  writeFileSync(file, lines.join('\n') + '\n', 'utf8')
+
+  clearSessionCache()
+  const stripped = await readSessionConversation(file, undefined, { stripImageData: true })
+  const strippedImg = (stripped.messages[0]?.content as Array<{ type?: string; data?: string }> | undefined)?.find((b) => b.type === 'image')
+  assert.equal(strippedImg?.data, '')
+
+  // Stripped read must not pollute sessionMessagesCache: subsequent default read gets full image data.
+  const full = await readSessionConversation(file)
+  const fullImg = (full.messages[0]?.content as Array<{ type?: string; data?: string }> | undefined)?.find((b) => b.type === 'image')
+  assert.equal(fullImg?.data, bigB64)
+  assert.deepEqual(buildTranscript(stripped.messages), buildTranscript(full.messages))
+  assert.equal(stripped.externalContext, full.externalContext)
+  assert.equal(stripped.contextChecked, full.contextChecked)
+  assert.equal(stripped.historyTruncated, full.historyTruncated)
+  assert.equal(stripped.originalSession, full.originalSession)
+
+  // Subsequent stripped read can reuse the already-cached full read without error.
+  const viaCache = await readSessionMessages(file, undefined, { stripImageData: true })
+  assert.deepEqual(buildTranscript(viaCache), buildTranscript(full.messages))
 })

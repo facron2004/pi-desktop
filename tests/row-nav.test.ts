@@ -146,3 +146,278 @@ test('a forward hunk jump asks for the next page only when the last rendered hun
   assert.equal(hunkJumpNeedsMoreRows(2, 3, -40, true, -1), false)
   assert.equal(hunkJumpNeedsMoreRows(undefined, 0, undefined, true, 1), false)
 })
+
+test('the commit detail filter is reachable with / and moves focus into the file list', () => {
+  const source = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/CommitDetailDialog.tsx'),
+    'utf8'
+  )
+  assert.match(source, /event\.key !== '\/' \|\|[\s\S]{0,200}?event\.nativeEvent\.keyCode === 229/)
+  assert.match(source, /const input = filterInputRef\.current\s*if \(editable \|\| !input\) return/)
+  assert.match(source, /if \(focusCommitDetailFilterRow\(event, dialogRef\.current\)\) return/)
+  const helper = source.slice(
+    source.indexOf('function focusCommitDetailFilterRow('),
+    source.indexOf('const FILTER_THRESHOLD = 6')
+  )
+  // Down and Enter focus the first matching file, Up the last; neither opens a diff.
+  assert.match(helper, /event\.key !== 'ArrowDown' && event\.key !== 'Enter' && event\.key !== 'ArrowUp'/)
+  assert.match(helper, /event\.key === 'ArrowUp' \? rows\[rows\.length - 1\] : rows\[0\]/)
+  assert.doesNotMatch(helper, /\.click\(\)/, 'a filter key opens the file diff')
+})
+
+test('the inspector changes filter owns /, Escape, and Arrow/Enter jumps into the file list', () => {
+  const source = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/InspectorPanel.tsx'),
+    'utf8'
+  )
+  assert.match(source, /event\.key !== '\/' \||[\s\S]{0,200}?event\.nativeEvent\.keyCode === 229/)
+  assert.match(source, /if \(fileFilterOpen\) \{[\s\S]{0,120}?fileFilterRef\.current\?\.select\(\)/)
+  assert.match(source, /if \(event\.key === 'Escape'\) \{[\s\S]{0,180}?if \(fileFilter\) setFileFilter\(''\)[\s\S]{0,60}?else setFileFilterOpen\(false\)/)
+  assert.match(source, /if \(event\.key === 'ArrowDown'\) \{[\s\S]{0,120}?changesListRef\.current\?\.querySelector<HTMLElement>\('\[data-change-file\]'\)/)
+  assert.match(source, /if \(event\.key === 'ArrowUp'\) \{[\s\S]{0,160}?changesListRef\.current\?\.querySelectorAll<HTMLElement>\('\[data-change-file\]'\)/)
+  assert.match(source, /if \(event\.key === 'Enter'\) \{[\s\S]{0,320}?first\.focus\(\)[\s\S]{0,80}?first\.click\(\)/)
+})
+
+test('the session context panel owns /, IME-guarded Escape, filter jumps, and bounded row navigation', () => {
+  const source = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/SessionContextPanel.tsx'),
+    'utf8'
+  )
+  assert.match(source, /import \{ rowIndexAfterKey \} from '\.\.\/lib\/row-nav'/)
+  assert.match(source, /event\.key === '\/' && !event\.shiftKey/)
+  assert.match(source, /searchRef\.current\.focus\(\)[\s\S]{0,40}?searchRef\.current\.select\(\)/)
+  assert.match(source, /rowIndexAfterKey\(event\.key, rows\.indexOf\(target\), rows\.length\)/)
+  assert.match(source, /event\.key === 'ArrowDown' \|\| event\.key === 'Enter' \|\| event\.key === 'ArrowUp'/)
+})
+
+test('the marketplace owns /, IME-guarded Escape, search-to-card jumps, and bounded card navigation', () => {
+  const source = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/Marketplace.tsx'),
+    'utf8'
+  )
+  assert.match(source, /import \{ rowIndexAfterKey \} from '\.\.\/lib\/row-nav'/)
+  assert.match(source, /view !== 'marketplace' \|\|[\s\S]{0,220}?event\.nativeEvent\.keyCode === 229/)
+  assert.match(source, /searchInputRef\.current\.focus\(\)[\s\S]{0,40}?searchInputRef\.current\.select\(\)/)
+  assert.match(source, /if \(event\.key === 'ArrowDown' \|\| event\.key === 'Enter' \|\| event\.key === 'ArrowUp'\) \{[\s\S]{0,120}?focusMarketplaceCard\(gridRef\.current, event\)/)
+  assert.match(source, /function focusMarketplaceCard\([\s\S]{0,200}?\.marketplace-card__trigger/)
+  assert.match(source, /rowIndexAfterKey\(event\.key, cards\.indexOf\(target\), cards\.length\)/)
+})
+
+test('text search owns / to refocus the search box and ArrowUp to jump to the last hit', () => {
+  const source = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/TextSearch.tsx'),
+    'utf8'
+  )
+  assert.match(source, /event\.key === '\/'/)
+  assert.match(source, /inputRef\.current\.focus\(\)[\s\S]{0,40}?inputRef\.current\.select\(\)/)
+  assert.match(source, /if \(event\.key === 'ArrowUp'\) \{[\s\S]{0,220}?\[data-text-search-hit\]/)
+})
+
+test('branch menu and project selector support / to jump back to their search input', () => {
+  for (const rel of [
+    'src/renderer/src/components/BranchMenu.tsx',
+    'src/renderer/src/components/ProjectSelector.tsx'
+  ]) {
+    const source = readFileSync(path.resolve(process.cwd(), rel), 'utf8')
+    assert.match(source, /if \(event\.key === '\/' && searchInputRef\.current\)/)
+    assert.match(source, /searchInputRef\.current\.focus\(\)[\s\S]{0,40}?searchInputRef\.current\.select\(\)/)
+  }
+})
+
+test('branch menu and project selector clear active search on Escape before closing the popover', () => {
+  for (const rel of [
+    'src/renderer/src/components/BranchMenu.tsx',
+    'src/renderer/src/components/ProjectSelector.tsx'
+  ]) {
+    const source = readFileSync(path.resolve(process.cwd(), rel), 'utf8')
+    assert.match(
+      source,
+      /if \(event\.key === 'Escape' && searchQuery\) \{[\s\S]{0,160}?event\.preventDefault\(\)[\s\S]{0,80}?event\.stopPropagation\(\)[\s\S]{0,80}?setSearchQuery\(''\)/,
+      rel + ' must clear active search on Escape and mark Escape handled before checking filtered count'
+    )
+  }
+})
+test('settings screen supports / outside editable controls and open popovers to focus settings search', () => {
+  const source = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/SettingsScreen.tsx'),
+    'utf8'
+  )
+  assert.match(source, /event\.key === '\/'/)
+  assert.match(source, /searchRef\.current\?\.focus\(\)[\s\S]{0,60}?searchRef\.current\?\.select\(\)/)
+})
+
+test('font picker supports / to refocus search and ArrowUp from search to jump to the last font', () => {
+  const source = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/settings/AppearanceSettings.tsx'),
+    'utf8'
+  )
+  assert.match(source, /event\.key === '\/'[\s\S]{0,800}?fontSearchRef\.current\?\.focus\(\)[\s\S]{0,60}?fontSearchRef\.current\?\.select\(\)/)
+  assert.match(source, /if \(event\.key === 'ArrowUp'\) \{[\s\S]{0,400}?items\[items\.length - 1\]/)
+})
+
+test('project icon picker supports / to refocus emoji search and Escape to clear active filter from options', () => {
+  const source = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/ProjectIconPicker.tsx'),
+    'utf8'
+  )
+  assert.match(source, /event\.key === '\/'[\s\S]{0,800}?searchRef\.current\?\.focus\(\)[\s\S]{0,60}?searchRef\.current\?\.select\(\)/)
+  assert.match(source, /event\.key === 'Escape' && query && event\.target !== searchRef\.current/)
+})
+
+test('file viewer supports / to open find outside editable controls and F3/Shift+F3 to step matches', () => {
+  const source = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/FileViewer.tsx'),
+    'utf8'
+  )
+  assert.match(source, /event\.key === '\/'[\s\S]{0,600}?openFind\(\)/)
+  assert.match(source, /event\.key === 'F3'[\s\S]{0,200}?findOpenRef\.current[\s\S]{0,200}?step\(event\.shiftKey \? -1 : 1\)/)
+})
+
+test('model list supports ArrowDown/ArrowUp/Home/End keyboard navigation across expand buttons', () => {
+  const source = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/models/ModelList.tsx'),
+    'utf8'
+  )
+  assert.match(source, /rowIndexAfterKey\(event\.key,\s*buttons\.indexOf\(event\.currentTarget\),\s*buttons\.length\)/)
+  assert.match(source, /onKeyDown=\{moveExpandFocus\}/)
+})
+
+test('file viewer focuses the find input synchronously on open without requestAnimationFrame lag', () => {
+  const source = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/FileViewer.tsx'),
+    'utf8'
+  )
+  assert.match(source, /useLayoutEffect\(\(\) => \{[\s\S]{0,160}?findInputRef\.current[\s\S]{0,80}?input\.focus\(\)/)
+  assert.doesNotMatch(source, /const openFind = useCallback\([\s\S]{0,400}?requestAnimationFrame/)
+})
+
+test('resource manager supports ArrowLeft/ArrowRight/Home/End across segmented resource filters', () => {
+  const source = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/ResourceManager.tsx'),
+    'utf8'
+  )
+  assert.match(source, /marketplace-manage__filters[\s\S]{0,600}?event\.key === 'ArrowRight'[\s\S]{0,200}?event\.key === 'ArrowLeft'[\s\S]{0,200}?event\.key === 'Home'[\s\S]{0,200}?event\.key === 'End'/)
+})
+
+test('commit dialog template chips support ArrowLeft/ArrowRight/Home/End focus navigation', () => {
+  const source = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/CommitDialog.tsx'),
+    'utf8'
+  )
+  assert.match(
+    source,
+    /commit__templates[\s\S]{0,900}?event\.key === 'ArrowRight'[\s\S]{0,200}?event\.key === 'ArrowLeft'[\s\S]{0,200}?event\.key === 'Home'[\s\S]{0,200}?event\.key === 'End'[\s\S]{0,200}?buttons\[next\]\?\.focus\(\)/
+  )
+})
+
+test('hooks settings form supports Ctrl/Cmd+Enter submit and Escape cancel', () => {
+  const source = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/settings/HooksSettings.tsx'),
+    'utf8'
+  )
+  assert.match(
+    source,
+    /className="hooks-form"[\s\S]{0,500}?event\.key === 'Enter' && \(event\.ctrlKey \|\| event\.metaKey\)[\s\S]{0,160}?void saveDraft\(\)/
+  )
+  assert.match(
+    source,
+    /className="hooks-form"[\s\S]{0,700}?event\.key !== 'Escape'[\s\S]{0,260}?cancelDraft\(\)/
+  )
+})
+
+test('commands panel scope group supports ArrowLeft/ArrowRight/Home/End segmented navigation', () => {
+  const source = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/CommandsPanel.tsx'),
+    'utf8'
+  )
+  assert.match(
+    source,
+    /className="commands__scopes"[\s\S]{0,900}?event\.key === 'ArrowRight'[\s\S]{0,200}?event\.key === 'ArrowLeft'[\s\S]{0,200}?event\.key === 'Home'[\s\S]{0,200}?event\.key === 'End'[\s\S]{0,200}?buttons\[next\]\?\.focus\(\)[\s\S]{0,60}?buttons\[next\]\?\.click\(\)/
+  )
+})
+
+test('tool panel start list supports ArrowDown/ArrowUp/Home/End focus navigation', () => {
+  const source = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/ToolPanel.tsx'),
+    'utf8'
+  )
+  assert.match(
+    source,
+    /className="tool-start__list"[\s\S]{0,600}?rowIndexAfterKey\(event\.key, current, buttons\.length\)[\s\S]{0,160}?buttons\[next\]\?\.focus\(\)/
+  )
+})
+
+test('memory settings list supports Arrow/Home/End focus navigation and ArrowLeft/ArrowRight group toggle', () => {
+  const source = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/MemorySettings.tsx'),
+    'utf8'
+  )
+  assert.match(
+    source,
+    /className="memory-list"[\s\S]{0,900}?event\.key === 'ArrowRight' && !expanded[\s\S]{0,220}?event\.key === 'ArrowLeft' && expanded[\s\S]{0,400}?rowIndexAfterKey\(event\.key, heads\.indexOf\(target\), heads\.length\)/
+  )
+  assert.match(
+    source,
+    /\.memory-row__delete:not\(:disabled\)[\s\S]{0,260}?rowIndexAfterKey\(event\.key, buttons\.indexOf\(target\), buttons\.length\)[\s\S]{0,160}?buttons\[next\]\?\.focus\(\)/
+  )
+})
+
+test('models settings provider rail supports ArrowDown/ArrowUp/Home/End focus navigation', () => {
+  const source = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/models/ModelsSettings.tsx'),
+    'utf8'
+  )
+  assert.match(
+    source,
+    /className="provider-rail"[\s\S]{0,800}?\.provider-row:not\(:disabled\), \.provider-rail__add:not\(:disabled\)[\s\S]{0,260}?rowIndexAfterKey\(event\.key, current, items\.length\)[\s\S]{0,160}?items\[next\]\?\.focus\(\)/
+  )
+})
+
+test('data migration sessions list supports ArrowDown/ArrowUp/Home/End focus navigation', () => {
+  const source = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/settings/DataMigrationSettings.tsx'),
+    'utf8'
+  )
+  assert.match(
+    source,
+    /className="storage-sessions"[\s\S]{0,800}?\.storage-session button:not\(:disabled\)[\s\S]{0,260}?rowIndexAfterKey\(event\.key, current, buttons\.length\)[\s\S]{0,160}?buttons\[next\]\?\.focus\(\)/
+  )
+})
+
+test('storage settings cleanup buttons support ArrowDown/ArrowUp/Home/End focus navigation', () => {
+  const source = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/settings/StorageSettings.tsx'),
+    'utf8'
+  )
+  assert.match(
+    source,
+    /className="settings-page storage-page"[\s\S]{0,800}?\.storage-area__cleanup:not\(:disabled\)[\s\S]{0,260}?rowIndexAfterKey\(event\.key, current, buttons\.length\)[\s\S]{0,160}?buttons\[next\]\?\.focus\(\)/
+  )
+})
+
+test('edit project dialog folder list supports Arrow/Home/End focus navigation', () => {
+  const source = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/EditProjectDialog.tsx'),
+    'utf8'
+  )
+  assert.match(
+    source,
+    /className="project-edit__folder-list"[\s\S]{0,2200}?\.project-edit__remove-btn:not\(:disabled\), \.project-edit__add-row:not\(:disabled\)[\s\S]{0,360}?rowIndexAfterKey\(event\.key, current, buttons\.length\)[\s\S]{0,160}?buttons\[next\]\?\.focus\(\)/
+  )
+})
+
+test('context statistics tabs and rows support focus-only arrow navigation', () => {
+  const source = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/ContextStatistics.tsx'),
+    'utf8'
+  )
+  assert.match(
+    source,
+    /className="context-stats"[\s\S]{0,1400}?context-stats__tabs'[\s\S]{0,900}?buttons\[next\]\?\.focus\(\)/
+  )
+  assert.match(
+    source,
+    /button\.context-stats__row:not\(:disabled\)[\s\S]{0,260}?rowIndexAfterKey\(event\.key, current, rows\.length\)[\s\S]{0,160}?rows\[next\]\?\.focus\(\)/
+  )
+  assert.doesNotMatch(source, /rows\[next\]\?\.click\(\)/)
+})

@@ -317,3 +317,17 @@ test('a revert confirmation stays up until the write finishes', () => {
   assert.match(dialog, /if \(confirmBusy\) return/, 'a busy confirm cannot be dismissed')
   assert.match(dialog, /disabled=\{confirmBusy \|\| undefined\}/)
 })
+
+test('heavy large diff and medium multi-edit diff both align accurately', () => {
+  const largeOld = Array.from({ length: 2_000 }, (_, i) => `line ${i} payload`).join('\n') + '\n'
+  const largeNew = Array.from({ length: 2_000 }, (_, i) => (i % 4 === 0 ? `line ${i} edited` : `line ${i} payload`)).join('\n') + '\n'
+  const largeBlock = buildDiff(largeOld, largeNew)
+  assert.equal(largeBlock.degraded, undefined)
+  assert.deepEqual(diffStats(largeBlock), { added: 500, removed: 500 })
+
+  const medOld = Array.from({ length: 800 }, (_, i) => `med ${i} value`).join('\n') + '\n'
+  const medNew = Array.from({ length: 800 }, (_, i) => (i % 4 === 0 ? `med ${i} changed` : `med ${i} value`)).join('\n') + '\n'
+  const medBlock = buildDiff(medOld, medNew)
+  assert.equal(medBlock.degraded, undefined)
+  assert.deepEqual(diffStats(medBlock), { added: 200, removed: 200 })
+})

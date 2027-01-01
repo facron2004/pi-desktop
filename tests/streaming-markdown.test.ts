@@ -608,3 +608,44 @@ test('open-table fast path rejects block starts and non-pipe prose across fresh,
   assert.equal(withSpace.live, null)
   assert.equal(parseOpenTableTail(`${base}  \n`, kBlank), null)
 })
+
+test('appendStreamingMarkdown and indentedTailPage incremental paths match fresh parses across long tails and partial indents', () => {
+  // Long open fence (> 12KB) streamed in small deltas matches whole-document split
+  const fenceLines = ['Intro paragraph.\n\n```ts\n']
+  for (let i = 0; i < 200; i += 1) {
+    fenceLines.push(`const item_${i} = compute(${i});\n`)
+  }
+  const fenceDoc = fenceLines.join('')
+  let split = splitStreamingMarkdown('')
+  for (let i = 0; i < fenceDoc.length; i += 37) {
+    split = appendStreamingMarkdown(split, fenceDoc.slice(i, i + 37))
+  }
+  assert.deepEqual(split, splitStreamingMarkdown(fenceDoc))
+
+  // Long ordered list (> 12KB) streamed in small deltas matches whole-document split
+  const listLines = ['Steps:\n\n']
+  for (let i = 0; i < 180; i += 1) {
+    listLines.push(`${i + 1}. Validate stage ${i} invariants across all workers.\n`)
+  }
+  const listDoc = listLines.join('')
+  split = splitStreamingMarkdown('')
+  for (let i = 0; i < listDoc.length; i += 29) {
+    split = appendStreamingMarkdown(split, listDoc.slice(i, i + 29))
+  }
+  assert.deepEqual(split, splitStreamingMarkdown(listDoc))
+
+  // Indented code block > 120 lines with blank lines and partial '\n    ' indent boundaries
+  clearTailCaches()
+  const indentLines: string[] = []
+  for (let i = 0; i < 160; i += 1) {
+    if (i > 0 && i % 25 === 0) indentLines.push('\n')
+    indentLines.push(`    line-${String(i).padStart(3, '0')}: payload value for worker ${i % 8}\n`)
+  }
+  const indentDoc = indentLines.join('')
+  for (let i = 31; i <= indentDoc.length; i += 31) {
+    const slice = indentDoc.slice(0, i)
+    const inc = indentedTailPage(slice, 'inc-ind')
+    const fresh = indentedTailPage(slice, `fresh-ind-${i}`)
+    assert.deepEqual(inc, fresh, `indentedTailPage mismatch at offset ${i}`)
+  }
+})

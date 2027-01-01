@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import type { PiEvent } from '@shared/types'
 import { buildTurns, changedTurnsFrom, forkPrompts, hasReplyText, isGoalTurn, noticeSlots, orphanToolsForTurn, replyMarkdownOf, replyStartOf, roundMetadataForTurns, runWorksInTurn, turnOwnsRun, usageForTurn } from '../src/renderer/src/lib/turns'
 import type { RoundBreakItem } from '../src/renderer/src/lib/thread'
-import { applyEvent, applyEvents, changedThreadItemsFrom, type AssistantItem, type NoticeItem, type ThreadItem, type ToolItem, type UserItem } from '../src/renderer/src/lib/thread'
+import { applyEvent, applyEvents, applyStreamEventBatch, changedThreadItemsFrom, type AssistantItem, type NoticeItem, type ThreadItem, type ToolItem, type UserItem } from '../src/renderer/src/lib/thread'
 import { resetStreamState } from '../src/renderer/src/lib/stream-events'
 import { activityHeadline } from '../src/renderer/src/components/ToolGroup'
 
@@ -687,4 +687,35 @@ test('real upstream pi-ai toolcall_start yields clean TurnActivity captions with
   assert.equal(headline.label, 'Explored')
   assert.equal(headline.busy, false)
   resetStreamState()
+})
+
+test('forkPrompts reuses cached fork anchors across trailing streaming deltas and updates on new turns', () => {
+  const base: ThreadItem[] = [
+    { id: 'u1', kind: 'user', text: 'First', timestamp: 1, order: 1, messageId: 'um1' },
+    { id: 'a1', kind: 'assistant', blocks: [{ type: 'text', text: 'One' }], streaming: false, timestamp: 2, order: 2, messageId: 'am1' },
+    { id: 'u2', kind: 'user', text: 'Second', timestamp: 3, order: 3, messageId: 'um2' },
+    { id: 'a2', kind: 'assistant', blocks: [{ type: 'text', text: '' }], streaming: true, timestamp: 4, order: 4, messageId: 'am2' }
+  ]
+  const turns0 = buildTurns(base)
+  const forks0 = forkPrompts(turns0)
+  assert.equal(forks0[0]?.id, 'u2')
+  assert.equal(forks0[1], undefined)
+
+  const items1 = applyStreamEventBatch(base, [
+    { type: 'message.delta', messageId: 'am2', blockType: 'text', contentIndex: 0, delta: 'streamed' }
+  ])
+  const turns1 = buildTurns(items1)
+  const forks1 = forkPrompts(turns1)
+  assert.equal(forks1, forks0, 'trailing assistant delta reuses fork prompt anchors without reallocating')
+
+  const items2 = applyStreamEventBatch(items1, [
+    { type: 'message.started', messageId: 'um3', message: { role: 'user', content: 'Third', timestamp: 5 } }
+  ])
+  const turns2 = buildTurns(items2)
+  const forks2 = forkPrompts(turns2)
+  assert.notEqual(forks2, forks1)
+  assert.equal(forks2.length, 3)
+  assert.equal(forks2[0]?.id, 'u2')
+  assert.equal(forks2[1]?.text, 'Third')
+  assert.equal(forks2[2], undefined)
 })

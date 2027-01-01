@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { alignBreakdown, contextReading, contextShares } from '../src/renderer/src/lib/context-reading'
-import type { AssistantItem, ThreadItem } from '../src/renderer/src/lib/thread'
+import { applyStreamEventBatch, type AssistantItem, type ThreadItem } from '../src/renderer/src/lib/thread'
 import type { ModelInfo, SessionStats } from '../src/shared/types'
 
 function assistant(id: string, input: number, output: number, cacheRead: number): AssistantItem {
@@ -246,4 +246,69 @@ test('a split with no reading or no conversation row is printed as it was stored
   const scaffoldingOnly = { ...stored, conversationMessages: null }
   assert.deepEqual(alignBreakdown(scaffoldingOnly, 30_000), scaffoldingOnly, 'stretching the scaffolding would claim the whole window is system and tools')
   assert.equal(alignBreakdown(undefined, 30_000), undefined)
+})
+
+test('contextReading incrementally tracks streaming deltas, completion usage, and zero-usage tails', () => {
+  const base: ThreadItem[] = [
+    { id: 'u1', kind: 'user', text: 'Hi', timestamp: 1, order: 1, messageId: 'um1' },
+    {
+      id: 'a1',
+      kind: 'assistant',
+      blocks: [{ type: 'text', text: 'First' }],
+      streaming: false,
+      timestamp: 2,
+      order: 2,
+      messageId: 'am1',
+      usage: { input: 1000, output: 100, cacheRead: 200, cacheWrite: 50, totalTokens: 1350 }
+    },
+    { id: 'a2', kind: 'assistant', blocks: [{ type: 'text', text: '' }], streaming: true, timestamp: 3, order: 3, messageId: 'am2' }
+  ]
+  const initial = contextReading({ items: base })
+  assert.equal(initial.tokens, 1350)
+  assert.equal(initial.tokensTotal, 1350)
+
+  // Streaming deltas leave usage totals and newestContext identical
+  let cur = applyStreamEventBatch(base, [
+    { type: 'message.delta', messageId: 'am2', blockType: 'text', contentIndex: 0, delta: 'hello ' }
+  ])
+  cur = applyStreamEventBatch(cur, [
+    { type: 'message.delta', messageId: 'am2', blockType: 'text', contentIndex: 0, delta: 'world' }
+  ])
+  assert.deepEqual(contextReading({ items: cur }), contextReading({ items: cur.slice() }))
+
+  // Completion with positive usage updates totals and newestContext
+  const completed = applyStreamEventBatch(cur, [
+    {
+      type: 'message.completed',
+      messageId: 'am2',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'text', text: 'hello world' }],
+        usage: { input: 2000, output: 250, cacheRead: 500, cacheWrite: 0, totalTokens: 2750 }
+      }
+    }
+  ])
+  const afterDone = contextReading({ items: completed })
+  assert.equal(afterDone.tokens, 2750)
+  assert.equal(afterDone.tokensTotal, 4100)
+  assert.deepEqual(afterDone, contextReading({ items: completed.slice() }))
+
+  // Appending a new turn + zero-usage completion preserves previous positive newestContext
+  const withNext = applyStreamEventBatch(completed, [
+    { type: 'message.started', messageId: 'um3', message: { role: 'user', content: 'Again', timestamp: 4 } },
+    { type: 'message.started', messageId: 'am3', message: { role: 'assistant', content: [], timestamp: 5 } },
+    {
+      type: 'message.completed',
+      messageId: 'am3',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'text', text: 'cut off' }],
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 }
+      }
+    }
+  ])
+  const afterZero = contextReading({ items: withNext })
+  assert.equal(afterZero.tokens, 2750)
+  assert.equal(afterZero.tokensTotal, 4100)
+  assert.deepEqual(afterZero, contextReading({ items: withNext.slice() }))
 })

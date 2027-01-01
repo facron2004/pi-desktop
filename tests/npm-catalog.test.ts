@@ -227,3 +227,64 @@ test('a cold index with no network is the one failure a query reports', async (t
   }) as typeof fetch
   await assert.rejects(() => fetchNpmCatalog({}), /could not be reached/)
 })
+test('queryCatalog caches per-kind sorted views and search haystacks without changing results', () => {
+  const entries = normalizeIndexDocument({
+    packages: [
+      {
+        name: 'pi-zebra',
+        types: ['extension'],
+        downloadsMonth: 20,
+        stars: 5,
+        lastPush: '2026-06-01T00:00:00Z',
+        description: 'MCP helper for git'
+      },
+      {
+        name: 'pi-alpha',
+        types: ['extension', 'skill'],
+        downloadsMonth: 20,
+        stars: 12,
+        lastPush: '2026-09-15T00:00:00Z',
+        description: 'Git workflow tools'
+      },
+      {
+        name: 'pi-middle',
+        types: ['extension'],
+        downloadsMonth: 100,
+        stars: 1,
+        lastPush: '2026-09-15T00:00:00Z',
+        description: 'Fast MCP client'
+      }
+    ]
+  })
+
+  // Repeated queries across sorts and multi-token search preserve exact order.
+  assert.deepEqual(
+    queryCatalog(entries, { kind: 'plugin', sort: 'updated' }).entries.map((e) => e.id),
+    ['pi-alpha', 'pi-middle', 'pi-zebra']
+  )
+  assert.deepEqual(
+    queryCatalog(entries, { kind: 'plugin', sort: 'updated', query: 'mcp' }).entries.map((e) => e.id),
+    ['pi-middle', 'pi-zebra']
+  )
+  assert.deepEqual(
+    queryCatalog(entries, { kind: 'plugin', sort: 'downloads', query: 'git' }).entries.map((e) => e.id),
+    ['pi-alpha', 'pi-zebra']
+  )
+  assert.deepEqual(
+    queryCatalog(entries, { kind: 'skill', sort: 'name' }).entries.map((e) => e.id),
+    ['pi-alpha']
+  )
+
+  // Length mutation on the same array invalidates the cached view.
+  entries.push({
+    ...entries[0],
+    id: 'pi-newest',
+    name: 'pi-newest',
+    updatedAt: '2027-01-01T00:00:00.000Z',
+    description: 'Fresh MCP extension'
+  })
+  assert.deepEqual(
+    queryCatalog(entries, { kind: 'plugin', sort: 'updated', query: 'mcp' }).entries.map((e) => e.id),
+    ['pi-newest', 'pi-middle', 'pi-zebra']
+  )
+})

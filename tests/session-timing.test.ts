@@ -482,3 +482,42 @@ test('pruneSessionTimingStorage evicts excess stored sessions and their journal 
     restore()
   }
 })
+
+test('writeRecord avoids redundant localStorage key sweeps while below MAX_STORED_TIMING_SESSIONS', () => {
+  const data = new Map<string, string>()
+  let keyEnumerations = 0
+  const countedStore: Storage = {
+    get length() {
+      return data.size
+    },
+    key(index: number) {
+      keyEnumerations += 1
+      return Array.from(data.keys())[index] ?? null
+    },
+    getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      data.set(key, String(value))
+    },
+    removeItem: (key: string) => {
+      data.delete(key)
+    },
+    clear: () => {
+      data.clear()
+    }
+  }
+  const previousWindow = (globalThis as { window?: unknown }).window
+  ;(globalThis as { window?: unknown }).window = { localStorage: countedStore }
+  try {
+    // 55 sessions x 5 samples = ~385 keys (> 180 sweep threshold, but < 100 base sessions).
+    for (let s = 0; s < 55; s += 1) {
+      for (let u = 0; u < 5; u += 1) {
+        recordModelDuration(`sweep-test-${s}`, `u${u}`, 1000 + u)
+      }
+    }
+    // Only a single sweep should occur once store.length crosses 180, not on every session write.
+    assert.ok(keyEnumerations < 1500, `expected bounded key enumerations, got ${keyEnumerations}`)
+    assert.equal(readSessionTiming('sweep-test-54').modelDurationsMs['u4'], 1004)
+  } finally {
+    ;(globalThis as { window?: unknown }).window = previousWindow
+  }
+})

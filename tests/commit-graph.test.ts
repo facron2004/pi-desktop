@@ -483,3 +483,18 @@ test('CommitHistoryDialog wires quick filter shortcuts, Escape clearing, and emp
   assert.ok(dialog.includes('change-graph__filter-more'))
   assert.ok(dialog.includes('onClick={loadOlder}'))
 })
+
+test('CommitHistoryDialog filter input supports ArrowUp and Enter into the commit list', () => {
+  const dialog = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/CommitHistoryDialog.tsx'), 'utf8')
+  assert.ok(dialog.includes("event.key === 'Enter' && !event.shiftKey"))
+  assert.ok(dialog.includes("event.key !== 'ArrowDown' && event.key !== 'ArrowUp'"))
+  assert.ok(dialog.includes('setDetailHash(first.hash)'))
+})
+
+test('ScheduledTasksDialog wires / quick search focus and ArrowDown/ArrowUp/Enter from search', () => {
+  const dialog = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/ScheduledTasksDialog.tsx'), 'utf8')
+  assert.ok(dialog.includes("event.key !== '/'"))
+  assert.ok(dialog.includes('searchInputRef.current?.select()'))
+  assert.ok(dialog.includes('handleSearchNavKey(event)'))
+  assert.ok(dialog.includes("event.key !== 'ArrowDown' && event.key !== 'ArrowUp'"))
+})

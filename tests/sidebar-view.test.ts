@@ -218,3 +218,18 @@ test('buildAttentionSignature resolves attention cwds via sessionIndex without s
   )
   assert.equal(projectlessSig, 'draft:free\u0000running\u0000')
 })
+
+test('filterByArchive handles empty session lists and mixed-case Windows paths consistently', () => {
+  const sessions = [
+    { id: '1', file: 'C:\\Users\\Me\\.pi\\a.jsonl', cwd: 'E:\\Proj\\Alpha', title: 'A', createdAt: 1, updatedAt: 10 },
+    { id: '2', file: 'C:\\Users\\Me\\.pi\\b.jsonl', cwd: 'E:\\Proj\\Alpha', title: 'B', createdAt: 2, updatedAt: 20 }
+  ]
+  const archived = new Set(['c:/users/me/.pi/a.jsonl'])
+  assert.deepEqual(filterByArchive([], archived, 'hidden'), [])
+  assert.deepEqual(filterByArchive(sessions, archived, 'hidden').map((s) => s.id), ['2'])
+  assert.deepEqual(filterByArchive(sessions, archived, 'archived').map((s) => s.id), ['1'])
+  // In-place Set mutation must still be reflected on subsequent calls.
+  archived.delete('c:/users/me/.pi/a.jsonl')
+  archived.add('C:\\USERS\\ME\\.PI\\B.JSONL')
+  assert.deepEqual(filterByArchive(sessions, archived, 'hidden').map((s) => s.id), ['1'])
+})

@@ -442,3 +442,56 @@ test('concurrent invalidation or mutation during async discovery or passive seed
   const seedPos = ipcSource.indexOf('seedSkillCommandsCache(', requestPos)
   assert.ok(seedPos > requestPos, 'ipc.ts must pass captured guard to seedSkillCommandsCache after RPC')
 })
+
+test('Tier 3 handles unambiguous package object entries (skills: [], skills: undefined, autoload: false) without RPC', async (t) => {
+  const tmp = mkdtempSync(path.join(os.tmpdir(), 'pi-cmd-catalog-pkgobj-'))
+  const prevAgent = process.env.PI_CODING_AGENT_DIR
+  const prevHome = process.env.HOME
+  t.after(() => {
+    configureSkillCommandsCache(null)
+    invalidateSkillCommandsCache()
+    if (prevAgent === undefined) delete process.env.PI_CODING_AGENT_DIR
+    else process.env.PI_CODING_AGENT_DIR = prevAgent
+    if (prevHome === undefined) delete process.env.HOME
+    else process.env.HOME = prevHome
+    rmSync(tmp, { recursive: true, force: true })
+  })
+
+  const fakeHome = path.join(tmp, 'home')
+  const agentDir = path.join(fakeHome, '.pi', 'agent')
+  const workspace = path.join(tmp, 'workspace')
+  mkdirSync(agentDir, { recursive: true })
+  mkdirSync(workspace, { recursive: true })
+  process.env.HOME = fakeHome
+  process.env.PI_CODING_AGENT_DIR = agentDir
+
+  // Package 1: skills explicitly disabled via skills: []
+  const disabledPkg = path.join(tmp, 'pkg-disabled')
+  writeSkill(path.join(disabledPkg, 'skills'), 'hidden-skill', 'name: hidden-skill\ndescription: Should be skipped')
+
+  // Package 2: object entry with skills: undefined and pi.extensions manifest -> falls back to skills/
+  const defaultPkg = path.join(tmp, 'pkg-default')
+  mkdirSync(defaultPkg, { recursive: true })
+  writeFileSync(path.join(defaultPkg, 'package.json'), JSON.stringify({ name: 'pkg-default', pi: { extensions: ['./ext.js'] } }))
+  writeSkill(path.join(defaultPkg, 'skills'), 'visible-skill', 'name: visible-skill\ndescription: Loaded from convention skills dir')
+
+  // Package 3: autoload: false with empty skills -> contributes no skills
+  const noAutoloadPkg = path.join(tmp, 'pkg-no-autoload')
+  writeSkill(path.join(noAutoloadPkg, 'skills'), 'autoload-off', 'name: autoload-off\ndescription: Should not load')
+
+  writeFileSync(
+    path.join(agentDir, 'settings.json'),
+    JSON.stringify({
+      packages: [
+        { source: disabledPkg, extensions: [], skills: [], prompts: [], themes: [] },
+        { source: defaultPkg, extensions: [] },
+        { source: noAutoloadPkg, autoload: false, skills: [] }
+      ]
+    })
+  )
+
+  configureSkillCommandsCache(null)
+  invalidateSkillCommandsCache()
+  const commands = await discoverSkillCommands(workspace, undefined, false)
+  assert.deepEqual(commands.map((c) => c.name), ['skill:visible-skill'])
+})

@@ -588,6 +588,18 @@ test('FileTree drags non-deleted changed files, gates search spinner on workspac
   assert.match(tree, /if \(!workspaceSynced\) \{[\s\S]{0,120}?setSearching\(false\)/)
 })
 
+test('FileTree focuses Find files on / outside editable controls', () => {
+  const tree = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/FileTree.tsx'), 'utf8')
+  const root = tree.slice(tree.indexOf('className="tree"'))
+  const handler = root.slice(0, root.indexOf('<div className="tree__search">'))
+  assert.match(handler, /event\.key === '\/'/)
+  assert.match(handler, /!event\.nativeEvent\.isComposing &&\s*event\.nativeEvent\.keyCode !== 229/)
+  assert.match(handler, /origin\.tagName === 'INPUT'/)
+  assert.match(handler, /origin\.isContentEditable/)
+  assert.match(handler, /event\.preventDefault\(\)/)
+  assert.match(handler, /input\.focus\(\)/)
+})
+
 test('FileTree search field reaches the last visible row with ArrowUp', () => {
   const tree = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/FileTree.tsx'), 'utf8')
   const field = tree.slice(tree.indexOf('ref={searchInputRef}'))

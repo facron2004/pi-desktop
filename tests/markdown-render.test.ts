@@ -232,3 +232,43 @@ test('plain CommonMark pipeline matches remarkGfm identically whenever needsGfmP
     assert.equal(withoutGfm, withGfm, `plain pipeline diverged from remarkGfm on ${name}`)
   }
 })
+
+test('plain-paragraph fast path matches react-markdown across prose and CommonMark boundaries', () => {
+  const cases = [
+    'Simple single paragraph.',
+    'First line\nsecond line in same paragraph.',
+    'First paragraph.\n\nSecond paragraph.\n\n\nThird paragraph.',
+    '\n\nLeading and trailing blank lines.\n\n',
+    '\n\n',
+    '中文回答第一段。\n\n中文回答第二段，包含数字 100% 和路径 src/a.ts。',
+    '1. ordered list item',
+    '1) paren ordered list item',
+    '1.not-a-list',
+    '- unordered list item',
+    '+ plus list item',
+    '# Heading',
+    'Setext\n---',
+    'Setext\n===',
+    '~~~\ncode fence\n~~~',
+    '    indented code',
+    'trailing hard break  \nnext line',
+    'trailing space ',
+    ' leading space',
+    'tab\tcharacter',
+    'crlf\r\nline',
+    'nul\0byte',
+    'inline *em* and _em_ and `code` and &amp; and \\* and <b>raw</b> and [a](b) and ![i](u)',
+  ]
+  const customComponents: Components = {
+    ...components,
+    p: ({ children }) => createElement('p', { 'data-cls': 'paragraph' }, children)
+  }
+  for (const sample of cases) {
+    resetMarkdownRenderCache()
+    const cold = paint(renderMarkdown(sample, [], customComponents, true))
+    const warm = paint(renderMarkdown(sample, [], customComponents, true))
+    const ref = drawReference(sample, [], customComponents)
+    assert.equal(cold, ref, `cold mismatch for ${JSON.stringify(sample)}`)
+    assert.equal(warm, ref, `warm mismatch for ${JSON.stringify(sample)}`)
+  }
+})
