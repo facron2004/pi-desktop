@@ -106,10 +106,10 @@ export function useVisiblePullRequest(): PullRequestInfo | undefined {
 /**
  * Keeps the branch's pull-request reading fresh, and draws nothing itself.
  *
- * The surfaces that paint it are not always mounted — the composer's branch
- * row exists only while a chat is empty, and the task rail can be folded — so
- * the refresh lives in one watcher the composer keeps mounted, and the chip
- * and the rail row are projections of the store.
+ * The surface that paints it is not always mounted — the composer's branch
+ * row exists only while a chat is empty — so the refresh lives in one watcher
+ * the composer keeps mounted, and the chip is a projection of the store. The
+ * task rail's Environment info no longer carries a branch pull-request row.
  *
  * A fresh mount may bypass the reading's age: the agent may have just opened
  * (or merged) the pull request while this conversation was working. Every
@@ -195,9 +195,8 @@ export const PullRequestWatcher = memo(function PullRequestWatcher() {
 /**
  * The pull request beside the branch of a new chat.
  *
- * An active conversation has no project or branch row in the composer, so its
- * pull request is the Environment info row in the task rail instead. This chip
- * is the same reading in the surface that still shows the branch.
+ * An active conversation has no project or branch row in the composer, so this
+ * chip is the only surface that shows the branch's pull request.
  */
 export const PullRequestChip = memo(function PullRequestChip() {
   const t = useT()

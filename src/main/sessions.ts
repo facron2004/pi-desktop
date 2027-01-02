@@ -3342,6 +3342,8 @@ export interface ReadSessionOptions {
    * never write to the full-fidelity conversation cache.
    */
   stripImageData?: boolean
+  /** Memory extraction needs private checkpoints omitted from the UI projection. */
+  onGoalHistory?: (branch: readonly BaseEntry[]) => void
 }
 
 function taskModeFromBranch(branch: BaseEntry[]): SessionTaskMode | undefined {
@@ -3537,7 +3539,8 @@ export async function readSessionConversation(
   const cached = sessionMessagesCache.get(key)
   if (
     cached && cached.identity === identity &&
-    cached.mtime === fileStats.mtimeMs && cached.size === fileStats.size
+    cached.mtime === fileStats.mtimeMs && cached.size === fileStats.size &&
+    !(options?.onGoalHistory && cached.taskMode)
   ) {
     sessionMessagesCache.delete(key)
     sessionMessagesCache.set(key, cached)
@@ -3551,7 +3554,7 @@ export async function readSessionConversation(
     }
   }
   const stripImageData = options?.stripImageData === true
-  if (!stripImageData) {
+  if (!stripImageData && !options?.onGoalHistory) {
     if (fileStats.size > MAX_SESSION_BYTES) {
       deleteCachedSessionMessages(key)
     } else if (cached) {
@@ -3735,6 +3738,7 @@ export async function readSessionConversation(
   )
   const taskMode = taskModeFromBranch(branch)
   const historyTruncated = windowStart > 0 || resolved.historyTruncated
+  if (taskMode && !historyTruncated) options?.onGoalHistory?.(branch)
   const conversation = {
     messages,
     ...(windowStart === 0 && originalSession(file, firstHeaderEntry)

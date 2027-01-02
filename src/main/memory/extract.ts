@@ -1,6 +1,7 @@
 import { app } from 'electron'
 import type { AgentMessage, AppSettings, MemoryScope, SessionMeta } from '@shared/types'
 import { runPiCli } from '../pi/cli'
+import { goalExperienceText, verifiedGoalExperiences } from './goal-experience'
 import {
   getSessionMetaFromHandle,
   openSessionFile,
@@ -14,7 +15,7 @@ import {
   parseMemoryResponse,
   shouldLearnFromSession
 } from './prompt'
-import type { MemoryCandidate, MemorySessionRevision, MemoryStore } from './store'
+import { memoryPathKey, type MemoryCandidate, type MemorySessionRevision, type MemoryStore } from './store'
 
 export interface ExtractionRunArgs {
   prompt: string
@@ -110,6 +111,7 @@ export async function extractFromSession(
   let messages: AgentMessage[] = []
   let externalContext = false
   let contextChecked = true
+  let methods: ReturnType<typeof verifiedGoalExperiences> | undefined
   try {
     if (deps.getMeta) {
       try {
@@ -132,7 +134,10 @@ export async function extractFromSession(
     } else if (deps.readMessages) {
       messages = await deps.readMessages(sessionFile)
     } else if (opened) {
-      const conversation = await readSessionConversation(opened.target, opened.handle, { stripImageData: true })
+      const conversation = await readSessionConversation(opened.target, opened.handle, {
+        stripImageData: true,
+        onGoalHistory: branch => { methods = verifiedGoalExperiences(branch) }
+      })
       messages = conversation.messages
       externalContext = conversation.externalContext
       contextChecked = conversation.contextChecked
@@ -143,7 +148,13 @@ export async function extractFromSession(
 
   const transcript = buildTranscript(messages)
   const enough = shouldLearnFromSession(transcript)
-  if (!enough.ok) return { added: 0, skipped: enough.reason }
+  if (!enough.ok && !methods?.length) {
+    // Even a very short conversation can retract its own earlier verdict.
+    const source = memoryPathKey(sessionFile)
+    if (!methods || !store.readEntries().some(entry => entry.goalMethod && memoryPathKey(entry.source) === source)) {
+      return { added: 0, skipped: enough.reason }
+    }
+  }
   if (
     options.settings?.memorySkipExternalContext !== false &&
     (transcript.externalContext || externalContext)
@@ -158,48 +169,58 @@ export async function extractFromSession(
   }
 
   const projectName = cwd.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || cwd
-  const prompt = buildMemoryPrompt({
-    cwd,
-    projectName,
-    transcript: transcript.text
-  })
-  const runner = deps.run ?? defaultRunner
-  const result = await runner({
-    prompt,
-    cwd: deps.userDataDir ?? app.getPath('userData'),
-    model: settings?.memoryModel?.trim() || settings?.model || meta?.model,
-    customPiPath: settings?.piPath,
-    timeoutMs: deps.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-    signal: options.signal
-  })
-  const raw = result.stdout.trim()
-  if (result.code !== 0 || !raw) {
-    return {
-      added: 0,
-      error: result.stderr.trim() || 'Memory extraction failed'
+  // A short goal may contain a verified method even when its prose does
+  // not warrant a model call. Commit both kinds through the same generation,
+  // cancellation and session revision checks.
+  const candidates: MemoryCandidate[] = (methods ?? []).map(goalMethod => ({
+    scope: 'project', kind: 'knowledge', text: goalExperienceText(goalMethod), goalMethod,
+    projectPath: cwd, projectName, source: sessionFile
+  }))
+  let raw = ''
+  let error: string | undefined
+  if (enough.ok) {
+    const runner = deps.run ?? defaultRunner
+    const result = await runner({
+      prompt: buildMemoryPrompt({ cwd, projectName, transcript: transcript.text }),
+      cwd: deps.userDataDir ?? app.getPath('userData'),
+      model: settings?.memoryModel?.trim() || settings?.model || meta?.model,
+      customPiPath: settings?.piPath,
+      timeoutMs: deps.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+      signal: options.signal
+    }).catch((cause: unknown) => {
+      if (!methods?.length) throw cause
+      return { code: 1, stdout: '', stderr: cause instanceof Error ? cause.message : String(cause) }
+    })
+    if (options.signal?.aborted) return { added: 0, skipped: 'Memory generation was cancelled' }
+    if (result.code === 0) raw = result.stdout.trim()
+    if (!raw) {
+      error = result.stderr.trim() || 'Memory extraction failed'
+      if (!methods?.length) return { added: 0, error }
+      // These methods were verified in the conversation. Preserve them
+      // independently and leave the failed prose extraction retryable.
     }
   }
-  const candidates = parseMemoryResponse(raw).map(({ scopeEvidence, ...candidate }) => {
-    const scope: MemoryScope = candidate.scope === 'global' &&
+  for (const { scopeEvidence, text, kind, scope: requested } of raw ? parseMemoryResponse(raw) : []) {
+    const scope: MemoryScope = requested === 'global' &&
       hasExplicitGlobalScopeEvidence(scopeEvidence, transcript.userMessages)
       ? 'global'
       : 'project'
-    return {
-      ...candidate,
-      scope,
+    candidates.push({
+      text, kind, scope,
       projectPath: scope === 'project' ? cwd : undefined,
       projectName: scope === 'project' ? projectName : undefined,
       source: sessionFile
-    }
-  })
+    })
+  }
   const committed = await store.commitExtraction(
     sessionFile,
-    { cwd, candidates, raw },
+    { cwd, candidates, raw, refreshGoalMethods: methods !== undefined },
     storeGeneration,
     options.shouldCommit,
-    options.revision ? { stats: options.revision } : undefined
+    !error && options.revision ? { stats: options.revision } : undefined
   )
   if (!committed) return { added: 0, skipped: 'Memory generation was cancelled' }
+  if (error) return { added: committed.added, candidates, error }
   const marked = committed.marked ? { marked: true } : {}
   if (!candidates.length) return { added: 0, skipped: 'No durable memories found', candidates, ...marked }
   return { added: committed.added, candidates, ...marked }

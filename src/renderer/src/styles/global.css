@@ -1046,8 +1046,14 @@ transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--
 .session-item__actions {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 1px;
   flex: 0 0 auto;
+  /* The stop control of a running row joins the more button here. The slot
+     reserves both controls on every row, so a running row sits in the same
+     title and PR-mark columns as an idle one. A status word may still grow the
+     slot while it is on screen. */
+  min-width: var(--sidebar-session-action-slot);
 }
 
 /* The stop control of a running row, beside the "more" menu: stopping a
@@ -11544,6 +11550,10 @@ button:focus-visible,
 /* Hover-only actions remain visible and easier to tap on touch surfaces. */
 @media (hover: none) {
   .session-item__actions {
+    /* The touch controls are 26px and 30px with the same 1px gap, so the
+       reserved slot grows with them and a running row still keeps its title
+       and PR mark in the same column as an idle one. */
+    min-width: 57px;
     flex-basis: auto;
   }
 

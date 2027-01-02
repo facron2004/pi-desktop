@@ -550,6 +550,58 @@ describe('listInstalledMarketplaceIds', () => {
       rmSync(temporaryDirectory, { recursive: true, force: true })
     }
   })
+
+  it('detects a cloned skill collection from the official shelf, not only the bundled snapshot', async () => {
+    const temporaryDirectory = mkdtempSync(path.join(os.tmpdir(), 'marketplace-official-skills-'))
+    const previousAgentDirectory = process.env.PI_CODING_AGENT_DIR
+    try {
+      const agentDirectory = path.join(temporaryDirectory, 'agent')
+      mkdirSync(path.join(agentDirectory, 'skills', 'anthropics__skills', '.git'), { recursive: true })
+      mkdirSync(path.join(agentDirectory, 'skills', 'mattpocock__skills', '.git'), { recursive: true })
+      process.env.PI_CODING_AGENT_DIR = agentDirectory
+
+      const keys = await listInstalledMarketplaceIds({})
+      assert.ok(keys.includes('official:anthropic-skills'))
+      assert.ok(keys.includes('skills:github.com/anthropics/skills'))
+      assert.ok(keys.includes('anthropics/skills'))
+      assert.ok(keys.includes('official:matt-pocock-skills'))
+      assert.ok(keys.includes('mattpocock/skills'))
+    } finally {
+      if (previousAgentDirectory === undefined) delete process.env.PI_CODING_AGENT_DIR
+      else process.env.PI_CODING_AGENT_DIR = previousAgentDirectory
+      rmSync(temporaryDirectory, { recursive: true, force: true })
+    }
+  })
+
+  it('a legacy skills/<repo> clone belongs only to the remote it names, not to every same-named repo', async () => {
+    const temporaryDirectory = mkdtempSync(path.join(os.tmpdir(), 'marketplace-legacy-skills-'))
+    const previousAgentDirectory = process.env.PI_CODING_AGENT_DIR
+    try {
+      const agentDirectory = path.join(temporaryDirectory, 'agent')
+      const gitDirectory = path.join(agentDirectory, 'skills', 'skills', '.git')
+      mkdirSync(gitDirectory, { recursive: true })
+      writeFileSync(
+        path.join(gitDirectory, 'config'),
+        '[remote "origin"]\n\turl = https://github.com/mattpocock/skills/\n'
+      )
+      process.env.PI_CODING_AGENT_DIR = agentDirectory
+
+      const keys = await listInstalledMarketplaceIds({})
+      assert.ok(keys.includes('official:matt-pocock-skills'))
+      assert.equal(keys.includes('official:anthropic-skills'), false)
+
+      // A .git directory with no readable remote cannot be assigned to either
+      // repository that happens to share the `skills` name.
+      rmSync(path.join(gitDirectory, 'config'))
+      const ambiguous = await listInstalledMarketplaceIds({})
+      assert.equal(ambiguous.includes('official:matt-pocock-skills'), false)
+      assert.equal(ambiguous.includes('official:anthropic-skills'), false)
+    } finally {
+      if (previousAgentDirectory === undefined) delete process.env.PI_CODING_AGENT_DIR
+      else process.env.PI_CODING_AGENT_DIR = previousAgentDirectory
+      rmSync(temporaryDirectory, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('normaliseGitRepository', () => {

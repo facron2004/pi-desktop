@@ -55,6 +55,7 @@ type Context = {
     options?: { summarize?: boolean }
   ) => Promise<{ cancelled: boolean }>
   ui: {
+    input?: (title: string) => Promise<string | undefined>
     setStatus: (key: string, value: StatusValue) => void
     confirm: (title: string, message: string, options?: { signal?: AbortSignal }) => Promise<boolean | undefined>
     select: (title: string, labels: string[], options?: { signal?: AbortSignal }) => Promise<string | undefined>
@@ -80,7 +81,7 @@ function fixture(
   entries: Entry[] = [],
   computerUse = false,
   defaultMode: TaskModeSeed = 'default',
-  toolSettings: { active?: string[]; defaultTools?: string[] } = {},
+  toolSettings: { active?: string[]; defaultTools?: string[]; history?: Context['ui']['input'] } = {},
   browserUse = false,
   scheduleEnabled = true,
   skillContext: SkillContextMode = 'on-demand'
@@ -139,6 +140,7 @@ function fixture(
       return { cancelled: false }
     },
     ui: {
+      input: toolSettings.history,
       setStatus: (key, value) => { statuses.set(key, value) },
       confirm: async (title, message, options) => {
         confirms.push({ title, message, ...(options?.signal ? { signal: options.signal } : {}) })
@@ -184,7 +186,8 @@ function fixture(
       sentMessages.push({ message, options })
     }
   }
-  const source = taskModesExtension(computerUse, defaultMode, modeExtensionPath, browserUse, scheduleEnabled, skillContext, swarmPath)
+  const source = taskModesExtension(computerUse, defaultMode, modeExtensionPath, browserUse, scheduleEnabled, skillContext,
+    swarmPath, toolSettings.history ? 'test-goal-history' : undefined)
     .replace("import { Type } from 'typebox';", '')
     .replace("import { createHash } from 'node:crypto';", '')
     .replace("import { readFileSync } from 'node:fs';", '')
@@ -1729,6 +1732,502 @@ test('a failed method stays out of later proposals even after recovery and can b
   assert.equal(changed.effective[0].name, trial.name)
   await restored.command('desktop-goal', 'edit Another project')
   assert.equal(goalNotes(restored), undefined)
+})
+
+test('retry wording cannot recycle a failed proposal or disqualify a proven use with a different criterion', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', '修复搜索并缩短启动时间')
+  const { call, record } = goalBench(f)
+  const name = '重建缓存'
+  const propose = async (next: string, verify: string, outcome?: string) => {
+    record(call('read', { path: 'report-' + f.entries.length }), 'result')
+    await f.report({ summary: '查看结果 ' + f.entries.length, next, verify,
+      ...(outcome ? { method: { name, check: verify, outcome } } : {}) })
+    saveRound(f)
+    return goalNotes(f).proposed
+  }
+  const search = '检索完整'
+  const startup = '启动耗时低于两秒'
+  assert.equal(await propose(name, search, 'ineffective'), undefined)
+  assert.equal(await propose('再试一次重建缓存，因为成本低', search), undefined)
+  assert.equal(await propose('重试：重建缓存', search), undefined)
+  assert.equal(await propose('Retry 重建缓存', search), undefined)
+  assert.equal(await propose('重建缓存索引', search), '重建缓存索引')
+  assert.equal(await propose(name, startup, 'effective'), name)
+  assert.equal(await propose('再次尝试重建缓存', search), undefined)
+  assert.equal(await propose(name, startup), name)
+})
+
+test('long goals carry each new verdict once without invalidating the prefix or exposing private checks', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  const objective = 'Reconcile the ledger. ' + 'Account details '.repeat(180) + 'End of objective.'
+  await f.command('goal', objective)
+  const history: unknown[] = [{ role: 'user', content: objective }]
+  const { call, record } = goalBench(f)
+  type Message = { customType?: string; content: string }
+  const context = () => {
+    const first = f.emit('context', { messages: history }) as { messages: Message[] }
+    const instruction = first.messages.find(message => message.customType === 'desktop-goal-context')!
+    Object.assign(instruction, { timestamp: 123456 })
+    const second = f.emit('context_with_system', first) as { messages: Message[] }
+    assert.deepEqual(second.messages, first.messages)
+    return second.messages
+  }
+  let prefix = context()
+  const step = () => {
+    history.push({ ...saveRound(f), role: 'custom' })
+    const sent = context()
+    assert.equal(sent[0].content, prefix[0].content)
+    assert.deepEqual(sent.slice(1, prefix.length), prefix.slice(1))
+    prefix = sent
+    const text = sent.map(m => m.content).join('\n')
+    assert.equal(text.split('End of objective.').length, 2)
+    assert.doesNotMatch(text, /private-test|sensitive|[a-f0-9]{64}/)
+    return sent.filter(m => m.customType === 'desktop-goal-method-update').map(m => m.content)
+  }
+  const check = () => call('bash', { command: 'private-test' })
+  const trial = { name: 'Rebuild cache', check: 'Rows agree', outcome: 'pending', recheck: true }
+  record(check(), 'sensitive failure', true)
+  assert.deepEqual(step(), [])
+  record(call('edit', { path: 'cache' }), 'updated')
+  await f.report({ summary: 'Rebuilt cache', method: trial })
+  assert.deepEqual(step(), [])
+  record(check(), 'sensitive failure', true)
+  const failed = step()
+  assert.equal(failed.length, 1)
+  assert.match(failed[0], /ineffective.*Rebuild cache.*Rows agree.*failed again/)
+  for (let i = 0; i < 4; i++) {
+    record(call('read', { path: 'item-' + i }), 'fresh')
+    assert.deepEqual(step(), failed)
+  }
+  record(call('edit', { path: 'format' }), 'updated')
+  await f.report({ summary: 'Applied fix', method: { ...trial, name: 'Correct format' } })
+  assert.deepEqual(step(), failed)
+  record(check(), 'sensitive success')
+  const fixed = step()
+  assert.equal(fixed.length, 2)
+  assert.match(fixed[1], /effective.*Correct format.*Rows agree.*passed/)
+  assert.equal(fixed[0], failed[0])
+  await f.command('desktop-goal', 'edit Review a different ledger')
+  assert.doesNotMatch(context().map(m => m.content).join('\n'), /Rebuild cache|Correct format/)
+})
+
+test('an unrelated result cannot replace a pending method or reverse a verified original check', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', 'Repair the import')
+  const { call, record } = goalBench(f)
+  const check = () => call('bash', { command: 'test-import' })
+  const method = { name: 'Use UTF8', check: 'Import passes' }
+  record(check(), 'failed', true)
+  saveRound(f)
+  record(call('edit', { path: 'decoder' }), 'changed')
+  await f.report({ summary: 'Decoder changed', method: { ...method, outcome: 'pending', recheck: true } })
+  saveRound(f)
+  record(call('read', { path: 'guide' }), 'reference')
+  await f.report({ summary: 'Looked at a guide', method: { name: 'Ask a reviewer', check: 'Get approval', outcome: 'pending' } })
+  saveRound(f)
+  assert.deepEqual(goalNotes(f).methods.pending, method)
+  record(check(), 'passed')
+  saveRound(f)
+  const verified = goalNotes(f).methods
+  assert.equal(verified.effective[0].name, method.name)
+  record(call('read', { path: 'unrelated' }), 'missing', true)
+  await f.report({ summary: 'Unrelated failure', method: { ...method, outcome: 'ineffective' } })
+  saveRound(f)
+  assert.deepEqual(goalNotes(f).methods, verified)
+})
+
+test('a recurring failure prefers its verified fix over a newer unrelated success and needs a fresh pass', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', 'Repair the import')
+  const { call, record } = goalBench(f)
+  const check = () => call('bash', { command: 'private-test import' })
+  const method = { name: 'Normalize input', check: 'Import passes', appliesWhen: 'Source uses CRLF', recheck: true }
+  record(check(), 'test failed: sensitive detail', true)
+  record(call('edit', { path: 'parser' }), 'applied')
+  await f.report({ summary: 'Normalized the records', method: { ...method, outcome: 'pending' } })
+  saveRound(f)
+  record(check(), 'passed')
+  saveRound(f)
+  record(call('read', { path: 'other' }), 'source')
+  await f.report({ summary: 'Another check passed', method: { name: 'Restore header', check: 'Invoice totals agree', outcome: 'effective' } })
+  saveRound(f)
+  record(check(), 'test failed: sensitive detail', true)
+  assert.equal(goalNotes(f).reuse.name, method.name, 'the tool follow-up already has a candidate')
+  const entry = saveRound(f)
+  assert.match(entry.content!, /check.*prerequisite/i)
+  assert.doesNotMatch(entry.content!, /CRLF|Normalize input|private-test/)
+  const notes = goalNotes(f)
+  assert.equal(notes.next.kind, 'reuse')
+  assert.equal(notes.reuse.basis, 'same_check')
+  assert.equal(notes.reuse.name, method.name)
+  assert.equal(notes.reuse.appliesWhen, method.appliesWhen)
+  assert.equal(notes.failedChecks.length, 1)
+  assert.doesNotMatch(JSON.stringify(notes), /private-test|sensitive|[a-f0-9]{64}/)
+  await f.command('goal', 'pause')
+  const branch = fixture([...f.entries])
+  branch.emit('session_start')
+  await branch.command('goal', 'resume')
+  assert.deepEqual(goalNotes(branch, [{ role: 'compactionSummary', content: 'Omitted' }]).reuse, notes.reuse)
+  const b = goalBench(branch)
+  b.record(b.call('edit', { path: 'parser' }), 'applied again')
+  assert.equal(goalNotes(branch).reuse, undefined)
+  await branch.report({ summary: 'Applied to second input', method: { ...method, outcome: 'pending' } })
+  saveRound(branch)
+  assert.equal(goalNotes(branch).next.kind, 'method')
+  b.record(b.call('read', { path: 'other' }), 'unrelated success')
+  assert.equal(goalNotes(branch).methods.pending.name, method.name)
+  b.record(b.call('bash', { command: 'private-test import' }), 'passed')
+  saveRound(branch)
+  assert.equal(goalNotes(branch).methods.pending, undefined)
+  assert.equal(goalNotes(branch).failedChecks, undefined)
+  assert.equal(goalNotes(branch).reuse, undefined)
+})
+
+test('a similar problem gets one conditional suggestion and can reject it locally without erasing success', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', '修复各地区的导出')
+  const { call, record } = goalBench(f)
+  const method = { name: '恢复列映射', problem: '华北区发票导出缺少税额列', check: '发票税额列与原表一致', appliesWhen: '使用同一版导出模板' }
+  const gap = '华南区发票导出缺少税额列'
+  record(call('read', { path: 'north' }), 'matched')
+  await f.report({ summary: '北区税额正确', method: { ...method, outcome: 'effective' }, remaining: [gap] })
+  const saved = saveRound(f)
+  assert.match(saved.content!, /reuse/i)
+  const notes = goalNotes(f)
+  assert.equal(notes.reuse.basis, 'similar_problem')
+  assert.equal(notes.reuse.name, method.name)
+  assert.equal(notes.methods.effective[0].problem, method.problem)
+  const entries = [...f.entries]
+  record(call('read', { path: 'south' }), 'different template')
+  await f.report({ summary: '南区模板版本不同', method: { ...method, outcome: 'not_applicable' }, remaining: [gap], next: '对比南区模板' })
+  saveRound(f)
+  assert.equal(goalNotes(f).reuse, undefined)
+  assert.deepEqual(goalNotes(f).methods, notes.methods)
+  assert.equal(goalNotes(f).proposed, '对比南区模板')
+  assert.ok(goalNotes(f).recent.includes('南区模板版本不同'))
+  assert.equal(goalNotes(f).notApplicable.evidence, '南区模板版本不同')
+  const restored = fixture([...f.entries])
+  restored.emit('session_start')
+  assert.equal(goalNotes(restored).reuse, undefined)
+  const repeat = goalBench(restored)
+  repeat.record(repeat.call('read', { path: 'other' }), 'unrelated')
+  await restored.report({ summary: '查看其他资料', next: '再试一次恢复列映射', verify: method.check })
+  saveRound(restored)
+  assert.equal(goalNotes(restored).proposed, undefined)
+  assert.equal(goalNotes(restored).notApplicable.evidence, '南区模板版本不同')
+  record(call('read', { path: 'east' }), 'new case')
+  await f.report({ summary: '南区已处理', remaining: ['华东区发票导出缺少税额列'] })
+  assert.match(saveRound(f).content!, /Goal review.*reuse/i)
+  assert.equal(goalNotes(f).reuse.name, method.name)
+  assert.equal(goalNotes(f).notApplicable, undefined)
+  const ignored = fixture(entries)
+  ignored.emit('session_start')
+  assert.equal(goalNotes(ignored).reuse.name, method.name)
+  saveRound(ignored)
+  assert.equal(goalNotes(ignored).reuse, undefined, 'do not keep nudging for an unchanged problem')
+  saveRound(ignored)
+  assert.equal(goalNotes(ignored).reuse, undefined)
+  await f.command('desktop-goal', 'edit 修复另一个项目')
+  assert.equal(goalNotes(f), undefined)
+})
+
+test('reuse needs a specific match and yields to changed error classes, new directions and pending verification', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', 'Fix the checks')
+  const { call, record } = goalBench(f)
+  const method = { name: 'Restore fixture', check: 'Tests pass', outcome: 'pending', recheck: true }
+  const check = () => call('read', { path: 'alpha' })
+  record(check(), 'ENOENT', true)
+  record(call('write', { path: 'alpha' }), 'created')
+  await f.report({ summary: 'Restored the fixture', method })
+  saveRound(f)
+  record(check(), 'ok')
+  saveRound(f)
+  const saved = [...f.entries]
+  for (const [path, error] of [['beta', 'ENOENT'], ['alpha', 'permission denied'], ['alpha', 'timeout']]) {
+    const other = fixture([...saved])
+    other.emit('session_start')
+    const b = goalBench(other)
+    b.record(b.call('read', { path }), error, true)
+    saveRound(other)
+    assert.equal(goalNotes(other).reuse, undefined)
+  }
+  record(call('read', { path: 'docs' }), 'value')
+  await f.report({ summary: 'New work', remaining: ['Fix account settings'], verify: 'Tests pass' })
+  saveRound(f)
+  assert.equal(goalNotes(f).reuse, undefined)
+  const own = fixture([...saved])
+  own.emit('session_start')
+  const b = goalBench(own)
+  b.record(b.call('read', { path: 'alpha' }), 'ENOENT', true)
+  const offer = saveRound(own)
+  assert.ok(goalNotes(own).reuse)
+  own.emit('input', { source: 'rpc', text: '继续' })
+  assert.ok(goalNotes(own).reuse)
+  own.emit('input', { source: 'rpc', text: 'Do not restore fixtures. Check the manifest first.' })
+  assert.equal(goalNotes(own).reuse, undefined)
+  const ctx = own.emit('context', { messages: [{ ...offer, role: 'custom' }] }) as { messages: Entry[] }
+  assert.doesNotMatch(ctx.messages.map(m => m.content).join(' '), /prerequisites of the suggested method/)
+  assert.equal(goalNotes(own).methods.effective[0].name, method.name)
+})
+
+test('a method reused on a different operation is checked against that operation and failures stay local', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', 'Repair two exports')
+  const { call, record } = goalBench(f)
+  const method = { name: 'Restore schema', check: 'Export succeeds', outcome: 'pending', recheck: true }
+  const setRegion = async (region: string) => {
+    const list = await f.todo([{ text: 'Restore ' + region + ' invoice export columns', status: 'in_progress' }])
+    f.emit('turn_end', { toolResults: [{ toolName: 'desktop_todo', ...list }] })
+  }
+  const check = (region: string) => call('bash', { command: 'export-test ' + region })
+  await setRegion('north')
+  record(check('north'), 'Test failed', true)
+  record(call('edit', { path: 'north' }), 'updated')
+  await f.report({ summary: 'Corrected first schema', method })
+  saveRound(f)
+  record(check('north'), 'OK')
+  await setRegion('south')
+  record(check('south'), 'Test failed', true)
+  saveRound(f)
+  assert.equal(goalNotes(f).reuse.basis, 'similar_problem')
+  assert.equal(goalNotes(f).reuse.problem, 'Restore north invoice export columns')
+  record(call('edit', { path: 'south' }), 'updated')
+  await f.report({ summary: 'Applied to second schema', method })
+  saveRound(f)
+  assert.equal(goalNotes(f).methods.pending.problem, 'Restore south invoice export columns')
+  record(check('north'), 'OK')
+  assert.ok(goalNotes(f).methods.pending)
+  record(check('south'), 'Test failed', true)
+  saveRound(f)
+  const methods = goalNotes(f).methods
+  assert.equal(methods.effective[0].problem, 'Restore north invoice export columns')
+  assert.equal(methods.ineffective[0].problem, 'Restore south invoice export columns')
+  assert.equal(goalNotes(f).reuse, undefined)
+  record(call('read', { path: 'south-report' }), 'still failing')
+  await f.report({ summary: 'Still broken in south', next: method.name, verify: method.check })
+  assert.equal(goalNotes(f).proposed, undefined, 'the other successful case cannot justify this failed suggestion')
+  record(call('edit', { path: 'other-fix' }), 'new fix')
+  record(check('south'), 'OK')
+  await setRegion('north')
+  record(check('north'), 'Test failed', true)
+  assert.equal(goalNotes(f).reuse.basis, 'same_check')
+})
+
+test('long goals attach the recommendation to its own round once, with private references kept out of the prompt', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  const objective = 'Verify the reports ' + 'Monthly sales records '.repeat(160) + 'End of objective.'
+  await f.command('goal', objective)
+  const history: unknown[] = [{ role: 'user', content: objective }]
+  const { call, record } = goalBench(f)
+  const step = () => {
+    history.push({ ...saveRound(f), role: 'custom' })
+    const first = f.emit('context', { messages: history }) as { messages: Entry[] }
+    const second = f.emit('context_with_system', first) as { messages: Entry[] }
+    const texts = second.messages.map(m => m.content)
+    assert.deepEqual(texts, first.messages.map(m => m.content))
+    assert.equal(texts.join(' ').split('End of objective.').length, 2)
+    assert.doesNotMatch(texts.join(' '), /private|[a-f0-9]{64}/)
+    return texts
+  }
+  record(call('read', { path: 'private.txt' }), 'private output')
+  await f.report({ summary: 'Tax totals verified', method: {
+    name: 'Compare subtotals', check: 'Invoice tax totals agree', appliesWhen: 'Same currency', outcome: 'effective'
+  } })
+  const first = step()
+  record(call('read', { path: 'second' }), 'next')
+  await f.report({ summary: 'Opened another report', remaining: ['Check April totals'], verify: 'Invoice tax totals agree' })
+  const offer = step()
+  assert.deepEqual(offer.slice(0, first.length), first)
+  assert.match(offer.slice(first.length).join(' '), /"reuse":.*same_criterion.*Compare subtotals.*Same currency/)
+  assert.match(offer.at(-1)!, /prerequisites of the suggested method/)
+  const later = step()
+  assert.deepEqual(later.slice(0, offer.length), offer)
+  assert.doesNotMatch(later.slice(offer.length).join(' '), /"reuse":|prerequisites of the suggested method/)
+})
+
+test('a matching method name on a different problem cannot settle a pending verification', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', '--once Verify regional exports')
+  const { call, record } = goalBench(f)
+  const method = { name: 'Compare tax totals', check: 'Tax agrees with the statement' }
+  record(call('read', { path: 'north' }), 'first source')
+  await f.report({ summary: 'Found first source', method: { ...method, problem: 'North tax totals', outcome: 'pending' } })
+  saveRound(f)
+  record(call('read', { path: 'south' }), 'other totals')
+  await assert.rejects(f.report({ status: 'complete', summary: 'South matches',
+    method: { ...method, problem: 'South tax totals', outcome: 'effective' } }), /Verify the pending method/)
+  assert.equal(goalNotes(f).methods.pending.problem, 'North tax totals')
+  record(call('read', { path: 'north-statement' }), 'matched')
+  await f.report({ status: 'complete', summary: 'North matches',
+    method: { ...method, problem: 'North tax totals', outcome: 'effective' } })
+  assert.equal(f.goal()?.status, 'complete')
+})
+
+test('matching the problem and current criterion outranks a newer success for another criterion', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', 'Verify export correctness and performance')
+  const { call, record } = goalBench(f)
+  const problem = 'Monthly billing export'
+  const verify = 'Tax totals agree with the source'
+  record(call('read', { path: 'invoice' }), 'correct')
+  await f.report({ summary: 'Amounts verified', method: { problem, name: 'Join invoice keys', check: verify, outcome: 'effective' } })
+  saveRound(f)
+  record(call('read', { path: 'timer' }), 'fast')
+  await f.report({ summary: 'Timings verified', method: {
+    problem, name: 'Batch rows', check: 'Export takes under two seconds', outcome: 'effective'
+  } })
+  saveRound(f)
+  record(call('read', { path: 'next-month' }), 'new records')
+  await f.report({ summary: 'Next month arrived', remaining: [problem], verify })
+  saveRound(f)
+  assert.equal(goalNotes(f).reuse.name, 'Join invoice keys')
+})
+
+test('project experience is fetched once per active run and only the best fitting method reaches a goal', async () => {
+  const method = { name: '按表头重建列映射', check: '税额合计相同', problem: '报表导出缺少税额列', appliesWhen: '使用旧版表头' }
+  let history = JSON.stringify([
+    { ...method, name: '无关的设置', problem: '认证页面样式异常' },
+    { ...method, evidence: '旧结果', key: 'private' }
+  ])
+  const queries: string[] = []
+  const f = fixture([], false, 'default', { history: async title => { queries.push(title); return history } })
+  f.emit('session_start')
+  await f.emit('agent_start')
+  assert.deepEqual(queries, [])
+  await f.command('goal', '排查华南分公司的报表导出缺少税额列，保留原有格式并核对本季度总额')
+  await f.emit('agent_start')
+  const notes = goalNotes(f)
+  assert.deepEqual(notes?.reuse, { source: 'project', basis: 'similar_problem', ...method })
+  assert.doesNotMatch(JSON.stringify(notes), /无关的设置|private|旧结果/)
+  await f.emit('agent_start')
+  assert.deepEqual(queries, ['test-goal-history'])
+  f.emit('agent_settled', { aborted: true })
+  history = '[]'
+  await f.command('goal', method.problem)
+  await f.emit('agent_start')
+  assert.equal(goalNotes(f), undefined)
+  assert.equal(queries.length, 2)
+  f.emit('agent_settled', { aborted: true })
+  history = 'invalid'
+  await f.command('goal', method.problem)
+  await f.emit('agent_start')
+  assert.equal(goalNotes(f), undefined)
+  assert.equal(f.goal()?.status, 'active')
+})
+
+test('a more recent failure on this branch prevents a project method returning on the next goal', async () => {
+  const method = { name: 'Compare mappings', problem: 'Missing invoice tax field', check: 'Invoice totals match' }
+  const f = fixture([], false, 'default', { history: async () => JSON.stringify([method]) })
+  f.emit('session_start')
+  await f.command('goal', method.problem)
+  await f.emit('agent_start')
+  assert.equal(goalNotes(f).reuse.source, 'project')
+  const { record, call } = goalBench(f)
+  record(call('read', { path: 'invoice.txt' }), 'totals differ')
+  await f.report({ summary: 'Totals still differ', method: { ...method, outcome: 'ineffective' } })
+  saveRound(f)
+  f.emit('agent_settled', { aborted: true })
+  await f.command('goal', 'Missing invoice tax field again')
+  await f.emit('agent_start')
+  assert.equal(goalNotes(f)?.reuse, undefined)
+})
+
+test('earlier verified methods without a problem label can match the old objective without exposing it', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', '--once North invoice export drops tax column')
+  const { record, call } = goalBench(f)
+  const method = { name: 'Restore column map', check: 'Tax totals agree', outcome: 'effective' }
+  record(call('read', { path: 'original' }), 'ok')
+  await f.report({ status: 'complete', summary: 'Private', method })
+  await f.command('goal', 'South invoice export drops tax column')
+  const notes = goalNotes(f)
+  assert.equal(notes?.reuse?.name, method.name)
+  assert.doesNotMatch(JSON.stringify(notes), /North|Private/)
+})
+
+test('a different goal can consult a verified method without inheriting its results or checklist', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', '--once Correct the northern invoice export')
+  const { call, record } = goalBench(f)
+  const trial = { name: 'Restore column map', check: 'Tax totals agree', problem: 'North invoice export drops tax column',
+    appliesWhen: 'Source template is version 1', outcome: 'effective' }
+  record(call('read', { path: 'secret-filename' }), 'raw ledger')
+  await f.report({ status: 'complete', summary: 'Private summary about north', method: trial })
+  assert.equal(goalNotes(f), undefined)
+  await f.command('goal', '--once South invoice export drops tax column')
+  const notes = goalNotes(f)
+  assert.equal(notes.next.kind, 'reuse')
+  assert.equal(notes.reuse.source, 'previous_goal')
+  assert.equal(notes.reuse.name, trial.name)
+  assert.equal(notes.reuse.appliesWhen, trial.appliesWhen)
+  assert.equal(notes.methods, undefined)
+  assert.equal(notes.recent, undefined)
+  assert.equal(notes.open, undefined)
+  assert.doesNotMatch(JSON.stringify(notes), /Private summary|raw ledger|secret-filename|[a-f0-9]{64}/)
+  await assert.rejects(f.report({ status: 'complete', summary: 'Assumed it worked', method: trial }), /Verify the pending method/)
+  const restored = fixture([...f.entries])
+  restored.emit('session_start')
+  assert.deepEqual(goalNotes(restored, [{ role: 'compactionSummary', content: 'Old goal omitted' }]), notes)
+  await restored.command('desktop-goal', 'edit Update the settings icon')
+  assert.equal(goalNotes(restored), undefined)
+  await restored.command('goal', 'West invoice export drops tax column')
+  assert.equal(goalNotes(restored).reuse.name, trial.name)
+  saveRound(restored)
+  assert.equal(goalNotes(restored).reuse, undefined)
+  record(call('read', { path: 'south' }), 'v2')
+  await f.report({ summary: 'Different template', method: { ...trial, outcome: 'not_applicable' },
+    remaining: ['South invoice export drops tax column'] })
+  saveRound(f)
+  assert.equal(goalNotes(f).reuse, undefined)
+  assert.equal(goalNotes(f).notApplicable.evidence, 'Different template')
+  assert.equal(goalNotes(f).methods, undefined)
+})
+
+test('only verified outcomes on the selected branch transfer, and contrary evidence retires an earlier fix', async () => {
+  const f = fixture()
+  f.emit('session_start')
+  await f.command('goal', '检查华北报表')
+  const before = [...f.entries]
+  const { call, record } = goalBench(f)
+  const problem = '华北报表导出缺少税额列'
+  const method = { name: '恢复列映射', check: '税额一致', problem }
+  record(call('read', { path: 'north' }), 'ok')
+  await f.report({ summary: '北区已核对', method: { ...method, outcome: 'effective' } })
+  saveRound(f)
+  record(call('edit', { path: 'north' }), 'updated')
+  await f.report({ summary: '等待检查', method: { ...method, name: '未验证', outcome: 'pending' } })
+  saveRound(f)
+  await f.command('goal', 'pause')
+  await f.command('goal', '华南报表导出缺少税额列')
+  assert.equal(goalNotes(f).reuse.name, method.name)
+  assert.doesNotMatch(JSON.stringify(goalNotes(f)), /未验证/)
+  const eligible = [...f.entries]
+  record(call('read', { path: 'current' }), 'different numbers')
+  await f.report({ summary: '新证据推翻原结论', method: { ...method, outcome: 'ineffective' } })
+  saveRound(f)
+  await f.command('goal', '华东报表导出缺少税额列')
+  assert.equal(goalNotes(f), undefined)
+  f.entries.splice(0, f.entries.length, ...before)
+  f.emit('session_tree')
+  await f.command('goal', '华南报表导出缺少税额列')
+  assert.equal(goalNotes(f), undefined)
+  f.entries.splice(0, f.entries.length, ...eligible)
+  f.emit('session_tree')
+  assert.equal(goalNotes(f).reuse.name, method.name)
 })
 
 test('self-reports, pre-edit checks and a repeated observation cannot verify a method', async () => {

@@ -489,17 +489,17 @@ const MarketplaceCard = memo(function MarketplaceCard({
               {contents}
             </span>
           ) : null}
-          {entry.source === 'local' || entry.source === 'official' ? null : entry.source === 'pi' ? (
+          {entry.source === 'local' ? null : entry.source === 'pi' ? (
             <span className="marketplace-card__stat" title={t('Downloads per month')}>
               <Download size={12} />
               {formatDownloads(entry.downloads ?? 0)}
             </span>
-          ) : (
+          ) : entry.stars > 0 ? (
             <span className="marketplace-card__stat" title={t('Stars')}>
               <Package size={12} />
               {entry.stars >= 1000 ? `${(entry.stars / 1000).toFixed(1)}k` : entry.stars}
             </span>
-          )}
+          ) : null}
           {updated ? (
             <span className="marketplace-card__stat" title={t('Last updated')}>
               {updated}
@@ -682,9 +682,7 @@ function MarketplaceDetailDialog({
     ...(license ? [{ label: t('License'), value: license }] : []),
     ...(entry.source === 'local'
       ? [{ label: t('Package folder'), value: entry.localPath ?? entry.install }]
-      : entry.source === 'official'
-        ? []
-        : entry.source === 'pi'
+      : entry.source === 'pi'
         ? [{ label: t('Downloads per month'), value: formatDownloads(entry.downloads ?? 0) }]
         : [
             { label: t('Stars'), value: String(entry.stars) },

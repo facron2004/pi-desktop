@@ -18,7 +18,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { app } from 'electron'
-import { findOfficialListing } from '@shared/official-catalog'
+import { findOfficialListing, officialMarketplaceEntries } from '@shared/official-catalog'
 import { isValidNpmPackageName, marketplaceEntryKeys } from '@shared/marketplace'
 import type {
   CreateResourceInput,
@@ -410,6 +410,66 @@ function hasInstalledSkillDirectory(agentDir: string, repo: string): boolean {
 }
 
 /**
+ * A plain skill collection is installed when its clone sits under the agent's
+ * skills directory. Both the bundled snapshot and the official shelf name
+ * such collections, so a curated clone (anthropics/skills, vercel-labs/…)
+ * has to be matched here too — it never appears in `settings.packages`.
+ */
+function addInstalledSkillCollectionKeys(
+  entries: readonly MarketplaceEntry[],
+  agentDir: string,
+  keys: Set<string>
+): void {
+  for (const entry of entries) {
+    if (entry.kind !== 'skill' || !/^skills:github\.com\//i.test(entry.install.trim())) continue
+    const source = /^skills:github\.com\/([^/]+)\/([^/]+)$/i.exec(entry.install.trim())
+    if (!source) continue
+    const [, owner, repo] = source
+    if (isRepoSegment(owner) && isRepoSegment(repo) && hasInstalledSkillCollection(agentDir, owner, repo)) {
+      addMarketplaceEntryKeys(keys, entry)
+    }
+  }
+}
+
+/** A collection is cloned under `<owner>__<repo>`, so two repositories both
+ *  named `skills` (mattpocock/skills, anthropics/skills) cannot collide. */
+export function skillCollectionFolder(owner: string, repo: string): string {
+  return `${owner}__${repo}`
+}
+
+function hasInstalledSkillCollection(agentDir: string, owner: string, repo: string): boolean {
+  if (hasInstalledSkillDirectory(agentDir, skillCollectionFolder(owner, repo))) return true
+  // Builds before the owner-qualified folder cloned into skills/<repo>.
+  // Accept such a clone only when its remote (if any) names this repository;
+  // otherwise two collections called `skills` would both claim it.
+  if (!hasInstalledSkillDirectory(agentDir, repo)) return false
+  const gitPath = path.join(agentDir, 'skills', repo, '.git')
+  if (!existsSync(gitPath)) return true
+  try {
+    const config = readFileSync(path.join(gitPath, 'config'), 'utf8')
+    const urls = [...config.matchAll(/^\s*url\s*=\s*(.+?)\s*$/gm)].map((match) => match[1])
+    if (urls.length === 0) return false
+    return urls.some((url) => {
+      const normalized = url
+        .trim()
+        .replace(/[?#].*$/, '')
+        .replace(/\/+$/, '')
+        .replace(/\.git$/i, '')
+      const remote = /github\.com[/:]([^/\s]+)\/([^\s/]+)$/i.exec(normalized)
+      return (
+        remote !== null &&
+        remote[1].toLowerCase() === owner.toLowerCase() &&
+        remote[2].toLowerCase() === repo.toLowerCase()
+      )
+    })
+  } catch {
+    // A git clone whose config cannot be read is not trusted to belong to
+    // either same-named repository.
+    return false
+  }
+}
+
+/**
  * Every spelling one installed package can be recognized by.
  *
  * A live catalog entry's id is its npm package name, while a bundled snapshot
@@ -482,15 +542,9 @@ export async function listInstalledMarketplaceIds(
   }
 
   // Plain skill collections have no `packages` entry; the clone itself is the
-  // only installation mark. They are part of the bundled snapshot.
-  for (const entry of MARKETPLACE_SNAPSHOT.entries) {
-    if (entry.kind !== 'skill' || !/^skills:github\.com\//i.test(entry.install.trim())) continue
-    const slash = entry.repo.indexOf('/')
-    const repo = slash >= 0 ? entry.repo.slice(slash + 1) : ''
-    if (repo && isRepoSegment(repo) && hasInstalledSkillDirectory(agentDir, repo)) {
-      addMarketplaceEntryKeys(keys, entry)
-    }
-  }
+  // only installation mark. They are named by both catalogs.
+  addInstalledSkillCollectionKeys(MARKETPLACE_SNAPSHOT.entries, agentDir, keys)
+  addInstalledSkillCollectionKeys(officialMarketplaceEntries(), agentDir, keys)
   return [...keys]
 }
 
@@ -1023,7 +1077,9 @@ function resolveManagedPackageDirectory(
     const rest = normalized.slice('skills:'.length).replace(/^\/+/, '')
     const parts = rest.split('/')
     const repo = parts[parts.length - 1]
+    const owner = parts.length > 1 ? parts[parts.length - 2] : ''
     for (const root of roots) {
+      if (owner && repo) pushWithin(root, path.join(root, 'skills', skillCollectionFolder(owner, repo)))
       if (repo) pushWithin(root, path.join(root, 'skills', repo))
       if (parts.length > 1) pushWithin(root, path.join(root, 'skills', ...parts))
     }
@@ -2582,7 +2638,9 @@ async function installSkillCollection(source: string): Promise<MarketplaceInstal
     return { ok: false, output: message }
   }
 
-  const destination = resolveSkillInstallTarget(skillsDirectory, repo)
+  // Owner-qualified so repositories that share a name (mattpocock/skills and
+  // anthropics/skills) get separate clones instead of pulling over each other.
+  const destination = resolveSkillInstallTarget(skillsDirectory, skillCollectionFolder(owner, repo))
   if (!destination) return { ok: false, output: 'Invalid skills install target.' }
 
   const result = destination.exists

@@ -521,6 +521,11 @@
   --sidebar-row-h: var(--ctl-sm);
   --sidebar-project-h: var(--ctl-md);
   --sidebar-action-slot: 60px;
+  /* A conversation row's trailing controls: the 20px stop control, the 1px gap
+     and the 24px more button. The slot keeps that width on every row, so the
+     title and the PR mark at its right edge keep one column while the stop
+     control comes and goes with the run. */
+  --sidebar-session-action-slot: 45px;
   /* The conversation list is indented under its project, and the indent is the
      project's own text column (8px padding + 20px icon + 8px gap) so a chat
      name starts where the project name does. A row's mark hangs in that indent

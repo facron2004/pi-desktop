@@ -14,6 +14,7 @@ import {
 } from '@shared/types'
 import type {
   ExtensionUiResponse,
+  GoalExperience,
   ExtensionUiRequest,
   PermissionMode,
   PiEvent,
@@ -127,6 +128,8 @@ export interface RuntimeOptions {
    * live one — the same lifecycle every other baked default has.
    */
   getAgentPresets?: (cwd: string) => AgentPreset[]
+  /** A private lookup bound to this process's working folder. */
+  getGoalMethods?: (cwd: string, sessionFile?: string) => GoalExperience[]
 }
 
 /**
@@ -245,6 +248,8 @@ export class PiRuntime extends EventEmitter {
     const subagentFile = path.join(userData, `pi-desktop-subagent-${scratchId}.mjs`)
     const swarmFile = path.join(userData, `pi-desktop-swarm-${scratchId}.mjs`)
     const permissionTitle = `pi-desktop-permissions-${scratchId}`
+    const historyTitle = !isSide && trace?.sourceAction !== 'scheduled-task' && this.options.getGoalMethods
+      ? `pi-desktop-goal-history-${scratchId}` : undefined
     const files: string[] = []
     let staticFiles: StaticExtensionFilePaths
     let revokeSideBridge: (() => void) | undefined
@@ -320,7 +325,8 @@ export class PiRuntime extends EventEmitter {
                 // opened for it.
                 trace?.sourceAction !== 'scheduled-task',
                 this.options.getSkillContext?.() ?? 'on-demand',
-                swarmFile
+                swarmFile,
+                historyTitle
               )
             ],
             [
@@ -539,6 +545,20 @@ export class PiRuntime extends EventEmitter {
               })
             }
           }
+          return
+        }
+        // Like the permission channel, this private request is answered here
+        // on Pi's own id. The extension never chooses a folder or reads the
+        // memory file, and no request reaches the renderer.
+        if (historyTitle && request.method === 'input' && request.title === historyTitle) {
+          let value = '[]'
+          try {
+            if (!this.aborting) {
+              const file = this.observed.sessionFile ?? this.status.sessionFile ?? sessionFile
+              value = JSON.stringify(this.options.getGoalMethods?.(options.cwd, file) ?? [])
+            }
+          } catch { /* Optional history must never block a goal. */ }
+          client.respondUi(request.id, { value })
           return
         }
         if (request.method === 'setStatus' && request.statusKey === permissionTitle) {

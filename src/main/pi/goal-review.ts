@@ -6,6 +6,7 @@ export const GOAL_REVIEW_HOOKS = String.raw`
     goalReviewInterval + ' rounds. In one sentence, state what is proven, the largest remaining gap and any drift. Do not infer completion from activity or invent a percentage.';
   const goalReviewHints = {
     method: methodCheckHint,
+    reuse: reuseHint,
     verify: ' An edit still needs verification against a requested outcome.',
     repair: ' A check is still failing. Test a different cause or unblock an independent requirement.',
     rethink: ' Few new checks or a repeated result. Use an independent way to validate the most important gap.',

@@ -228,7 +228,11 @@ const fixture = createServer(async (req, res) => {
       }
     } else if (userHistory.includes(goalFixture.once)) {
       const results = payload.messages.filter(message => message.role === 'tool')
-      const method = { name: 'Check the note header', check: 'The first line matches the document' }
+      const method = {
+        name: 'Check the note header', check: 'The first line matches the document',
+        problem: 'Verify the first workspace document header', appliesWhen: 'The header is plain text on line one'
+      }
+      const second = 'Verify the second workspace document header'
       if (!results.length) callTool('ui-once-source', 'read', { path: 'note.txt' })
       else if (results.length === 1) {
         callTool('ui-once-pending', 'desktop_goal_finish', {
@@ -238,10 +242,22 @@ const fixture = createServer(async (req, res) => {
         assert.equal(userHistory.split('Verify the pending method').length - 1, 1)
         assert.ok(userHistory.includes(method.check), 'The verification lost its success criterion')
         callTool('ui-once-check', 'read', { path: 'note.txt', limit: 1 })
+      } else if (results.length === 3) {
+        callTool('ui-once-proven', 'desktop_goal_finish', {
+          status: 'progress', summary: 'First header matched', method: { ...method, outcome: 'effective' }, remaining: [second]
+        })
+      } else if (results.length === 4) {
+        const line = userHistory.split('\n').find(text => text.startsWith('Goal records: '))
+        const notes = JSON.parse(line.slice('Goal records: '.length))
+        assert.equal(notes.next.kind, 'reuse')
+        assert.equal(notes.reuse.name, method.name)
+        assert.equal(notes.reuse.appliesWhen, method.appliesWhen)
+        callTool('ui-once-reuse', 'read', { path: 'old-only-result.txt', limit: 1 })
       } else {
-        assert.equal(results.length, 3, 'One-time completion requested another round')
+        assert.equal(results.length, 5, 'One-time completion requested another round')
+        assert.ok(JSON.stringify(results.at(-1).content).includes('old query result'), 'Missing second header')
         callTool('ui-once-goal', 'desktop_goal_finish', {
-          status: 'complete', summary: goalFixture.summary, method: { ...method, outcome: 'effective' }
+          status: 'complete', summary: goalFixture.summary, method: { ...method, problem: second, outcome: 'effective' }
         })
       }
     } else if (userHistory.includes(goalFixture.original)) {
@@ -3380,113 +3396,39 @@ async function checkRenderer(markerFile, nestedWorkspace, workspace, goalFixture
       'Changes|Commit or Push|Change graph',
     'The repository environment rows changed'
   )
-  // The branch lives in the Environment list during a conversation (the
-  // composer's project/branch row exists only while the chat is empty), so the
-  // pull request is a row of that list. Paint the branch and the reading in one
-  // commit: a late `refreshGit` from the rail's mount must not replace the fake
-  // branch, and the fresh reading keeps the watcher's real `gh` probe away.
-  const prReading = (state, extra = {}) => ({
-    status: 'found',
-    readAt: Date.now(),
-    pullRequest: {
-      number: 42,
-      title: 'Show the pull request a branch belongs to',
-      state,
-      isDraft: false,
-      url: 'https://github.com/example/repo/pull/42',
-      headBranch: 'main',
-      ...extra
-    }
-  })
+  // The task rail no longer carries the branch's pull request row: that reading
+  // stays in the new-chat composer chip. Paint a found reading for the branch
+  // and require the environment list to keep exactly its three rows.
   const prGit = { ...noRepoGit, isRepo: true, root: workspacePath, branch: 'main', head: 'abcdef123456' }
-  const prRow = () => railSection('Environment info')?.querySelector('.task-panel__pr')
-  const paintPullRequest = (reading, key = prKey) => store.setState({
+  store.setState({
     git: prGit,
     gitReadAt: Date.now(),
-    pullRequest: reading,
+    pullRequest: {
+      status: 'found',
+      readAt: Date.now(),
+      pullRequest: {
+        number: 42,
+        title: 'Show the pull request a branch belongs to',
+        state: 'open',
+        isDraft: false,
+        url: 'https://github.com/example/repo/pull/42',
+        headBranch: 'main'
+      }
+    },
     pullRequestReadAt: Date.now(),
-    pullRequestKey: key
+    pullRequestKey: prKey
   })
-
-  // A probe the watcher sent before this block silenced it may still be in
-  // flight, and its answer lands in the store after a painted reading — the
-  // row then follows that answer instead of the one this check wrote. Paint
-  // the reading until the row shows it: the store's contract is that the
-  // newest answer is what the row wears, and a re-painted reading is newest.
-  const paintUntil = async (reading, state, message) => {
-    const deadline = performance.now() + 15000
-    while (performance.now() < deadline) {
-      paintPullRequest(reading)
-      if (prRow()?.getAttribute('data-state') === state) return
-      await pause(100)
-    }
-    throw new Error(message)
-  }
-  const paintUntilNoRow = async (reading, message, key = prKey) => {
-    const deadline = performance.now() + 15000
-    while (performance.now() < deadline) {
-      paintPullRequest(reading, key)
-      if (!prRow()) return
-      await pause(100)
-    }
-    throw new Error(message)
-  }
-
-  await paintUntil(prReading('open'), 'open', 'The pull-request row did not appear in the environment list')
-  const openRow = prRow()
-  check(openRow?.getAttribute('data-state') === 'open', 'The pull-request row does not wear its open state')
-  check(openRow?.querySelector('.task-panel__row-label')?.textContent === 'Pull request', 'The pull-request row has no label')
-  check(openRow?.querySelector('.task-panel__pr-number')?.textContent === '#42', 'The pull-request row does not name its number')
-  // The state is the glyph's: the row paints the octicon in the state's own
-  // ink, and the word lives only in the row's accessible name — never as a
-  // second word beside the number.
-  check(openRow?.querySelector('svg.task-panel__row-icon') !== null, 'The pull-request row does not draw its state glyph')
-  check(openRow?.querySelector('.task-panel__pr-state') === null, 'The pull-request row still prints a state word')
-  check(environmentRows().length === 4, 'The pull-request row did not join the environment rows')
-
-  // `paintUntil` only returns once the row wears the new `data-state`, so each
-  // reading is checked by the glyph it repaints and by the word staying gone.
-  await paintUntil(prReading('merged'), 'merged', 'The pull-request row did not follow the reading to merged')
-  check(prRow()?.querySelector('svg.task-panel__row-icon') !== null, 'The merged pull request lost its state glyph')
-  check(prRow()?.querySelector('.task-panel__pr-state') === null, 'The merged pull request printed a state word')
-
-  await paintUntil(prReading('closed'), 'closed', 'The pull-request row did not follow the reading to closed')
-  check(prRow()?.querySelector('.task-panel__pr-state') === null, 'The closed pull request printed a state word')
-
-  // A draft is open on GitHub; it reads as a draft until it is closed.
-  await paintUntil(
-    prReading('open', { isDraft: true }),
-    'draft',
-    'The pull-request row did not read an open draft as a draft'
+  await pause(250)
+  check(
+    railSection('Environment info')?.querySelector('.task-panel__pr') === null,
+    'The environment list still paints the branch pull request row'
   )
-  check(prRow()?.getAttribute('data-state') === 'draft', 'The draft pull request does not wear its state')
-  check(prRow()?.querySelector('.task-panel__pr-state') === null, 'The draft pull request printed a state word')
-
-  // Nothing honest to print: no pull request, an unavailable probe, and a
-  // reading that belongs to another branch all paint no row.
-  await paintUntilNoRow({ status: 'none', readAt: Date.now() }, 'A branch without a pull request grew a row')
-  await paintUntilNoRow(
-    { status: 'unavailable', reason: 'gh-missing', readAt: Date.now() },
-    'An unavailable reading grew a row'
+  check(
+    environmentRows().map((row) => row.querySelector('.task-panel__row-label')?.textContent).join('|') ===
+      'Changes|Commit or Push|Change graph',
+    'The branch pull request joined the environment rows'
   )
-  await paintUntilNoRow(
-    prReading('open'),
-    'Another branch’s pull request was painted',
-    'another-branch\u0000main'
-  )
-
-  // Clearing the reading hides the row, and the watcher's action is handed
-  // back with a fresh `none` reading under the restored branch's key: the
-  // restore itself re-runs the watcher's effect, and that call must be
-  // answered by a reading rather than by a real `gh` probe of the fixture.
-  store.setState({
-    git: gitBefore,
-    pullRequest: { status: 'none', readAt: Date.now() },
-    pullRequestReadAt: Date.now(),
-    pullRequestKey: `${workspacePath}\u0000${gitBefore?.branch ?? ''}`,
-    refreshPullRequest: originalRefreshPullRequest
-  })
-  await until(() => !prRow(), 'The pull-request row stayed after its reading was gone')
+  store.setState({ git: gitBefore, refreshPullRequest: originalRefreshPullRequest })
   // The background list is the rail's original glance: this conversation's
   // agent shell work only.
   const commandRows = [

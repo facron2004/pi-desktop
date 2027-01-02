@@ -34,7 +34,7 @@ test('every page chord is in the one shortcut table', () => {
   assert.equal(translate('Open the changed files', 'zh-CN'), '打开变更文件页')
   assert.equal(translate('Open the project files', 'zh-CN'), '打开项目文件页')
   assert.equal(translate('Open the browser page', 'zh-CN'), '打开浏览器页')
-  assert.equal(translate('Open the swarm page', 'zh-CN'), '打开集群页')
+  assert.equal(translate('Open the swarm page', 'zh-CN'), '打开蜂群页')
   assert.equal(translate('Open the review page', 'zh-CN'), '打开评审页')
 })
 

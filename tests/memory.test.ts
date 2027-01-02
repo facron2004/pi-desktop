@@ -54,6 +54,8 @@ import {
   quotePromptData,
   shouldLearnFromSession
 } from '../src/main/memory/prompt'
+import { GOAL_CONTINUE_CUSTOM_TYPE, TASK_MODE_STATUS_KEY } from '../src/shared/types'
+import { verifiedGoalExperiences } from '../src/main/memory/goal-experience'
 import { extractFromSession } from '../src/main/memory/extract'
 import { MemoryService } from '../src/main/memory/service'
 import { canonicalKnownPath, getSessionPathCacheStats } from '../src/main/pi/session-file'
@@ -1276,6 +1278,106 @@ test('extractFromSession merges parsed memories with cwd and source metadata', a
   assert.equal(globalEntry.projectPath, undefined)
   assert.equal(globalEntry.source, sessionFile)
   assert.equal(readdirSync(store.rolloutDir).length, 1)
+})
+
+test('a selected goal teaches a scoped, deletable method without a second model call or a copied verdict', async (t) => {
+  const dir = tempDir(t, 'goal-experience')
+  const root = path.join(dir, 'sessions')
+  mkdirSync(root)
+  const previousRoot = process.env.PI_CODING_AGENT_SESSION_DIR
+  process.env.PI_CODING_AGENT_SESSION_DIR = root
+  t.after(() => {
+    if (previousRoot === undefined) delete process.env.PI_CODING_AGENT_SESSION_DIR
+    else process.env.PI_CODING_AGENT_SESSION_DIR = previousRoot
+  })
+  const file = path.join(root, 'goal.jsonl')
+  writeSessionFile(file, alphaCwd, 'goal')
+  const method = {
+    name: 'Compare tax maps', problem: 'Invoice export drops tax',
+    appliesWhen: 'Tax branch enabled', check: 'Compare tax totals by region'
+  }
+  const successful = { ...method, key: 'a'.repeat(64), evidence: 'private output', tool: 'bash' }
+  const append = (item: object) => appendFileSync(file, JSON.stringify({
+    timestamp: new Date().toISOString(), type: 'custom', parentId: 'goal-m1',
+    customType: TASK_MODE_STATUS_KEY, ...item
+  }) + '\n')
+  const checkpoint = (effective: unknown[]) => ({ mode: 'default', goal: {
+    text: 'Private source objective', status: 'complete',
+    work: { version: 1, methods: { effective, pending: { name: 'unfinished' } } }
+  } })
+  append({ id: 'sibling', data: checkpoint([{ ...successful, name: 'Wrong branch' }]) })
+  append({ id: 'current', data: checkpoint([
+    successful, { ...successful, name: 'unsafe', check: 'sk-abcdefghijklmnopqrst' },
+    { ...method, name: 'No evidence' }
+  ]) })
+  const storeRoot = path.join(dir, 'memories')
+  const store = new MemoryStore(storeRoot)
+  const options = { cwd: alphaCwd, deps: { run: async () => assert.fail('short goal launched a model') } }
+  const result = await extractFromSession(store, file, options)
+  assert.equal(result.added, 1, result.skipped)
+  assert.equal((await extractFromSession(store, file, options)).added, 0)
+  const settings = {} as AppSettings
+  const reopened = new MemoryStore(storeRoot)
+  const service = new MemoryService(reopened, () => settings)
+  t.after(() => service.dispose())
+  assert.deepEqual(service.goalMethodsFor(alphaCwdAlt), [method])
+  assert.deepEqual(service.goalMethodsFor(alphaCwd, file), [])
+  assert.deepEqual(service.goalMethodsFor(betaCwd), [])
+  assert.doesNotMatch(service.promptFor(alphaCwd), /Compare tax maps/)
+  const entries = reopened.readEntries()
+  assert.equal(entries.length, 1)
+  assert.doesNotMatch(JSON.stringify(entries), /private output|Private source|aaaaaaa|Wrong branch|unfinished|sk-/)
+  entries[0].goalMethod!.name = 'mutated'
+  assert.deepEqual(service.goalMethodsFor(alphaCwd), [method])
+  settings.memoriesEnabled = false
+  assert.deepEqual(service.goalMethodsFor(alphaCwd), [])
+  settings.memoriesEnabled = true
+  // A later checkpoint in the same session withdraws its previous verdict.
+  const revoked = checkpoint([])
+  Object.assign(revoked.goal.work.methods, { ineffective: [{ ...successful, evidence: 'tax mismatch' }] })
+  append({ id: 'revoked', parentId: 'current', data: revoked })
+  await extractFromSession(reopened, file, { ...options, shouldCommit: () => false })
+  assert.deepEqual(service.goalMethodsFor(alphaCwd), [method])
+  await extractFromSession(reopened, file, options)
+  assert.deepEqual(service.goalMethodsFor(alphaCwd), [])
+  append({ id: 'corrected', parentId: 'revoked', data: checkpoint([successful]) })
+  assert.equal((await extractFromSession(reopened, file, options)).added, 1)
+  await reopened.remove(reopened.readEntries()[0].id)
+  assert.deepEqual(service.goalMethodsFor(alphaCwd), [])
+  append({ id: 'long', parentId: 'corrected', type: 'message', customType: undefined,
+    message: { role: 'user', content: 'Additional notes for the extraction pass. '.repeat(12) } })
+  const failed = await extractFromSession(reopened, file, {
+    cwd: alphaCwd, deps: { userDataDir: dir, run: async () => ({ code: 1, stdout: 'invalid', stderr: 'offline' }) }
+  })
+  assert.equal(failed.error, 'offline')
+  assert.equal(failed.added, 1)
+  assert.equal(failed.marked, undefined)
+  assert.deepEqual(service.goalMethodsFor(alphaCwd), [method])
+  await reopened.remove(reopened.readEntries()[0].id)
+  append({ id: 'external', parentId: 'long', customType: EXTERNAL_CONTEXT_ENTRY, data: {} })
+  const blocked = await extractFromSession(reopened, file, options)
+  assert.equal(blocked.skipped, 'External-context conversation')
+  assert.deepEqual(service.goalMethodsFor(alphaCwd), [])
+})
+
+test('goal learning uses final round verdicts and drops cleared or superseded methods', () => {
+  const method = { name: 'Use the map', check: 'Tax totals match' }
+  const saved = { ...method, evidence: 'matched' }
+  const checkpoint = (text: string) => ({
+    type: 'custom', customType: TASK_MODE_STATUS_KEY, data: { goal: {
+      text, work: { version: 1, methods: { effective: [saved] } }
+    } }
+  })
+  const first = checkpoint('First')
+  const next = checkpoint('Next')
+  const failed = {
+    type: 'custom_message', customType: GOAL_CONTINUE_CUSTOM_TYPE, display: false,
+    details: { goalRound: { version: 1, methods: { ineffective: [{ ...saved, name: 'USE THE MAP!', evidence: 'failed' }] } } }
+  }
+  assert.deepEqual(verifiedGoalExperiences([first, next]), [method])
+  assert.deepEqual(verifiedGoalExperiences([first, next, failed]), [])
+  assert.deepEqual(verifiedGoalExperiences([first, { ...first, data: {} }]), [])
+  assert.deepEqual(verifiedGoalExperiences([first, { ...failed, display: true }]), [method])
 })
 
 test('extractFromSession scopes a model-labeled global fact to its project without explicit user evidence', async (t) => {

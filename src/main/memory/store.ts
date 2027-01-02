@@ -13,6 +13,7 @@ import path from 'node:path'
 import type { MemoryEntry, MemoryKind, MemoryScope, MemoryState } from '@shared/types'
 import { canonicalChildPath, canonicalSessionFile } from '../pi/session-file'
 import { properLockfile } from '../proper-lockfile'
+import { goalExperienceText, readGoalExperience } from './goal-experience'
 import { redactSecrets } from './redact'
 
 export const MAX_ENTRIES = 300
@@ -139,6 +140,7 @@ interface RevisionLogEntry {
 }
 
 export interface MemoryCandidate {
+  goalMethod?: MemoryEntry['goalMethod']
   scope: MemoryScope
   kind: MemoryKind
   text: string
@@ -276,7 +278,7 @@ function memoryFileVersion(file: string): string | undefined {
 }
 
 function cloneEntries(entries: MemoryEntry[]): MemoryEntry[] {
-  return entries.map((entry) => ({ ...entry }))
+  return entries.map(entry => entry.goalMethod ? { ...entry, goalMethod: { ...entry.goalMethod } } : { ...entry })
 }
 
 function cloneLedger(ledger: MemoryLedgerFile): MemoryLedgerFile {
@@ -364,7 +366,9 @@ function similarText(a: string, b: string): boolean {
 }
 
 function sanitizeCandidate(candidate: MemoryCandidate): MemoryCandidate | null {
-  const text = redactSecrets(String(candidate.text ?? ''))
+  const method = readGoalExperience(candidate.goalMethod)
+  if (candidate.goalMethod && (!method || candidate.scope !== 'project')) return null
+  const text = redactSecrets(method ? goalExperienceText(method) : String(candidate.text ?? ''))
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, MAX_ENTRY_CHARS)
@@ -383,7 +387,8 @@ function sanitizeCandidate(candidate: MemoryCandidate): MemoryCandidate | null {
       scope === 'project'
         ? candidate.projectName || projectNameOf(candidate.projectPath)
         : undefined,
-    source: candidate.source
+    source: candidate.source,
+    ...(method ? { goalMethod: method } : {})
   }
 }
 
@@ -427,6 +432,9 @@ export function renderMemorySummary(
     candidate.length <= maxChars && Buffer.byteLength(candidate, 'utf8') <= maxBytes
   const wantedProject = memoryPathKey(options.cwd)
   const relevant = entries.filter((entry) => {
+    // Goal Mode retrieves a single matching method separately. Do not
+    // advertise the whole list in every conversation's system prompt.
+    if (options.cwd && entry.goalMethod) return false
     if (entry.scope === 'global') return true
     if (!options.cwd) return true
     return memoryPathKey(entry.projectPath) === wantedProject
@@ -594,10 +602,12 @@ export class MemoryStore {
               (entry.createdAt === undefined || (typeof entry.createdAt === 'number' && Number.isFinite(entry.createdAt))) &&
               (entry.updatedAt === undefined || (typeof entry.updatedAt === 'number' && Number.isFinite(entry.updatedAt)))
           )
-          .map((entry) => ({
-            ...entry,
-            text: redactSecrets(entry.text).slice(0, MAX_ENTRY_CHARS)
-          }))
+          .flatMap((entry) => {
+            const method = readGoalExperience(entry.goalMethod)
+            if (entry.goalMethod && (!method || entry.scope !== 'project')) return []
+            return [{ ...entry, ...(method ? { goalMethod: method } : {}),
+              text: redactSecrets(entry.text).slice(0, MAX_ENTRY_CHARS) }]
+          })
     const afterReadVersion = memoryFileVersion(this.entriesFile)
     if (version !== undefined && version === afterReadVersion) {
       this.entriesCache = cloneEntries(entries)
@@ -623,13 +633,23 @@ export class MemoryStore {
     return this.withLock(() => this.mergeUnlocked(candidates))
   }
 
-  private mergeUnlocked(candidates: MemoryCandidate[], entries = this.readEntries(true)): MergeResult {
+  private mergeUnlocked(candidates: MemoryCandidate[], entries = this.readEntries(true), refreshSource?: string): MergeResult {
     const now = Date.now()
     const newIds = new Set<string>()
     // An extraction that finds nothing durable leaves the list exactly as it is:
     // rewriting it would rewrite the entries file and its summary (each through a
     // temporary file and a rename) for no change, and that is the common turn.
     let changed = false
+    if (refreshSource) {
+      // A complete branch snapshot replaces just the methods attributed to
+      // this file. Keep matching IDs stable and other conversations intact.
+      const source = memoryPathKey(refreshSource)
+      const current = new Set(candidates.filter(c => c.goalMethod).map(c => JSON.stringify(c.goalMethod)))
+      const before = entries.length
+      entries = entries.filter(entry => !entry.goalMethod || memoryPathKey(entry.source) !== source ||
+        current.has(JSON.stringify(entry.goalMethod)))
+      changed = entries.length !== before
+    }
     for (const raw of candidates) {
       const candidate = sanitizeCandidate(raw)
       if (!candidate) continue
@@ -639,7 +659,9 @@ export class MemoryStore {
           entry.scope === candidate.scope &&
           entry.kind === candidate.kind &&
           memoryPathKey(entry.projectPath) === projectKey &&
-          similarText(entry.text, candidate.text)
+          (entry.goalMethod || candidate.goalMethod
+            ? JSON.stringify(entry.goalMethod) === JSON.stringify(candidate.goalMethod)
+            : similarText(entry.text, candidate.text))
       )
       if (existing) {
         existing.updatedAt = now
@@ -653,6 +675,7 @@ export class MemoryStore {
         scope: candidate.scope,
         kind: candidate.kind,
         text: candidate.text,
+        ...(candidate.goalMethod ? { goalMethod: candidate.goalMethod } : {}),
         projectPath: candidate.projectPath,
         projectName: candidate.projectName,
         source: candidate.source,
@@ -1222,7 +1245,7 @@ export class MemoryStore {
 
   async commitExtraction(
     sessionFile: string,
-    payload: { cwd?: string; candidates: MemoryCandidate[]; raw?: string },
+    payload: { cwd?: string; candidates: MemoryCandidate[]; raw?: string; refreshGoalMethods?: boolean },
     expectedGeneration: number,
     shouldCommit?: () => boolean,
     mark?: { stats: MemorySessionRevision }
@@ -1233,7 +1256,7 @@ export class MemoryStore {
       // 205 KB record. The generation check reads its own small file, so the
       // common settled turn reads and writes no record at all — the mark lands
       // in the journal and the next real write folds it in.
-      if (mark && payload.candidates.length === 0) {
+      if (mark && payload.candidates.length === 0 && !payload.refreshGoalMethods) {
         if (this.generation(true) !== expectedGeneration) return null
         if (shouldCommit && !shouldCommit()) return null
         await this.writeRolloutSummaryUnlocked(sessionFile, payload)
@@ -1247,7 +1270,7 @@ export class MemoryStore {
       if (this.generation(true) !== expectedGeneration || (shouldCommit && !shouldCommit())) return null
       const entries = this.readEntries(true)
       await this.writeRolloutSummaryUnlocked(sessionFile, payload)
-      const result = await this.mergeUnlocked(payload.candidates, entries)
+      const result = this.mergeUnlocked(payload.candidates, entries, payload.refreshGoalMethods ? sessionFile : undefined)
       if (!mark) return result
       // The revision is one line in the journal, not a rewrite of the 205 KB
       // record: the record is written by the fold (a clear, a forget, or the

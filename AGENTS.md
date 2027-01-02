@@ -2241,6 +2241,18 @@ mark sits concentric with the project icon above it. Never put the mark in front
 of the title as a flex child: that is how one running conversation shifts every
 other row's title out of alignment.
 
+**A running conversation's stop control does not move its row either.** The
+trailing controls of a conversation row share one fixed slot
+(`--sidebar-session-action-slot`, 45px: the 20px stop control, its 1px gap and
+the 24px more button), reserved on idle rows too. The stop control appears only
+while a run is live; without the reservation the title shortened and the
+pull-request mark at its right edge stepped 21px left the moment a run started,
+so one row's PR icon sat out of the column the others shared. Touch surfaces
+widen the two controls to 26px and 30px and the slot to 57px. `Stopping…` and
+`Deleting…` still name their wait in that slot and may grow it while the word is
+on screen. `tests/pull-request.test.ts` holds the token, the slot and the touch
+override.
+
 **The “matrix” is a pixel grid, not falling characters.** The sidebar mark's
 matrix variant is a 5×5 grid of 2px pixels with 1px gaps — 14px square, filling
 the same reserved slot as the dot and spinner. Every pixel is the **accent ink**,
@@ -4487,6 +4499,17 @@ images and GitHub avatars, headings reduced to body size, the full text one
 click away on npm. Never invent a reading: a failed counter prints no weekly
 number, and a failed registry answer keeps the catalog's facts with a Retry.
 
+**The curated shelf is a short list of established projects.** The upstream
+rows in `src/shared/official-catalog.ts` each carry a GitHub star/fork snapshot
+taken on 2027-01-01 and must clear `MIN_CURATED_STARS` (100) — a freshly
+published 0-star repository is not a curated pick. The list is ordered by
+stars, the card meta line and the details sheet print the snapshot (locals
+carry no star/fork reading and print neither), and `updatedAt` is the
+repository's last push rather than the snapshot date. `tests/official-catalog.test.ts`
+holds the floor, the order, the pinned numbers, the date and the card/sheet
+visibility rules. Upstream entries that cannot clear the floor belong on a
+watch list, not this shelf.
+
 **The packages in `plugins/` are a shelf of their own.** They are ordinary Pi
 packages (`package.json` with a `pi` manifest), published to GitHub Packages
 (`npm.pkg.github.com`) as `@facron2004/pi-*`; this build also ships a copy so the shelf works
@@ -4716,8 +4739,9 @@ scope, timeout, environment/header **key names**, sanitized command/URL, and
 the capabilities cached in Pi's `mcp-cache.json` beside the user `mcp.json`:
 tool, resource and prompt counts, the first tool names/descriptions, `cachedAt`
 and `discoveryFailed`. Package metadata is resolved from the user agent store
-(`npm/node_modules`, `git/<host>/<owner>/<repo>`, `skills/<repo>`) and the
-project's `.pi` store; reads are bounded (manifest 512 KB, `SKILL.md` 64 KB,
+(`npm/node_modules`, `git/<host>/<owner>/<repo>`, `skills/<owner>__<repo>`, with
+legacy `skills/<repo>` clones still accepted) and the project's `.pi` store;
+reads are bounded (manifest 512 KB, `SKILL.md` 64 KB,
 cache 4 MB; 30 skills, 20 extensions, 40 tool names per resource) and never
 expose a credential value. `tests/marketplace.test.ts`, `tests/mcp.test.ts`
 and `tests/resource-details.test.ts` hold the reading and the sheet.
@@ -5955,11 +5979,10 @@ menu's changed-file badge is `git.files`, the status the app already holds, and
 `bare`). `readBranches` is therefore one process on a repository's first open
 (`for-each-ref`) and none on a re-open; `scripts/perf/branch-menu.mjs` holds it.
 
-**A branch's pull request follows the branch, read through `gh`.** In a
-conversation it is a row of the task rail's Environment info list
-(`.task-panel__pr`), where the branch is the section's subtitle; a new chat has
-no rail items yet, so its composer's branch row carries the same reading as a
-chip after `BranchMenu`. `PullRequestWatcher` is mounted by the composer
+**A branch's pull request follows the branch, read through `gh`.** A new chat's
+composer branch row carries it as a chip after `BranchMenu`; the task rail's
+Environment info list deliberately does not carry it (a retired row whose
+`useVisiblePullRequest()` the panel no longer calls). `PullRequestWatcher` is mounted by the composer
 outside the new-chat-only branch row, and asks `git:pullRequest` when it
 mounts, when the project or branch changes, when a run settles, when a
 background conversation of the same project settles after touching the tree,
@@ -6658,7 +6681,38 @@ different green check cannot pass it. Never project the key or raw tool
 results. A permission refusal leaves the trial undecided. On recovery,
 keep the method history even after the stall clears, and omit previously
 disproved proposals. A fresh verification may revise an earlier verdict.
-Keep historical records scoped to this objective and branch.
+Keep verdicts and progress scoped to this objective and branch. When the
+full long objective remains in the prompt, project each new verdict at
+the continuation that recorded it. Preserve the earlier prefix and leave
+the saved reminders unchanged. Keep the original check binding for both
+outcomes. A proven use with another criterion remains eligible.
+
+**Reassess previous successes on the current case.**
+`src/main/pi/goal-reuse.ts` compares the current failure, priority task or
+leading gap with verified methods on this branch. Prefer a matching
+operation and failure category over a text match. A shared tool, a generic
+success criterion or an error category alone does not justify a suggestion.
+The existing continuation asks for a check of the prerequisites and a
+fresh verification. Keep the selection scoped to its checkpoint. Suppress
+repeated suggestions on the same problem. With fresh evidence,
+`not_applicable` records a local mismatch and leaves the old verdict
+intact. Reusing a method on a new failure with `recheck` binds it to the
+new operation. Never replay an operation from history.
+
+**Carry methods across objectives.** Rebuild the last twelve verified
+methods from preceding goals on the selected branch. When a goal run
+starts, the private input request in `PiRuntime` also returns up to twelve
+methods learned from other conversations in the same project. Reply on
+Pi's request id. Only the main process chooses the project and reads the
+memory store. A prewarmed process must see the current settings and entries.
+Keep the ordinary memory prompt free of this list.
+
+Match the opening objective as well as later concrete gaps. For equal
+matches prefer this goal, then its branch, then the project. Only project
+the selected method, its criterion, problem and prerequisites. The old
+result, checklist and private operation key stay behind. A newer failure
+of that method on the branch overrides a project suggestion. The current
+case still needs its own evidence.
 
 **The goal remembers its own branch.** `src/main/pi/goal-memory.ts` keeps
 the four latest distinct results, open issues, unresolved checks and the

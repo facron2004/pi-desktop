@@ -1005,6 +1005,8 @@ async function initCoreServicesAndStandby(): Promise<CoreServices | null> {
     // after this options object; the closure reads the endpoint when a process
     // starts, and the window (the only thing that starts one) is created after.
     getScheduleBridge: () => scheduledTaskBridgeEndpoint,
+    getGoalMethods: (cwd: string, sessionFile?: string) =>
+      isProjectlessPath(cwd, app.getPath('userData'), appDataDir()) ? [] : mem.goalMethodsFor(cwd, sessionFile),
     getImageOutputDir: () => settingsStore.get().imageOutputDir ?? '',
     // Read when a process is built, and only applied to a session Pi has never
     // written — a conversation already under way keeps the mode it stored.

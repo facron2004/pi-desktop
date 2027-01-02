@@ -67,10 +67,14 @@ The page lists two kinds of card, and nothing else:
 - **Official** — the packages in [`plugins/`](../plugins). Each one ships its
   own icon, an English description and a Chinese annotation (`pi.annotation`).
 - **Curated** — a short list in `src/shared/official-catalog.ts`. These are
-  upstream plugins and skills we selected. The description, Chinese annotation
-  and icon are written here; the install source is still the upstream package
-  (`npm:`, `git:github.com/…` or `skills:github.com/…`). The renderer sends only
-  the `official:` id, and `installMarketplaceEntry` looks that id up.
+  upstream plugins and skills we selected. Every row is an established,
+  installable project: its GitHub repository clears the `MIN_CURATED_STARS`
+  floor (100 stars), the list is ordered by stars, and the star/fork readings
+  are a snapshot from 2027-01-01 rather than a live count. The description,
+  Chinese annotation and icon are written here; the install source is still the
+  upstream package (`npm:`, `git:github.com/…` or `skills:github.com/…`). The
+  renderer sends only the `official:` id, and `installMarketplaceEntry` looks
+  that id up.
 
 Search, the type tabs and the category chips run on that list. There is no
 network catalog and no **加载更多 / Load more**. Refresh re-reads the shipped
@@ -87,14 +91,18 @@ index.
 The bundled `marketplace-data.ts` snapshot and the GitHub topic search in
 `src/main/marketplace.ts` remain for the install paths, the package manager and
 their tests. The page does not read them. A curated card shows the note and
-icon written here, not a download count or a star count.
+icon written here plus the GitHub star snapshot; a shipped package links its
+own repository but carries no GitHub star/fork reading, so it shows neither a
+download nor a star count.
 
 ## What a card shows
 
 A shipped package and a curated package both wear the icon that ships with this
 build. The card line is the Chinese annotation when the UI is Chinese, and the
-English description otherwise. A curated sheet shows the note written in
-`official-catalog.ts` and does not ask npm for a README. A shipped package may
+English description otherwise. The card meta line carries the GitHub star
+snapshot on a curated card (e.g. 4.2k), and the details sheet prints both Stars
+and Forks. A curated sheet shows the note written in `official-catalog.ts` and
+does not ask npm for a README. A shipped package may
 still ask `marketplace:piPackageDetails` when its sheet opens, because its
 folder does not carry the registry's version and weekly count:
 
@@ -159,19 +167,22 @@ only thing that turns it into a command:
   without an npm release
 - `skills:github.com/<owner>/<repo>` — a plain skill collection (no
   `package.json` `pi` manifest, e.g. `badlogic/pi-skills`). It is cloned with
-  `--depth 1` into `$PI_CODING_AGENT_DIR/skills/<repo>` (default
-  `~/.pi/agent/skills/<repo>`), or pulled with `--ff-only` when it is already
-  there.
+  `--depth 1` into `$PI_CODING_AGENT_DIR/skills/<owner>__<repo>` (default
+  `~/.pi/agent/skills/<owner>__<repo>`), or pulled with `--ff-only` when it is
+  already there. Owner-qualifying keeps two repositories named `skills`
+  (`mattpocock/skills`, `anthropics/skills`) from pulling over each other.
+  Legacy `skills/<repo>` clones are still recognized as installed; a clone
+  whose `.git/config` names a different remote belongs only to that remote.
 
 The renderer sends only a package name: `marketplace:installNpm` validates it
 against npm's own alphabet (optionally behind one `@scope/`) before spawning
 anything, so a catalog page cannot become an arbitrary command.
 
-The git and skills shapes still exist in the main process for the entries of the
-bundled snapshot (`marketplace:install` looks an id up in that snapshot rather
-than trusting a source string from the renderer) and for the **创建** dialog's
-GitHub-repository door (`installGitRepository`). The catalog page itself only
-ever produces `npm:` installs, because that is what it lists.
+The git and skills shapes are resolved in the main process for the `official:`
+id the renderer sends (`marketplace:install` looks it up in
+`official-catalog.ts`), for the entries of the bundled snapshot, and for the
+**创建** dialog's GitHub-repository door (`installGitRepository`). The renderer
+never sends a source string for a catalog card to run.
 
 ## The local shelf
 

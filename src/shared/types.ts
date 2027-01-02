@@ -1588,6 +1588,14 @@ export type MemoryKind = 'preference' | 'knowledge' | 'failure' | 'environment'
 /** Global memories apply everywhere; project memories apply to one working folder. */
 export type MemoryScope = 'global' | 'project'
 
+/** A project-scoped suggestion for Goal Mode, without the prior result. */
+export interface GoalExperience {
+  name: string
+  check: string
+  problem?: string
+  appliesWhen?: string
+}
+
 export interface MemoryEntry {
   id: string
   scope: MemoryScope
@@ -1597,6 +1605,7 @@ export interface MemoryEntry {
   /** Working folder for a project memory. Undefined for a global memory. */
   projectPath?: string
   projectName?: string
+  goalMethod?: GoalExperience
   /** Session file this entry was learned from. */
   source?: string
   createdAt: number

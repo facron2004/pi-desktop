@@ -87,6 +87,28 @@ records the revision so it is not repeated. On startup the service also offers t
 unprocessed conversations to the same queue, so a fresh profile can build
 initial memory without a manual step.
 
+## Verified methods in Goal Mode
+
+A goal can use previous successes on its own branch immediately. Cross-chat
+reuse follows the memory lifecycle above. During extraction, the main process
+reads the last checkpoint of each goal on the selected branch through the same
+verified session handle. Up to six methods with evidence per conversation
+become project knowledge. A later complete snapshot can withdraw an earlier
+verdict. A short goal needs no extra model call. If extraction of general
+notes fails, verified methods can still be saved while the error remains
+retryable.
+
+Each entry has readable text and a `goalMethod` containing the approach,
+acceptance criterion and optional problem and prerequisites. Progress,
+raw tool results and operation keys stay out of this record. The existing
+Settings controls list, delete and clear these entries.
+
+At the start of a goal run, Pi Desktop checks `memoriesEnabled` and supplies
+up to twelve methods from other conversations in the same working folder.
+The extension selects a single relevant suggestion and asks for a fresh
+check. The general system prompt omits these entries. Other projects,
+side chats and scheduled tasks do not receive the lookup.
+
 ## Privacy and trust boundaries
 
 - Extracted entries are data, not instructions. The injected block says so

@@ -3,6 +3,7 @@ import { statSync } from 'node:fs'
 import {
   isSideSessionKey,
   type AppSettings,
+  type GoalExperience,
   type MemoryGenerateOptions,
   type MemoryGenerateResult,
   type MemoryState,
@@ -14,7 +15,7 @@ import { canonicalKnownPath, canonicalSessionFile } from '../pi/session-file'
 import { getSessionMeta, listSessions, openSessionFile } from '../sessions'
 import { extractFromSession, type ExtractionDeps, type ExtractionOutcome } from './extract'
 import { quotePromptData } from './prompt'
-import { sanitizeMemoryError, type MemorySessionRecord, type MemorySessionRevision, type MemoryStore } from './store'
+import { memoryPathKey, sanitizeMemoryError, type MemorySessionRecord, type MemorySessionRevision, type MemoryStore } from './store'
 
 const DEFAULT_SETTLE_DELAY_MS = 20_000
 /** How many listed conversations are filtered between two yields. */
@@ -329,7 +330,7 @@ export class MemoryService extends EventEmitter {
           }
           if (error) {
             this.lastError = error
-            return { ok: false, added: 0, error }
+            return { ok: false, added: outcome.added, error }
           }
           this.lastError = undefined
           return {
@@ -530,6 +531,22 @@ export class MemoryService extends EventEmitter {
       return { ok: true, added: 0, skipped: skipped ?? 'No durable memories found' }
     }
     return { ok: true, added, ...(skipped ? { skipped } : {}) }
+  }
+
+  /** Keep this session's other branches out of suggestions. Its selected
+   * branch already supplies its own history directly from Pi. */
+  goalMethodsFor(cwd: string, sessionFile?: string): GoalExperience[] {
+    if (this.disposed || !cwd || this.getSettings().memoriesEnabled === false) return []
+    const project = memoryPathKey(cwd)
+    const own = memoryPathKey(sessionFile)
+    const result: GoalExperience[] = []
+    for (const entry of this.store.readEntries()) {
+      if (entry.scope !== 'project' || !entry.goalMethod || memoryPathKey(entry.projectPath) !== project) continue
+      if (own && memoryPathKey(entry.source) === own) continue
+      result.push(entry.goalMethod)
+      if (result.length === 12) break
+    }
+    return result
   }
 
   /** The memory block appended to a new Pi process, or an empty string. */

@@ -270,14 +270,12 @@ test('the chip sits beside the branch and opens the pull request it names', () =
   assert.ok(watcherAt >= 0, 'the composer does not mount the pull-request watcher')
   assert.ok(dialogueRowAt >= 0, 'the composer has no new-chat-only branch row')
   assert.ok(watcherAt < dialogueRowAt, 'the watcher sits inside the new-chat-only row')
-  // The active conversation's surface is the Environment list, where the
-  // branch itself lives; the row is the same reading.
+  // The task rail's Environment list does not carry the branch's pull request:
+  // the reading lives only in the composer's branch row.
   const panel = read('src', 'renderer', 'src', 'components', 'TaskPanel.tsx')
-  assert.match(panel, /className="task-panel__row task-panel__pr"/)
-  assert.match(panel, /useVisiblePullRequest\(\)/)
-  assert.match(panel, /pullRequestStateLabel\(pullRequestState, t\)/)
-  assert.match(panel, /window\.pi\.shell\.openExternal\(pullRequest\.url\)/)
-  assert.match(panel, /<PullRequestStateGlyph/)
+  assert.doesNotMatch(panel, /useVisiblePullRequest\(/)
+  assert.doesNotMatch(panel, /pullRequestStateLabel\(pullRequestState, t\)/)
+  assert.doesNotMatch(panel, /const branchPr =/)
 })
 
 test('the store probes on a settled run and when the branch changes, and drops a stale reading', () => {
@@ -539,8 +537,8 @@ test('the state words are translated, and the chip has its own stylesheet hooks'
   assert.doesNotMatch(css, /\.pr-chip__number\b/)
   // The welcome row never renders the chip; its selectors would be dead.
   assert.doesNotMatch(css, /\.welcome__top-selectors \.pr-chip/)
-  // The rail row wears the same state ink on its glyph, with the number on the
-  // right; its state word is gone, so its rule is gone too.
+  // The rail's created-PR rows keep their state ink and number rules. The
+  // branch PR row retired from the rail, and its selectors stay gone.
   const panelCss = read('src', 'renderer', 'src', 'styles', 'task-panel.css')
   assert.match(panelCss, /\.task-panel__pr\[data-state='open'\] \.task-panel__row-icon \{\s*color: var\(--pr-open\);/)
   assert.match(panelCss, /\.task-panel__pr\[data-state='merged'\] \.task-panel__row-icon \{\s*color: var\(--pr-merged\);/)
@@ -796,6 +794,28 @@ test('the sidebar mark and the card are wired, and the store reads per folder', 
   assert.match(types, /export interface GitPullRequestUrlReading/)
   assert.match(types, /pullRequestsByUrl\(urls: string\[\]\): Promise<GitPullRequestUrlReading\[\]>/)
   assert.match(types, /additions\?: number/)
+})
+
+test('a running row keeps its pull-request mark in the same column as an idle one', () => {
+  const css = read('src', 'renderer', 'src', 'styles', 'global.css')
+  const tokens = read('src', 'renderer', 'src', 'styles', 'tokens.css')
+  // The stop control is only present while a run is live, but its room is not:
+  // a running row and an idle one must end their title and PR mark on the same
+  // column. The slot is the 20px stop control, the 1px gap and the 24px more
+  // button, reserved on every row.
+  assert.match(tokens, /--sidebar-session-action-slot: 45px;/)
+  assert.match(css, /\.session-item__stop \{[^}]*width: 20px;/)
+  assert.match(css, /\.session-item__more \{[^}]*width: 24px;/)
+  const actions = /\.session-item__actions \{([^}]*)\}/.exec(css)?.[1]
+  assert.ok(actions, 'the conversation action slot has no rule')
+  assert.match(actions, /min-width: var\(--sidebar-session-action-slot\);/)
+  assert.match(actions, /justify-content: flex-end;/)
+  // Touch surfaces enlarge both controls; the slot follows them so the row
+  // still keeps one column there (26px + 1px + 30px = 57px).
+  assert.match(
+    css,
+    /@media \(hover: none\) \{[\s\S]*?\.session-item__actions \{[^}]*min-width: 57px;/
+  )
 })
 
 test('only the conversation that opened a pull request carries its mark', () => {
