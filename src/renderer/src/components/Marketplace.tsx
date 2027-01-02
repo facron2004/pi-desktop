@@ -18,6 +18,7 @@ import {
   Settings2,
   ShieldAlert,
   Sparkles,
+  Star,
   X
 } from 'lucide-react'
 import type { AppLanguage } from '@shared/types'
@@ -496,7 +497,7 @@ const MarketplaceCard = memo(function MarketplaceCard({
             </span>
           ) : entry.stars > 0 ? (
             <span className="marketplace-card__stat" title={t('Stars')}>
-              <Package size={12} />
+              <Star size={12} />
               {entry.stars >= 1000 ? `${(entry.stars / 1000).toFixed(1)}k` : entry.stars}
             </span>
           ) : null}
