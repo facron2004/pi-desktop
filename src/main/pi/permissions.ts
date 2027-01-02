@@ -411,7 +411,7 @@ export function permissionExtension(
     }
     // Worker calls use child approvals. Keep swarm_integrate OUT of this
     // exemption: its check commands and main update require normal approval.
-    for (const name of ['swarm_spawn', 'swarm_task', 'swarm_collect', 'swarm_message', 'swarm_status', 'swarm_disband']) {
+    for (const name of ['swarm_spawn', 'swarm_task', 'swarm_collect', 'swarm_message', 'swarm_status', 'swarm_revert', 'swarm_disband']) {
       if (swarmExtensionPath) ownedTools[name] = swarmExtensionPath
     }
     // Switches the user turned on deliberately. `computer` is only offered after
@@ -558,15 +558,19 @@ export function parseToolApproval(message?: string): ToolApproval | undefined {
   try {
     const value: unknown = JSON.parse(message ?? '')
     if (!value || typeof value !== 'object') return
-    const { toolName, input, toolSource, cwd } = value as Record<string, unknown>
+    const { toolName, input, toolSource, cwd, workerName } = value as Record<string, unknown>
     if (typeof toolName !== 'string' || !input || typeof input !== 'object' || Array.isArray(input)) return
     if (toolSource !== undefined && typeof toolSource !== 'string') return
     if (cwd !== undefined && (typeof cwd !== 'string' || !path.isAbsolute(cwd))) return
+    if (workerName !== undefined && (typeof workerName !== 'string' || !/^[a-z0-9][a-z0-9-]{0,31}$/.test(workerName))) {
+      return
+    }
     return {
       toolName,
       input: input as Record<string, unknown>,
       ...(typeof toolSource === 'string' ? { toolSource } : {}),
-      ...(typeof cwd === 'string' ? { cwd } : {})
+      ...(typeof cwd === 'string' ? { cwd } : {}),
+      ...(typeof workerName === 'string' ? { workerName } : {})
     }
   } catch {
     return undefined

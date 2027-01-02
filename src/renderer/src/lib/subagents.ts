@@ -18,6 +18,8 @@ export interface SubagentTreeTask extends Omit<SubagentTaskProgress, 'status'> {
   id: string
   status: SubagentTaskStatus | 'proposed' | 'dispatched'
   source?: 'swarm'
+  /** Optional turn id emitted by Swarm tools so `swarm_collect` can settle `wait: false` dispatches. */
+  turnId?: string
   /** Token usage the child reported, for the compact row metrics. */
   tokens?: number
   /**
@@ -81,6 +83,27 @@ export function isDelegationTool(name: string): boolean {
   return name === 'subagent' || name === 'swarm_task' || name === 'swarm_message'
 }
 
+function findMatchingSwarmWorker(
+  workers: readonly Record<string, unknown>[],
+  name: string | undefined,
+  task: string | undefined
+): Record<string, unknown> | undefined {
+  if (!name) return undefined
+  if (task) {
+    const exact = workers.find((entry) => entry.name === name && entry.task === task)
+    if (exact) return exact
+    // Grouped backlog turns (`groupSize > 1`) join their individual briefings with ` · `.
+    const grouped = workers.find(
+      (entry) =>
+        entry.name === name &&
+        typeof entry.task === 'string' &&
+        entry.task.split(' · ').some((part) => part.trim() === task)
+    )
+    if (grouped) return grouped
+  }
+  return undefined
+}
+
 /** A batch keeps the submission order even if a later worker finishes first. */
 function swarmAssignment(item: ToolItem, id: string): SubagentCall {
   const batch = item.toolName === 'swarm_task' && Array.isArray(item.args.tasks) ? item.args.tasks : undefined
@@ -95,7 +118,8 @@ function swarmAssignment(item: ToolItem, id: string): SubagentCall {
     const result = batch ? record(assignments[index]) : {}
     const name = (text(args.name) ?? text(result.name))?.trim().toLowerCase()
     const task = (text(args.task) || text(args.message))?.trim()
-    const worker = name && task ? workers.find(entry => entry.name === name && entry.task === task) : undefined
+    const worker = findMatchingSwarmWorker(workers, name, task)
+    const turnId = text(batch ? result.turnId : details.turnId)
     let status = statusOf(item, result)
     if (!batch && item.status === 'running' && worker?.status === 'working') status = 'running'
     if (result.status === 'dispatched' || (!batch && item.status === 'ok' && item.args.wait === false)) status = 'dispatched'
@@ -109,6 +133,7 @@ function swarmAssignment(item: ToolItem, id: string): SubagentCall {
     return {
       id: id + ':' + index,
       source: 'swarm',
+      ...(turnId ? { turnId } : {}),
       task: task || name || 'Swarm',
       label: name,
       cwd: '',
@@ -118,7 +143,7 @@ function swarmAssignment(item: ToolItem, id: string): SubagentCall {
       toolName: status === 'running' ? text(worker?.toolName) : undefined,
       progressText: status === 'running' ? text(worker?.progressText) : undefined,
       startedAt: time(result.startedAt) ?? item.startedAt,
-      finishedAt: time(result.finishedAt) ?? item.finishedAt,
+      finishedAt: status === 'dispatched' ? time(result.finishedAt) : (time(result.finishedAt) ?? item.finishedAt),
       output: status === 'completed' || status === 'dispatched' ? report : undefined,
       errorMessage: status === 'failed' ? report ?? (assignments.length ? undefined : item.result) : undefined
     }

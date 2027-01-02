@@ -1685,6 +1685,11 @@ export default function App() {
         setChangesOpen(true)
         return
       }
+      if (request?.tab === 'swarm') {
+        handlePanelViewChange('swarm')
+        setChangesOpen(true)
+        return
+      }
       if (request?.tab === 'side-chat') {
         openSideChat({ mode: 'open', focus: true })
         return

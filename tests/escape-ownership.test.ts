@@ -177,7 +177,8 @@ test('Escape handlers respect IME composition, editable controls, defaultPrevent
     ['src/renderer/src/components/ReviewView.tsx', /ref=\{filterInputRef\}[\s\S]{0,460}?if \(event\.nativeEvent\.isComposing \|\| event\.nativeEvent\.keyCode === 229\) return\s*if \(event\.key === 'Escape'\)/],
     ['src/renderer/src/components/CommitDetailDialog.tsx', /ref=\{filterInputRef\}[\s\S]{0,460}?if \(event\.nativeEvent\.isComposing \|\| event\.nativeEvent\.keyCode === 229\) return[\s\S]{0,400}?if \(event\.key !== 'Escape' \|\| !filter\) return/],
     ['src/renderer/src/components/ScheduledTasksDialog.tsx', /ref=\{searchInputRef\}[\s\S]{0,460}?if \(event\.nativeEvent\.isComposing \|\| event\.nativeEvent\.keyCode === 229\) return[\s\S]{0,400}?if \(event\.key !== 'Escape' \|\| !search\) return/],
-    ['src/renderer/src/components/Marketplace.tsx', /ref=\{searchInputRef\}[\s\S]{0,460}?if \(event\.nativeEvent\.isComposing \|\| event\.nativeEvent\.keyCode === 229\) return[\s\S]{0,400}?if \(event\.key !== 'Escape' \|\| !query\) return/]
+    ['src/renderer/src/components/Marketplace.tsx', /ref=\{searchInputRef\}[\s\S]{0,460}?if \(event\.nativeEvent\.isComposing \|\| event\.nativeEvent\.keyCode === 229\) return[\s\S]{0,400}?if \(event\.key !== 'Escape' \|\| !query\) return/],
+    ['src/renderer/src/components/SwarmPanel.tsx', /ref=\{searchInputRef\}[\s\S]{0,460}?if \(event\.nativeEvent\.isComposing \|\| event\.nativeEvent\.keyCode === 229\) return[\s\S]{0,400}?if \(event\.key !== 'Escape' \|\| !searchQuery\) return/]
   ] as const) {
     assert.match(read(file), pattern, `${file} is missing an IME guard on Escape`)
   }

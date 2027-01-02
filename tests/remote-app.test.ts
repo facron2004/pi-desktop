@@ -21,7 +21,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server.browser'
-import { formatDuration, formatRelative, previewLine, remoteToolStatusLabel, shouldClearSubmittedMessage, toolLabel } from '../src/remote/src/lib/format'
+import { formatDuration, formatRelative, previewLine, remoteToolStatusLabel, shouldClearSubmittedMessage, toolFullObject, toolLabel } from '../src/remote/src/lib/format'
 import { formatRoute, HOME_ROUTE, parentRoute, parseRoute, routeEquals } from '../src/remote/src/lib/route'
 import { ApiError, openEventStream } from '../src/remote/src/lib/api'
 import { clearListMemory, readListMemory, rememberList } from '../src/remote/src/lib/list-memory'
@@ -1619,4 +1619,52 @@ test('P1/P2 UI guards hold across composers, drawer, sheets, viewport, lazyView,
   assert.match(sw, /MAX_ASSET_ENTRIES/)
   assert.match(sw, /pruneAssets\(/)
   assert.match(sw, /event\.waitUntil\(\s*\n?\s*putAsset\(/)
+})
+
+test('mobile tool labels and target summaries cover all Swarm tools without blank rows', () => {
+  assert.equal(toolLabel('swarm_spawn'), '创建成员')
+  assert.equal(toolLabel('swarm_task'), '指派任务')
+  assert.equal(toolLabel('swarm_message'), '留言成员')
+  assert.equal(toolLabel('swarm_collect'), '收集结果')
+  assert.equal(toolLabel('swarm_status'), '蜂群状态')
+  assert.equal(toolLabel('swarm_integrate'), '合入蜂群')
+  assert.equal(toolLabel('swarm_revert'), '撤回成员')
+  assert.equal(toolLabel('swarm_disband'), '解散蜂群')
+
+  assert.equal(toolFullObject('swarm_spawn', { name: 'alpha', role: 'Write unit tests' }), 'alpha · Write unit tests')
+  assert.equal(toolFullObject('swarm_task', { name: 'alpha', task: 'Fix\n  spacing' }), 'alpha · Fix spacing')
+  assert.equal(
+    toolFullObject('swarm_task', { tasks: [{ name: 'alpha', task: 'Solo task' }] }),
+    'alpha · Solo task'
+  )
+  assert.equal(
+    toolFullObject('swarm_task', {
+      tasks: [
+        { name: 'alpha', task: 'A' },
+        { name: 'beta', task: 'B' }
+      ],
+      backlog: ['C', 'D']
+    }),
+    '2 项任务 +2 待领 · alpha, beta'
+  )
+  assert.equal(toolFullObject('swarm_message', { name: 'beta', message: 'Check edge case' }), 'beta · Check edge case')
+  assert.equal(
+    toolFullObject('swarm_collect', { names: ['alpha', 'beta'], waitMode: 'any' }),
+    'alpha, beta · 任意完成'
+  )
+  assert.equal(toolFullObject('swarm_status', {}), '')
+  assert.equal(toolFullObject('swarm_status', { diffOffset: 0 }), 'diff')
+  assert.equal(toolFullObject('swarm_status', { diffOffset: 16000 }), 'diff @ 16000')
+  assert.equal(
+    toolFullObject('swarm_integrate', { head: 'abcdef123456', checks: ['npm test', 'npm run lint'] }),
+    'abcdef12 · npm test, npm run lint'
+  )
+  assert.equal(toolFullObject('swarm_revert', { name: 'alpha' }), 'alpha')
+  assert.equal(toolFullObject('swarm_disband', { name: 'alpha' }), 'alpha')
+  assert.equal(toolFullObject('swarm_disband', {}), '')
+  assert.equal(toolFullObject('read', { path: 'src/index.ts' }), 'src/index.ts')
+
+  const messageItem = read('src/remote/src/components/message/MessageItem.tsx')
+  assert.match(messageItem, /toolFullObject as formatToolTarget/)
+  assert.match(messageItem, /const object = formatToolTarget\(tool\.toolName, args\)/)
 })

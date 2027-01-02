@@ -382,3 +382,40 @@ test('a row whose content changed is never served from the cache', () => {
     assert.equal(next[index], first[index], `row ${index} should be the object it was`)
   }
 })
+
+test('SubagentStage and SubagentConversation wire Swarm stop and live worker progress cleanly', () => {
+  const conv = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/SubagentConversation.tsx'),
+    'utf8'
+  )
+  const stage = readFileSync(
+    path.resolve(process.cwd(), 'src/renderer/src/components/SubagentStage.tsx'),
+    'utf8'
+  )
+
+  // SubagentConversation allows Stop when onCancel is passed for Swarm tasks, prioritizes
+  // approval-wait ahead of Running {tool}, and shows live tool/activity.
+  assert.doesNotMatch(conv, /canStop = Boolean\(onCancel\) && active && task\.source !== 'swarm'/)
+  assert.match(conv, /task\.source === 'swarm' && task\.status === 'dispatched'/)
+  assert.match(
+    conv,
+    /activityText === 'Waiting for approval'[\s\S]{0,160}?t\('Waiting for approval'\)[\s\S]{0,160}?t\('Running \{tool\}'\)\.replace\('\{tool\}', \(\) => toolText\)/
+  )
+  assert.match(conv, /\{liveActivity \? \(\s*<div className="subagent-conversation__truncated" role="status">/)
+
+  // SubagentStage reconciles settled wait:false turns, overlays live SWARM_STATUS_KEY
+  // snapshots (including approval-wait, exact ` · `-segment matching, queued/dispatched
+  // taskMatches guards, finishedAt clearing on running promotion), and wires stopSwarmWorker.
+  assert.match(stage, /swarmAssignments\(items\)/)
+  assert.match(stage, /entry\.key === SWARM_STATUS_KEY/)
+  assert.match(stage, /parseSwarmSnapshots\(swarmRosterText\)/)
+  assert.match(stage, /stopSwarmWorker\(swarmWorkerName, targetSessionKey \|\| undefined\)/)
+  assert.match(stage, /liveWorker\.task\.split\(' · '\)\.some\(\(part\) => part\.trim\(\) === task\.task\)/)
+  assert.match(stage, /\(task\.status === 'queued' \|\| task\.status === 'dispatched'\) && taskMatches/)
+  assert.match(stage, /nextStatus === 'running' \? \{ finishedAt: undefined \} : \{\}/)
+  assert.match(stage, /liveWorker\.waitingApproval\s*\?\s*'Waiting for approval'/)
+  assert.match(stage, /liveWorker\.pendingApprovalTool \?\? liveWorker\.toolName \?\? task\.toolName/)
+  assert.match(stage, /progressText:\s*liveWorker\.progressText \|\| task\.progressText/)
+  assert.match(stage, /if \(task\.status !== 'dispatched' \|\| liveWorker\.finishedAt === undefined\) return task\s*if \(!taskMatches\) return task/)
+  assert.match(stage, /Boolean\(liveWorker && isSwarmWorking\(liveWorker\)\) &&\s*liveTaskMatches/)
+})

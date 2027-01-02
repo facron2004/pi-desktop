@@ -41,6 +41,7 @@ const REGISTRY: Record<string, ToolRendererKind> = {
   swarm_collect: 'subagent',
   swarm_status: 'subagent',
   swarm_integrate: 'subagent',
+  swarm_revert: 'subagent',
   swarm_disband: 'subagent',
   desktop_goal_finish: 'goal',
   desktop_todo: 'todo',
@@ -104,6 +105,7 @@ const TONES: Record<string, ToolSummaryTone> = {
   swarm_collect: 'subagent',
   swarm_status: 'subagent',
   swarm_integrate: 'subagent',
+  swarm_revert: 'subagent',
   swarm_disband: 'subagent',
   desktop_goal_finish: 'plan',
   exit_plan_mode: 'plan',
@@ -216,22 +218,91 @@ export function summarizeTool(tool: ToolItem): ToolSummary {
     case 'subagent': {
       if (tool.toolName.startsWith('swarm_')) {
         if (tool.toolName === 'swarm_integrate') {
-          label = 'Swarm'
-          detail = 'swarm_integrate · ' + str(args.head).slice(0, 8)
+          const head = str(args.head).trim().slice(0, 8)
+          const checks = Array.isArray(args.checks)
+            ? args.checks.map((entry) => str(entry).trim()).filter(Boolean)
+            : []
+          const checksSummary = checks.length > 2
+            ? `${checks.slice(0, 2).join(', ')} +${checks.length - 2}`
+            : checks.join(', ')
+          label = 'Integrate swarm'
+          detail = oneLine([head, checksSummary].filter(Boolean).join(' · '))
           break
         }
-        // One card per swarm action. The worker name is the object; a task call
-        // adds the first line of its briefing so two dispatches read apart.
-        const name = tool.toolName === 'swarm_task' && Array.isArray(args.tasks)
-          ? args.tasks.map(entry => str(entry?.name)).filter(Boolean).join(', ')
-          : str(args.name)
-        label = tool.toolName === 'swarm_spawn' ? 'Spawn worker'
-          : tool.toolName === 'swarm_task' ? 'Assign worker'
-            : tool.toolName === 'swarm_message' ? 'Message worker'
-              : tool.toolName === 'swarm_collect' ? 'Collect workers'
-                : tool.toolName === 'swarm_disband' ? 'Disband worker'
-                  : 'Swarm'
-        detail = oneLine([name, str(args.task) || str(args.message)].filter(Boolean).join(' · '))
+        if (tool.toolName === 'swarm_revert') {
+          label = 'Revert worker'
+          detail = oneLine(str(args.name).trim())
+          break
+        }
+        if (tool.toolName === 'swarm_status') {
+          label = 'Swarm'
+          const offset = typeof args.diffOffset === 'number' && Number.isFinite(args.diffOffset)
+            ? Math.max(0, Math.trunc(args.diffOffset))
+            : undefined
+          detail = offset === undefined ? '' : offset > 0 ? `diff @ ${offset}` : 'diff'
+          break
+        }
+        if (tool.toolName === 'swarm_collect') {
+          const names = Array.isArray(args.names)
+            ? args.names.map((entry) => str(entry).trim()).filter(Boolean)
+            : [str(args.name).trim()].filter(Boolean)
+          const who = names.length > 3
+            ? `${names.slice(0, 3).join(', ')} +${names.length - 3}`
+            : names.join(', ')
+          const waitMode = str(args.waitMode).trim()
+          label = 'Collect workers'
+          detail = oneLine([who, waitMode === 'any' ? 'any' : ''].filter(Boolean).join(' · '))
+          break
+        }
+        if (tool.toolName === 'swarm_disband') {
+          const target = str(args.name).trim()
+          label = target ? 'Disband worker' : 'Disband team'
+          detail = oneLine(target)
+          break
+        }
+        if (tool.toolName === 'swarm_spawn') {
+          const target = str(args.name).trim()
+          const roleOrModel = str(args.role).trim() || str(args.model).trim()
+          label = 'Spawn worker'
+          detail = oneLine([target, roleOrModel].filter(Boolean).join(' · '))
+          break
+        }
+        if (tool.toolName === 'swarm_task') {
+          label = 'Assign worker'
+          if (Array.isArray(args.tasks)) {
+            const entries = args.tasks.filter(
+              (entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry)
+            )
+            const names = entries.map((entry) => str(entry.name).trim()).filter(Boolean)
+            const backlogCount = Array.isArray(args.backlog)
+              ? args.backlog.filter((entry) => typeof entry === 'string' && entry.trim()).length
+              : 0
+            if (entries.length === 1 && backlogCount === 0) {
+              detail = oneLine([names[0] ?? '', str(entries[0].task).trim()].filter(Boolean).join(' · '))
+            } else {
+              const countPart = entries.length > 0
+                ? `${entries.length} ${entries.length === 1 ? 'task' : 'tasks'}`
+                : ''
+              const backlogPart = backlogCount > 0 ? `+${backlogCount} backlog` : ''
+              const counts = [countPart, backlogPart].filter(Boolean).join(' ')
+              const who = names.length > 3
+                ? `${names.slice(0, 3).join(', ')} +${names.length - 3}`
+                : names.join(', ')
+              detail = oneLine([counts, who].filter(Boolean).join(' · '))
+            }
+          } else {
+            detail = oneLine([str(args.name).trim(), str(args.task).trim()].filter(Boolean).join(' · '))
+          }
+          break
+        }
+        if (tool.toolName === 'swarm_message') {
+          label = 'Message worker'
+          detail = oneLine([str(args.name).trim(), str(args.message).trim()].filter(Boolean).join(' · '))
+          break
+        }
+        // Fallback for any other swarm_* tool.
+        label = 'Swarm'
+        detail = oneLine([str(args.name).trim(), str(args.task) || str(args.message)].filter(Boolean).join(' · '))
         break
       }
       const tasks = Array.isArray(args.tasks) ? args.tasks : []

@@ -74,7 +74,7 @@ type Tool = {
   ) => Promise<ToolResult>
 }
 type Command = { handler: (value: string, ctx: Context) => Promise<void> }
-const SWARM_TOOLS = ['swarm_spawn', 'swarm_task', 'swarm_collect', 'swarm_message', 'swarm_status', 'swarm_integrate', 'swarm_disband']
+const SWARM_TOOLS = ['swarm_spawn', 'swarm_task', 'swarm_collect', 'swarm_message', 'swarm_status', 'swarm_revert', 'swarm_integrate', 'swarm_disband']
 
 function fixture(
   entries: Entry[] = [],
@@ -390,6 +390,10 @@ test('Swarm lead can only coordinate, inspect and integrate, even after settings
   assert.match(prompt.message.content, /Delegate ALL implementation/)
   assert.match(prompt.message.content, /shared folder/i)
   assert.match(prompt.message.content, /skip swarm_integrate/i)
+  assert.match(prompt.message.content, /dependsOn/)
+  assert.match(prompt.message.content, /ownedPaths/)
+  assert.match(prompt.message.content, /waitMode/)
+  assert.match(prompt.message.content, /swarm_revert/)
   assert.deepEqual(selectedTools, allowed)
   for (const toolName of ['write', 'edit', 'bash', 'powershell', 'subagent', 'desktop_schedule', 'mcp__custom',
     'browser', 'computer', 'generate_image', 'swarm_write', 'unknown']) {
@@ -406,7 +410,7 @@ test('Swarm lead can only coordinate, inspect and integrate, even after settings
 test('Swarm rejects third-party tools using a permitted name at registration and execution', async () => {
   const f = fixture()
   f.emit('session_start')
-  const names = ['read', 'desktop_todo', 'desktop_ask_user', SKILL_TOOL, 'swarm_task', 'swarm_integrate']
+  const names = ['read', 'desktop_todo', 'desktop_ask_user', SKILL_TOOL, 'swarm_task', 'swarm_revert', 'swarm_integrate']
   for (const name of names) f.toolSource(name, 'project')
   await f.modeCommand('swarm')
   for (const toolName of names) {

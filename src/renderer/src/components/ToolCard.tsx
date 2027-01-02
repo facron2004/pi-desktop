@@ -8,6 +8,7 @@ import {
   FileSearch,
   FolderOpen,
   ImagePlus,
+  Network,
   Play
 } from 'lucide-react'
 import type { InspectorRequest } from '@shared/types'
@@ -197,6 +198,16 @@ export const ToolCard = memo(function ToolCard({
       ? String(item.args?.path ?? '')
       : ''
 
+  // A Swarm tool call can open the Swarm page beside the conversation.
+  const isSwarmTool = item.toolName.startsWith('swarm_')
+  const openSwarm = () => {
+    window.dispatchEvent(
+      new CustomEvent<InspectorRequest>('pi:open-inspector', {
+        detail: { tab: 'swarm' }
+      })
+    )
+  }
+
   // The state of a call is its own; the icon follows it rather than the
   // tone, so a failed read still looks like a read that failed.
   const state =
@@ -357,7 +368,7 @@ export const ToolCard = memo(function ToolCard({
               {!hasFileTargetButton && targetText ? (
                 <span
                   className="tool-link__target"
-                  data-monospace={subagentTasks.length || failurePreview ? 'false' : undefined}
+                  data-monospace={subagentTasks.length || isSwarmTool || failurePreview ? 'false' : undefined}
                 >
                   {targetText}
                 </span>
@@ -394,6 +405,17 @@ export const ToolCard = memo(function ToolCard({
             ) : null}
             {item.durationMs !== undefined && item.status !== 'running' ? (
               <span className="tool-link__time">{formatDuration(item.durationMs)}</span>
+            ) : null}
+            {isSwarmTool ? (
+              <button
+                type="button"
+                className="tool__reuse-icon"
+                title={t('Open Swarm')}
+                aria-label={t('Open Swarm')}
+                onClick={openSwarm}
+              >
+                <Network size={12} aria-hidden="true" />
+              </button>
             ) : null}
           </div>
           {details}
@@ -440,6 +462,18 @@ export const ToolCard = memo(function ToolCard({
               onClick={openViewedFile}
             >
               <FileSearch size={12} />
+            </button>
+          ) : null}
+
+          {isSwarmTool ? (
+            <button
+              type="button"
+              className="tool__reuse-icon"
+              title={t('Open Swarm')}
+              aria-label={t('Open Swarm')}
+              onClick={openSwarm}
+            >
+              <Network size={12} aria-hidden="true" />
             </button>
           ) : null}
 

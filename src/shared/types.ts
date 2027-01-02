@@ -288,7 +288,7 @@ export interface ForkTarget {
 
 /** What the app shell is asked to show in the inspector. */
 export interface InspectorRequest {
-  tab?: 'changes' | 'files' | 'review' | 'browser' | 'canvas' | 'side-chat' | 'context'
+  tab?: 'changes' | 'files' | 'review' | 'browser' | 'canvas' | 'side-chat' | 'context' | 'swarm'
   /** A file to open, optionally at a line. */
   file?: string
   line?: number
@@ -1223,6 +1223,8 @@ export interface ToolApproval {
   toolSource?: string
   /** Child working directory when approval is relayed from a subagent. */
   cwd?: string
+  /** Named Swarm worker requesting this approval, when relayed from Swarm. */
+  workerName?: string
 }
 
 export type SidebarGroupBy = 'workspace' | 'tree' | 'flat'

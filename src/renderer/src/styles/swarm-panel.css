@@ -2,10 +2,10 @@
  * The Swarm page beside the conversation.
  *
  * A dispatch console, not a roster: the header is the team's instrument row
- * (situation, readings, filters, failures), each worker owns one stable lane
- * with its status column and the hand-overs it was given, selecting a lane
- * opens its dossier beside the board, and a dispatch opens that turn's
- * projected report. The board does not re-sort as statuses change.
+ * (situation, readings, search, filters, git summary, alerts), each worker owns
+ * one stable lane with its status column and the hand-overs it was given,
+ * selecting a lane opens its dossier beside the board, and a dispatch opens
+ * that turn's projected report. The board does not re-sort as statuses change.
  */
 
 .swarm {
@@ -174,11 +174,71 @@
   color: var(--status-danger);
 }
 
+.swarm__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-inline-start: auto;
+  min-width: 0;
+}
+
+.swarm__search {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-width: 140px;
+  max-width: 220px;
+  min-height: var(--ctl-sm);
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-sm);
+  background: var(--surface-sunken);
+  color: var(--text-secondary);
+}
+
+.swarm__search:focus-within {
+  border-color: var(--focus-ring);
+}
+
+.swarm__search-input {
+  width: 100%;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--text-assist);
+  outline: none;
+}
+
+.swarm__search-input::placeholder {
+  color: var(--text-tertiary);
+}
+
+.swarm__search-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+}
+
+.swarm__search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--r-xs);
+  color: var(--text-secondary);
+}
+
+.swarm__search-clear:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
 .swarm__filters {
   display: flex;
   flex-wrap: wrap;
   gap: var(--sp-1);
-  margin-inline-start: auto;
 }
 
 .swarm__filter {
@@ -209,6 +269,57 @@
 .swarm__filter:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
+}
+
+.swarm__filter:hover > span {
+  color: var(--text-secondary);
+}
+
+.swarm__git-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1) var(--sp-3);
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-assist);
+}
+
+.swarm__git-mode {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.swarm__git-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--sp-1);
+  color: var(--text-tertiary);
+}
+
+.swarm__git-item code {
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+}
+
+.swarm__git-review {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  margin-inline-start: auto;
+  min-height: var(--ctl-xs);
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-sm);
+  color: var(--text-primary);
+  font-size: var(--text-assist);
+}
+
+.swarm__git-review:hover {
+  background: var(--bg-hover);
 }
 
 /* The team's composition: one bar, one segment per hand-over state. */
@@ -242,6 +353,24 @@
   background: var(--status-danger);
 }
 
+@media (forced-colors: active) {
+  .swarm__progress {
+    height: 6px;
+    border: 1px solid CanvasText;
+    background: Canvas;
+  }
+
+  .swarm__progress > span {
+    border-inline-end: 1px solid Canvas;
+    background: Highlight;
+    forced-color-adjust: none;
+  }
+
+  .swarm__progress > span[data-tone='queued'] {
+    background: GrayText;
+  }
+}
+
 .swarm__alerts {
   display: flex;
   flex-direction: column;
@@ -263,6 +392,14 @@
 
 .swarm__alert:hover {
   background: var(--status-danger-soft);
+}
+
+.swarm__alert[data-tone='warn'] {
+  color: var(--status-warning);
+}
+
+.swarm__alert[data-tone='warn']:hover {
+  background: var(--status-warning-soft);
 }
 
 .swarm__alert strong {
@@ -304,9 +441,16 @@
   scrollbar-gutter: stable;
 }
 
+.swarm__board > .swarm__notice {
+  padding: var(--sp-4) var(--sp-3);
+}
+
 .swarm__lanes,
 .swarm__lane-blocks,
-.swarm__turns {
+.swarm__turns,
+.swarm__chips,
+.swarm__recent-tools,
+.swarm__files {
   margin: 0;
   padding: 0;
   list-style: none;
@@ -393,7 +537,7 @@
 }
 
 .swarm__worker[data-selected] .swarm__worker-role,
-.swarm__worker[data-selected] .swarm__lane-activity:not([data-status='failed']) {
+.swarm__worker[data-selected] .swarm__lane-activity:not([data-status='failed']):not([data-status='warn']) {
   color: var(--text-secondary);
 }
 
@@ -428,6 +572,56 @@
   color: var(--status-danger);
 }
 
+.swarm__badge[data-status='warn'] {
+  color: var(--status-warning);
+}
+
+.swarm__pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 var(--sp-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-xs);
+  color: var(--text-secondary);
+  font-size: var(--text-assist);
+  white-space: nowrap;
+}
+
+.swarm__pill[data-tone='danger'] {
+  border-color: color-mix(in srgb, var(--status-danger) 35%, transparent);
+  background: var(--status-danger-soft);
+  color: var(--status-danger);
+}
+
+/* Keep 12px danger ink >= 4.5:1 when the pill sits inside a selected lane. */
+.swarm__worker[data-selected] .swarm__pill[data-tone='danger'] {
+  background: var(--surface-canvas);
+}
+
+.swarm__pill[data-tone='warn'] {
+  border-color: color-mix(in srgb, var(--status-warning) 35%, transparent);
+  background: var(--status-warning-soft);
+  color: var(--status-warning);
+}
+
+.swarm__pill[data-tone='success'] {
+  border-color: color-mix(in srgb, var(--status-success) 35%, transparent);
+  background: var(--status-success-soft);
+  color: var(--status-success);
+}
+
+.swarm__diff-stat {
+  font-family: var(--font-mono);
+}
+
+.swarm__diff-add {
+  color: var(--status-success);
+}
+
+.swarm__diff-del {
+  color: var(--status-danger);
+}
+
 .swarm__queue,
 .swarm__metric {
   color: var(--text-tertiary);
@@ -455,6 +649,24 @@
   color: var(--status-danger);
 }
 
+.swarm__lane-activity[data-status='warn'] {
+  color: var(--status-warning);
+}
+
+.swarm__lane-more {
+  align-self: flex-start;
+  min-height: var(--ctl-xs);
+  padding: 0 var(--sp-2);
+  border-radius: var(--r-sm);
+  color: var(--text-secondary);
+  font-size: var(--text-assist);
+}
+
+.swarm__lane-more:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
 .swarm__lane-blocks {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
@@ -479,12 +691,21 @@
   background: var(--bg-hover);
 }
 
+.swarm__task:hover .swarm__task-meta {
+  color: var(--text-secondary);
+}
+
 .swarm__task[data-status='completed'] {
   border-inline-start-color: var(--status-success);
 }
 
-.swarm__task[data-status='running'] {
+.swarm__task[data-status='running'],
+.swarm__task[data-status='dispatched'] {
   border-inline-start-color: var(--status-warning);
+}
+
+.swarm__task[data-status='queued'] {
+  border-inline-start-color: var(--border-strong);
 }
 
 .swarm__task[data-status='failed'],
@@ -517,8 +738,13 @@
   color: var(--status-success);
 }
 
-.swarm__task-status[data-status='running'] {
+.swarm__task-status[data-status='running'],
+.swarm__task-status[data-status='dispatched'] {
   color: var(--status-warning);
+}
+
+.swarm__task-status[data-status='queued'] {
+  color: var(--text-secondary);
 }
 
 .swarm__task-status[data-status='failed'],
@@ -535,6 +761,33 @@
   margin: 0;
   color: var(--text-tertiary);
   font-size: var(--text-assist);
+}
+
+.swarm__backlog {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.swarm__backlog-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+}
+
+.swarm__backlog-head h3 {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-assist);
+  font-weight: 600;
+}
+
+.swarm__backlog-head span {
+  color: var(--text-tertiary);
+  font-size: var(--text-assist);
+  font-variant-numeric: tabular-nums;
 }
 
 .swarm__stop {
@@ -603,7 +856,8 @@
 }
 
 .swarm__back:hover,
-.swarm__copy:hover {
+.swarm__copy:hover,
+.swarm__action:hover:not(:disabled) {
   background: var(--bg-hover);
   color: var(--text-primary);
 }
@@ -619,6 +873,47 @@
   margin: 0;
   font-size: var(--text-small);
   font-weight: 600;
+}
+
+.swarm__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}
+
+.swarm__action {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-height: var(--ctl-sm);
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-sm);
+  color: var(--text-secondary);
+  font-size: var(--text-assist);
+}
+
+.swarm__action--danger {
+  border-color: color-mix(in srgb, var(--status-danger) 35%, transparent);
+  color: var(--status-danger);
+}
+
+.swarm__action--danger:hover:not(:disabled) {
+  background: var(--status-danger-soft);
+  color: var(--status-danger);
+}
+
+.swarm__approval-note {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  margin: 0;
+  padding: var(--sp-1) var(--sp-2);
+  border-inline-start: 2px solid var(--status-warning);
+  background: var(--status-warning-soft);
+  border-radius: var(--r-xs);
+  color: var(--status-warning);
+  font-size: var(--text-assist);
 }
 
 .swarm__detail-role {
@@ -674,6 +969,12 @@
   white-space: nowrap;
 }
 
+.swarm__checkout-bar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
 .swarm__checkout {
   margin: 0;
   overflow: hidden;
@@ -682,6 +983,114 @@
   font-size: var(--text-assist);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.swarm__commit-link {
+  display: inline;
+  padding: 0 2px;
+  border-radius: var(--r-xs);
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.swarm__commit-link:hover {
+  background: var(--bg-hover);
+}
+
+.swarm__checkout-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+.swarm__chips-section,
+.swarm__telemetry {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.swarm__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}
+
+.swarm__chips li {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.swarm__chips li code {
+  display: inline-block;
+  max-width: 100%;
+  padding: 1px var(--sp-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-xs);
+  background: var(--surface-sunken);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-assist);
+  overflow-wrap: anywhere;
+}
+
+.swarm__recent-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: var(--text-assist);
+}
+
+.swarm__recent-tools li {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  min-width: 0;
+  color: var(--text-secondary);
+}
+
+.swarm__recent-tools li[data-status='error'] code {
+  color: var(--status-danger);
+}
+
+.swarm__recent-tools li code {
+  flex: 0 0 auto;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+}
+
+.swarm__recent-tools li span {
+  overflow: hidden;
+  color: var(--text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.swarm__files {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.swarm__file-link {
+  display: block;
+  max-width: 100%;
+  padding: 2px var(--sp-1);
+  border-radius: var(--r-xs);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-assist);
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.swarm__file-link:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 .swarm__report-head,
@@ -695,7 +1104,10 @@
 }
 
 .swarm__copy {
-  min-height: 24px;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-height: var(--ctl-xs);
   padding: 0 var(--sp-2);
   border-radius: var(--r-sm);
   color: var(--text-secondary);
@@ -765,6 +1177,10 @@
   color: var(--text-primary);
 }
 
+.swarm__turn-filter:hover > span {
+  color: var(--text-secondary);
+}
+
 .swarm__turns {
   display: flex;
   flex-direction: column;
@@ -785,6 +1201,10 @@
 
 .swarm__turn:hover {
   background: var(--bg-hover);
+}
+
+.swarm__turn:hover .swarm__turn-open {
+  color: var(--text-secondary);
 }
 
 .swarm__turn-copy {
@@ -830,6 +1250,27 @@
 }
 
 /* ---------------------------------------------------------------- *
+ * Light-theme surface separation
+ *
+ * In the light theme `--surface-raised` equals `--surface-canvas` (#ffffff), so
+ * task cards and the split inspector would disappear into the board without
+ * stepping to `--surface-chrome` (design-contract §11.3).
+ * ---------------------------------------------------------------- */
+
+:root[data-theme='light'] .swarm__task {
+  background: var(--surface-chrome);
+}
+
+:root[data-theme='light'] .swarm__task:hover {
+  background: var(--bg-hover);
+}
+
+:root[data-theme='light'] .swarm__inspector,
+:root[data-theme='light'] .swarm__inspector-head {
+  background: var(--surface-chrome);
+}
+
+/* ---------------------------------------------------------------- *
  * Focus and width
  * ---------------------------------------------------------------- */
 
@@ -842,6 +1283,12 @@
 .swarm__turn:focus-visible,
 .swarm__turn-filter:focus-visible,
 .swarm__copy:focus-visible,
+.swarm__action:focus-visible,
+.swarm__git-review:focus-visible,
+.swarm__commit-link:focus-visible,
+.swarm__file-link:focus-visible,
+.swarm__lane-more:focus-visible,
+.swarm__search-clear:focus-visible,
 .swarm__worker-output:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
@@ -882,10 +1329,13 @@
     gap: 0;
   }
 
-
   .swarm__inspector {
     flex: none;
     border-inline-start: 1px solid var(--border-subtle);
+  }
+
+  .swarm__worker-output {
+    max-height: min(45vh, 420px);
   }
 }
 

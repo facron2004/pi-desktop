@@ -5,7 +5,7 @@ import { rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { readCommitDetail, readCommitPatch, stopGitHelpers } from '../src/main/git'
+import { readCommitDetail, readCommitFileDiff, readCommitPatch, stopGitHelpers } from '../src/main/git'
 import { getDiffTreeStats, readCommitDiff, stopDiffTreeHelpers, warmGitDiffTree } from '../src/main/git-diff-tree'
 
 /**
@@ -281,15 +281,27 @@ test('merge commits, short hashes, uppercase hashes, and repeated same-hash read
   const normalHash = git('rev-parse', 'HEAD~1').trim()
   const emptyHash = git('rev-parse', 'HEAD~2').trim()
 
-  // 1. Merge commit resolves well under the 10s REPLY_TIMEOUT_MS and keeps the warm helper healthy.
+  // 1. Merge commit resolves well under the 10s REPLY_TIMEOUT_MS, reports its
+  // first-parent changed files/diffs (essential for Swarm --no-ff merges), and keeps the warm helper healthy.
   const startedMerge = Date.now()
   const mergeDetail = await readCommitDetail(root, mergeHash)
   const mergePatch = await readCommitPatch(root, mergeHash)
   assert.ok(Date.now() - startedMerge < 5_000, 'merge commit read stalled on diff-tree timeout')
   assert.ok(mergeDetail)
   assert.equal(mergeDetail.subject, 'merge side into main')
+  assert.ok(mergeDetail.files.length > 0, 'clean --no-ff merge commit must report first-parent changed files')
+  const mergedFile = mergeDetail.files.find((file) => file.path === 'merge-file.txt')
+  assert.ok(mergedFile, 'merge commit detail must include merge-file.txt')
+  assert.equal(mergedFile.status, 'A')
+  assert.equal(mergedFile.added, 1)
   assert.ok(mergePatch)
-  assert.equal(mergePatch.text, git('show', '--no-color', '--format=', '-M', mergeHash))
+  assert.equal(mergePatch.text, git('show', '-m', '--first-parent', '--no-color', '--format=', '-M', mergeHash))
+  assert.match(mergePatch.text, /merge-file\.txt/)
+  const mergeFileDiff = await readCommitFileDiff(root, mergeHash, 'merge-file.txt')
+  assert.ok(mergeFileDiff, 'readCommitFileDiff must return the diff for a file introduced in a merge commit')
+  assert.equal(mergeFileDiff.oldText, '')
+  assert.equal(mergeFileDiff.newText, 'from side\n')
+  assert.equal(mergeFileDiff.binary, false)
 
   // 2. Empty commit resolves warmly without hanging.
   const startedEmpty = Date.now()

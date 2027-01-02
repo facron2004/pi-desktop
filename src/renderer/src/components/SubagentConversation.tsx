@@ -179,7 +179,7 @@ export function SubagentConversation({
   const hasUserMessage = items.some((item) => item.kind === 'user')
   const { copied, copy } = useCopy()
   const active = task.status === 'running' || task.status === 'queued'
-  const canStop = Boolean(onCancel) && active && task.source !== 'swarm'
+  const canStop = Boolean(onCancel) && (active || (task.source === 'swarm' && task.status === 'dispatched'))
   const [stopping, setStopping] = useState(false)
   const [now, setNow] = useState(Date.now)
 
@@ -209,6 +209,19 @@ export function SubagentConversation({
     : Math.max(0, (task.finishedAt ?? now) - task.startedAt)
   const liveTail = task.status === 'running'
   const liveProgress = liveTail ? task.progressText : undefined
+  const activityText = task.activity?.trim()
+  const toolText = task.toolName?.trim()
+  const liveActivity = liveTail
+    ? activityText === 'Waiting for approval'
+      ? toolText
+        ? `${t('Waiting for approval')} · ${toolText}`
+        : t('Waiting for approval')
+      : toolText
+        ? t('Running {tool}').replace('{tool}', () => toolText)
+        : activityText && activityText !== 'Starting' && activityText !== 'Working'
+          ? t(activityText)
+          : undefined
+    : undefined
   const threadKey = `subagent:${task.id}`
   // Truncation can drop the child's own prompt. The task text is the one copy
   // of it left, and it belongs in the same bubble a recorded prompt would use.
@@ -275,6 +288,11 @@ export function SubagentConversation({
               <UserMessage item={taskPrompt} onCopy={copy} copied={copied} />
             </section>
           ) : null}
+          {liveActivity ? (
+            <div className="subagent-conversation__truncated" role="status">
+              {liveActivity}
+            </div>
+          ) : null}
           {liveProgress ? (
             <div className="assistant">
               <div className="assistant__body">
@@ -301,7 +319,7 @@ export function SubagentConversation({
               ) : null}
             </div>
           ) : null}
-          {turns.length === 0 && !liveProgress ? (
+          {turns.length === 0 && !liveProgress && !liveActivity ? (
             task.output ? (
               <LogOutput text={task.output} />
             ) : !task.errorMessage && !transcriptLoad?.loading && !transcriptLoad?.failed ? (

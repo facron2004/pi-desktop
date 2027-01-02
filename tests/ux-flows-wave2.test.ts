@@ -150,6 +150,69 @@ test('Finding 4: SwarmPanel attaches ResizeObserver after spawn, stops WorkerDet
     'the status column must stack the role under the name'
   )
   assert.match(css, /\.swarm__progress > span\[data-tone='completed'\]/, 'the composition bar must paint the completed share')
+
+  // Console upgrades: stable clientKey across draft->file promotion, isolated 1 Hz
+  // ElapsedTick + memoized LaneRow/WorkerInspector, CommitDetailDialog via lazyDoor,
+  // detailsTruncated hydration, useId() unique landmarks, light-theme surface
+  // separation, forced-colors fallback, hover contrast lift, and Swarm status preservation.
+  assert.match(swarm, /const clientKey = useAppStore\(\(state\) => state\.clientKey\)/, 'SwarmPanel must key SwarmSession by stable clientKey')
+  assert.match(swarm, /const CommitDetailDialog = lazyDoor\(/, 'SwarmPanel must lazy-load CommitDetailDialog via lazyDoor')
+  assert.match(swarm, /const ElapsedTick = memo\(/, 'SwarmPanel must isolate 1 Hz ticks inside ElapsedTick')
+  assert.match(swarm, /const LaneRow = memo\(/, 'LaneRow must be memoized')
+  assert.match(swarm, /const WorkerInspector = memo\(/, 'WorkerInspector must be memoized')
+  assert.match(swarm, /parent\?\.detailsTruncated \|\| parent\?\.resultTruncated/, 'SwarmPanel must hydrate truncated details as well as truncated results')
+  assert.match(swarm, /className="swarm__lanes" aria-label=\{t\('Workers'\)\}/, 'worker list must carry a stable accessible label')
+  assert.doesNotMatch(swarm, /id="swarm-worker-detail"|id="swarm-detail-name"/, 'SwarmPanel must use useId() instead of hardcoded landmark IDs')
+  assert.match(swarm, /t\(narrow \? 'Back' : 'Close'\)/, 'wide split inspector must say Close instead of Back')
+  assert.match(swarm, /className="swarm__search-input"/, 'SwarmPanel must expose a cross-lane search input')
+  assert.match(swarm, /className="swarm__backlog"/, 'SwarmPanel must render unclaimed shared backlog items')
+  assert.match(swarm, /Swarm Mode is off\. Workers are idle\./, 'idle Swarm-Mode-off notice must not claim workers are still finishing')
+  assert.match(swarm, /onStopWorker=\{stop\}/, 'LaneRow must receive a stable stop callback to preserve memo')
+  assert.match(swarm, /onStop=\{stop\}\s+onDisband=\{disband\}/, 'WorkerInspector must receive stable stop/disband callbacks to preserve memo')
+  assert.match(swarm, /const canDisband = live && isLiveWorker && !lane\.retired && !busy/, 'Disband must require live roster membership')
+  assert.match(swarm, /worker\.worktree\.replace\(\/\[\\\\\/\]\+\$\/, ''\)/, 'unmerged worktree Files changed clicks must open the worktree copy')
+  assert.match(swarm, /if \(filter !== 'all' && filter !== 'active'\) return \[\]/, 'backlog must respect worker status filters')
+  assert.match(swarm, /live && \(team\?\.mode === 'folder' \|\| laneWorkers\.some\(\(worker\) => worker\.sharedFolder\)\)/, 'shared-folder direct-edit warning must stay visible with team envelope')
+  assert.match(css, /:root\[data-theme='light'\] \.swarm__task\s*\{\s*background:\s*var\(--surface-chrome\);/, 'light-theme task cards must separate from white canvas')
+  assert.match(css, /:root\[data-theme='light'\] \.swarm__inspector,\s*:root\[data-theme='light'\] \.swarm__inspector-head\s*\{\s*background:\s*var\(--surface-chrome\);/, 'light-theme inspector must separate from white canvas')
+  assert.match(css, /\.swarm__worker\[data-selected\] \.swarm__lane-activity:not\(\[data-status='failed'\]\):not\(\[data-status='warn'\]\)/, 'selected lane must preserve amber warning activity color')
+  assert.match(css, /\.swarm__worker\[data-selected\] \.swarm__pill\[data-tone='danger'\]\s*\{\s*background:\s*var\(--surface-canvas\);/, 'selected-lane danger pill must clear dark AA contrast')
+  assert.match(css, /\.swarm__chips li code\s*\{[^}]*overflow-wrap:\s*anywhere;/, 'long path chips must wrap instead of causing horizontal overflow')
+  assert.match(css, /\.swarm__filter:hover > span\s*\{\s*color:\s*var\(--text-secondary\);/, 'filter counts must clear dark hover contrast')
+  assert.match(css, /\.swarm__task:hover \.swarm__task-meta\s*\{\s*color:\s*var\(--text-secondary\);/, 'dark hover task meta must lift contrast to --text-secondary')
+  assert.match(css, /\.swarm__turn:hover \.swarm__turn-open\s*\{\s*color:\s*var\(--text-secondary\);/, 'dark hover turn open label must lift contrast to --text-secondary')
+  assert.match(css, /\.swarm__board > \.swarm__notice\s*\{\s*padding:/, 'empty-filter notice inside board must have padding')
+  assert.match(css, /@media \(forced-colors: active\)\s*\{\s*\.swarm__progress/, 'progress bar must retain visibility in forced-colors mode')
+  assert.match(css, /\.swarm__task\[data-status='dispatched'\]/, 'dispatched tasks must have an explicit border tone')
+
+  const store = read('src/renderer/src/store/useAppStore.ts')
+  assert.match(store, /key === GOAL_STATUS_KEY \|\| key === SWARM_STATUS_KEY/, 'setStatus must preserve whitespace in SWARM_STATUS_KEY JSON')
+  assert.match(store, /disbandSwarmWorker:\s*\(name:\s*string,\s*sessionKey\?:\s*string\)\s*=>\s*Promise<boolean>/, 'disbandSwarmWorker must report success boolean')
+  assert.match(store, /async disbandSwarmWorker\(name, sessionKey\)/, 'store must expose disbandSwarmWorker action')
+  assert.equal(translate('Open the swarm page', 'zh-CN'), '打开蜂群页')
+  for (const key of [
+    'Integrate swarm',
+    'Disband team',
+    'Open Swarm',
+    'Swarm team',
+    'Waiting for approval',
+    'Shared backlog',
+    'Reveal worktree',
+    'Latest merge',
+    'Team alerts',
+    'Ask lead',
+    'Resolve conflict',
+    'Disband',
+    'Revert worker',
+    'Show {count} earlier',
+    'Search workers or tasks',
+    'Unmerged',
+    'Recent tools',
+    'Files changed',
+    'No workers or tasks match this search'
+  ]) {
+    assert.notEqual(translate(key, 'zh-CN'), key, `${key} must have a zh-CN translation`)
+  }
 })
 
 test('Finding 5: SubagentConversation renders errors after turns, ticks timer, offers Stop, and the subagent stage survives draft rekey', () => {

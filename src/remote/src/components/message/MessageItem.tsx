@@ -31,7 +31,7 @@ import type { AssistantItem, ThreadItem, ToolItem } from '@renderer/lib/thread'
 import { formatReadLineRange, readLineRangeOf } from '@shared/read-range'
 import { Markdown } from '../../lib/markdown'
 import { copyText } from '../../lib/mobile'
-import { formatDuration, formatClock, remoteToolStatusLabel, toolLabel, toolStatusKind } from '../../lib/format'
+import { formatDuration, formatClock, remoteToolStatusLabel, toolFullObject as formatToolTarget, toolLabel, toolStatusKind } from '../../lib/format'
 import { createLineCounter, pageToolOutput } from '../../lib/tool-log'
 
 type MessageImage = { data: string; mimeType: string }
@@ -196,14 +196,7 @@ function ToolGlyph({ name }: { name: string }) {
 /** The unclipped target of a tool call (full command or path) for expanded inspection. */
 function toolFullObject(tool: ToolItem): string {
   const args = tool.args ?? {}
-  const pick = (...keys: string[]): string => {
-    for (const key of keys) {
-      const value = args[key]
-      if (typeof value === 'string' && value.trim()) return value.trim()
-    }
-    return ''
-  }
-  const object = pick('path', 'file_path', 'filePath', 'command', 'pattern', 'query', 'url', 'description')
+  const object = formatToolTarget(tool.toolName, args)
   if (!object) return ''
   if (tool.toolName !== 'read') return object
   const range = readLineRangeOf(args, tool.result, {

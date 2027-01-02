@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { linkSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { canAutoApprove, parseToolApproval, permissionExtension } from '../src/main/pi/permissions'
@@ -146,6 +146,7 @@ test('desktop exemptions are matched by extension source, not by tool name', asy
     ['exit_plan_mode', modePath],
     ['desktop_ask_user', modePath],
     ['swarm_task', swarmPath],
+    ['swarm_revert', swarmPath],
     ['swarm_disband', swarmPath],
     ['computer', computerPath],
     ['generate_image', imagePath]
@@ -512,4 +513,36 @@ test('permissionExtension locks omitted optional path/glob/pattern/cwd fields on
     assert.equal(Reflect.set(event.input, 'limit', 50), true)
     assert.equal(event.input.limit, 50)
   }
+})
+
+test('parseToolApproval preserves valid Swarm workerName without weakening canAutoApprove', () => {
+  const cwd = path.resolve('child-project')
+  assert.deepEqual(
+    parseToolApproval(JSON.stringify({ toolName: 'bash', input: { command: 'npm test' }, cwd, workerName: 'alpha-1' })),
+    { toolName: 'bash', input: { command: 'npm test' }, cwd, workerName: 'alpha-1' }
+  )
+  for (const badWorker of ['', 'Alpha', 'bad name', '../escape', 'a'.repeat(33), 42]) {
+    assert.equal(
+      parseToolApproval(JSON.stringify({ toolName: 'read', input: { path: 'a.txt' }, workerName: badWorker })),
+      undefined
+    )
+  }
+  const temp = mkdtempSync(path.join(tmpdir(), 'pi-perm-worker-'))
+  try {
+    writeFileSync(path.join(temp, '.env'), 'SECRET=1')
+    assert.equal(
+      canAutoApprove({ toolName: 'read', toolSource: 'builtin', input: { path: '.env' }, workerName: 'alpha' }, temp),
+      false,
+      'workerName metadata must never weaken protected path checks'
+    )
+    assert.equal(
+      canAutoApprove({ toolName: 'bash', toolSource: 'builtin', input: { command: 'echo hi' }, workerName: 'alpha' }, temp),
+      false,
+      'workerName metadata must never auto-approve bash'
+    )
+  } finally {
+    rmSync(temp, { recursive: true, force: true })
+  }
+  const dialog = readFileSync(path.resolve(process.cwd(), 'src/renderer/src/components/ExtensionDialog.tsx'), 'utf8')
+  assert.match(dialog, /approval\.workerName[\s\S]{0,120}?t\('Swarm worker'\)[\s\S]{0,80}?<code>\{approval\.workerName\}<\/code>/)
 })

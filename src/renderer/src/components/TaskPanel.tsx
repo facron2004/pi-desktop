@@ -1,6 +1,6 @@
 import { memo, Suspense, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { lazyDoor } from '../lib/lazy-door'
-import { ChevronRight, FileDiff, Folder, GitBranch, GitCommitHorizontal } from 'lucide-react'
+import { ChevronRight, FileDiff, Folder, GitBranch, GitCommitHorizontal, Network } from 'lucide-react'
 import type { AppLanguage, InspectorRequest } from '@shared/types'
 import { FileIcon } from './FileIcon'
 import { SubagentAvatar } from './SubagentAvatar'
@@ -23,7 +23,20 @@ import {
 } from '../lib/task-registry'
 import { formatElapsed } from '../lib/elapsed'
 import { StatusSignal } from './StatusSignal'
-import { PullRequestStateGlyph, pullRequestStateLabel, useCreatedPullRequests, useVisiblePullRequest } from './PullRequestChip'
+import {
+  SWARM_STATUS_KEY,
+  parseSwarmSnapshots,
+  rosterForPage,
+  summarizeSwarm,
+  swarmAssignments,
+  swarmLanes,
+  swarmRetired,
+  swarmSpawnPending,
+  swarmTeamSignal,
+  swarmWorkerHistory,
+  swarmWorkers
+} from '../lib/swarm'
+import { PullRequestStateGlyph, pullRequestStateLabel, useCreatedPullRequests } from './PullRequestChip'
 import { pullRequestRepoOf, pullRequestStateOf } from '../lib/pull-request'
 import { toolIconOf } from '../lib/tool-icons'
 import { useNow } from '../hooks/useNow'
@@ -264,6 +277,93 @@ const SubagentTaskRow = memo(function SubagentTaskRow({ task, onOpenTask }: {
   )
 })
 
+/**
+ * Isolated Swarm team glance in the task rail so live roster updates do not
+ * re-render the environment, background command, progress or deliverable rows.
+ */
+const SwarmTeamSection = memo(function SwarmTeamSection() {
+  const t = useT()
+  const activeToolsRevision = useAppStore((state) => state.activeToolsRevision)
+  const rosterSource = useAppStore(
+    (state) => state.uiStatuses.find((entry) => entry.key === SWARM_STATUS_KEY)?.text
+  )
+  const live = rosterSource !== undefined
+  const history = useMemo(() => {
+    const items = activeToolsRevision >= 0 ? useAppStore.getState().items : []
+    return {
+      workers: swarmWorkers(items),
+      historyWorkers: swarmWorkerHistory(items),
+      retired: swarmRetired(items),
+      assignments: swarmAssignments(items),
+      spawning: swarmSpawnPending(items)
+    }
+  }, [activeToolsRevision])
+  const workers = useMemo(
+    () =>
+      rosterForPage(
+        parseSwarmSnapshots(rosterSource),
+        history.workers,
+        history.assignments,
+        live,
+        history.retired
+      ),
+    [live, rosterSource, history]
+  )
+  const lanes = useMemo(
+    () =>
+      swarmLanes(workers, history.assignments, history.retired, {
+        live,
+        historyWorkers: history.historyWorkers
+      }),
+    [workers, history.assignments, history.retired, live, history.historyWorkers]
+  )
+  const openSwarm = useCallback(() => {
+    window.dispatchEvent(
+      new CustomEvent<InspectorRequest>('pi:open-inspector', { detail: { tab: 'swarm' } })
+    )
+  }, [])
+
+  if (!lanes.length && !history.spawning) return null
+
+  const laneWorkers = lanes.map((lane) => lane.worker)
+  const summary = summarizeSwarm(laneWorkers)
+  const signal = history.spawning && !lanes.length ? 'running' : swarmTeamSignal(summary, live)
+  const statusText = history.spawning && !lanes.length
+    ? t('Creating workers…')
+    : live && summary.working > 0
+      ? t('{count} working').replace('{count}', String(summary.working))
+      : summary.failed > 0
+        ? t('{count} failed').replace('{count}', String(summary.failed))
+        : live
+          ? t('Idle')
+          : t('Snapshot')
+
+  return (
+    <TaskSection
+      title={t('Swarm team')}
+      meta={lanes.length > 0 ? <span className="task-panel__count">{lanes.length}</span> : undefined}
+    >
+      <div className="task-panel__rows">
+        <button
+          type="button"
+          className="task-panel__row"
+          data-status={signal}
+          title={`${t('Open Swarm')} · ${statusText}`}
+          aria-label={`${t('Open Swarm')} · ${statusText}`}
+          onClick={openSwarm}
+        >
+          <Network size={16} strokeWidth={1.5} className="task-panel__row-icon" aria-hidden="true" />
+          <span className="task-panel__row-label">{t('Open Swarm')}</span>
+          <span className="task-panel__task-state" aria-hidden="true">
+            <StatusSignal />
+          </span>
+          <span className="task-panel__count">{statusText}</span>
+        </button>
+      </div>
+    </TaskSection>
+  )
+})
+
 /** One file the run produced, as one row of the deliverables list. */
 const DeliverableRow = memo(function DeliverableRow({
   file,
@@ -406,19 +506,6 @@ export const TaskPanel = memo(function TaskPanel({ onOpenTask, onOpenCommand }: 
   )
   const diff = useMemo(() => summariseDiff(git), [git])
   const created = useCreatedPullRequests(threadKey, workspacePath)
-  const branchPr = useVisiblePullRequest()
-  const pullRequest = created.some((pr) => pr.url === branchPr?.url) ? undefined : branchPr
-  const pullRequestState = pullRequest ? pullRequestStateOf(pullRequest) : undefined
-  // The branch is the subtitle of this section; its pull request is the one
-  // reading about that branch GitHub knows and git cannot. It is drawn only
-  // when there is something to say, so a branch without a PR keeps the three
-  // environment rows it always had.
-  const pullRequestLabel =
-    pullRequest && pullRequestState
-      ? `${t('Pull request')} #${pullRequest.number} · ${pullRequestStateLabel(pullRequestState, t)}${
-          pullRequest.title ? ` · ${pullRequest.title}` : ''
-        }`
-      : ''
 
   const [refreshing, setRefreshing] = useState(false)
   const [commitOpen, setCommitOpen] = useState(false)
@@ -516,22 +603,6 @@ export const TaskPanel = memo(function TaskPanel({ onOpenTask, onOpenCommand }: 
                 />
                 <span className="task-panel__row-label">{t('Change graph')}</span>
               </button>
-              {pullRequest && pullRequestState ? (
-                <button
-                  type="button"
-                  className="task-panel__row task-panel__pr"
-                  data-state={pullRequestState}
-                  title={pullRequestLabel}
-                  aria-label={pullRequestLabel}
-                  onClick={() => {
-                    void window.pi.shell.openExternal(pullRequest.url)
-                  }}
-                >
-                  <PullRequestStateGlyph state={pullRequestState} className="task-panel__row-icon" />
-                  <span className="task-panel__row-label">{t('Pull request')}</span>
-                  <span className="task-panel__pr-number">#{pullRequest.number}</span>
-                </button>
-              ) : null}
             </div>
           ) : null}
         </TaskSection>
@@ -568,6 +639,8 @@ export const TaskPanel = memo(function TaskPanel({ onOpenTask, onOpenCommand }: 
           language={language}
           onOpenTask={onOpenCommand}
         />
+
+        <SwarmTeamSection />
 
         {subagents.length > 0 ? (
           <TaskSection

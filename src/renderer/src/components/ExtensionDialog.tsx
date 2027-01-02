@@ -223,6 +223,12 @@ const ApprovalPreview = memo(function ApprovalPreview({ approval }: { approval: 
           </button>
         ) : null}
       </div>
+      {approval.workerName ? (
+        <div className="modal__approval-cwd">
+          <span>{t('Swarm worker')}</span>
+          <code>{approval.workerName}</code>
+        </div>
+      ) : null}
       {approval.toolSource !== 'builtin' ? (
         <div className="modal__approval-cwd">
           <span>{t('Tool source')}</span>

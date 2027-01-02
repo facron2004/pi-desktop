@@ -2309,6 +2309,8 @@ async function detailFromProcesses(
       '-c',
       'core.quotepath=false',
       'show',
+      '-m',
+      '--first-parent',
       '--format=%H%x1f%s%x1f%an%x1f%at%x1f%P%x1f%b%x00',
       '--name-status',
       '-M',
@@ -2319,7 +2321,17 @@ async function detailFromProcesses(
   )
   const numstatRead = git(
     root,
-    ['show', '--format=', '--numstat', '-M', '-z', ...(includePatch ? ['-p', '--no-color'] : []), hash],
+    [
+      'show',
+      '-m',
+      '--first-parent',
+      '--format=',
+      '--numstat',
+      '-M',
+      '-z',
+      ...(includePatch ? ['-p', '--no-color'] : []),
+      hash
+    ],
     COMMIT_TIMEOUT_MS
   )
   const [metaAndStatus, diffRead] = await Promise.all([metaRead, numstatRead])
@@ -2377,7 +2389,9 @@ export function readCommitPatch(root: string, hash: string): Promise<GitPatch | 
     // The warm child carries the patch with the commit's metadata, so a dialog
     // that asked for the detail first is answered without a process.
     const warm = await readCommitDiff(root, hash)
-    const shown = warm ? null : await git(root, ['show', '--no-color', '--format=', '-M', hash], COMMIT_TIMEOUT_MS)
+    const shown = warm
+      ? null
+      : await git(root, ['show', '-m', '--first-parent', '--no-color', '--format=', '-M', hash], COMMIT_TIMEOUT_MS)
     if (!warm && shown?.code !== 0) return null
     const capped = capUtf8Text(warm ? warm.patch : (shown?.stdout ?? ''), MAX_PATCH_BYTES)
     const value: GitPatch = { text: capped.text, truncated: capped.truncated }
@@ -2425,7 +2439,18 @@ async function commitSides(
     const keptEntry = keptDetail?.files?.find((file) => file.path === filePath)
     const nameStatusPromise = keptDetail
       ? Promise.resolve<GitOutput | null>(null)
-      : git(root, ['-c', 'core.quotepath=false', 'show', '--name-status', '--format=', '-M', '-z', hash])
+      : git(root, [
+          '-c',
+          'core.quotepath=false',
+          'show',
+          '-m',
+          '--first-parent',
+          '--name-status',
+          '--format=',
+          '-M',
+          '-z',
+          hash
+        ])
     // `parentHash` is already on the kept detail (undefined on a root commit):
     // `firstParentOf` on top of it read the commit object again on the child, or
     // spawned `git rev-parse` on a spawned road, once per file for an answer in

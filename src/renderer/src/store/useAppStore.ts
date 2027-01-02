@@ -1045,6 +1045,11 @@ export interface AppStore {
    * blocked inside a swarm tool call, so this travels as an extension command.
    */
   stopSwarmWorker: (name: string, sessionKey?: string) => Promise<void>
+  /**
+   * Disband a named swarm worker (or the whole team when omitted) via the live
+   * extension command, retiring idle or failed workers without disturbing peers.
+   */
+  disbandSwarmWorker: (name: string, sessionKey?: string) => Promise<boolean>
   isStreaming: boolean
   piState?: PiState
   models: ModelInfo[]
@@ -3706,6 +3711,23 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     }
   },
 
+  async disbandSwarmWorker(name, sessionKey) {
+    const key = sessionKey || viewKeyOf(get())
+    if (!key) {
+      get().showToast('Start a conversation first', 'warning')
+      return false
+    }
+    const trimmed = name.trim()
+    const message = trimmed ? `/desktop-swarm-disband ${trimmed}` : '/desktop-swarm-disband'
+    try {
+      await tracedRpc(threadKey(key), 'prompt', { message }, 30_000, 'swarm-disband')
+      return true
+    } catch (error) {
+      get().showToast(messageOf(error), 'warning')
+      return false
+    }
+  },
+
   bootstrap() {
     if (bootstrapPromise) return bootstrapPromise
     const work = (async () => {
@@ -4697,7 +4719,7 @@ export const useAppStore = create<AppStore>((rawSet, get) => {
     const item = thread?.items.find(
       (entry): entry is ToolItem => entry.kind === 'tool' && entry.toolCallId === toolCallId
     )
-    if (!item || !item.resultTruncated || item.resultLoading) return
+    if (!item || (!item.resultTruncated && !item.detailsTruncated) || item.resultLoading) return
     if (item.resultLoadFailed && !options.retry) return
     const batch = toolOutputBatchFor(key)
     if (batch.ids.has(toolCallId)) return
@@ -12044,7 +12066,10 @@ function handleExtensionUi(
         if (isAgentMode(mode)) set({ agentMode: mode, hasLiveTaskMode: true })
         break
       }
-      const text = key === GOAL_STATUS_KEY
+      // Both Goal and Swarm statuses carry structured JSON. Collapsing
+      // whitespace on the raw JSON string destroys indentation inside live
+      // worker code blocks, diffs, and paths with consecutive spaces.
+      const text = key === GOAL_STATUS_KEY || key === SWARM_STATUS_KEY
         ? request.statusText ?? ''
         : request.statusText ? stripAnsi(request.statusText).replace(/\s+/g, ' ').trim() : ''
       set((state) => ({

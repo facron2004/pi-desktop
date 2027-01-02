@@ -341,6 +341,8 @@ export class PiRuntime extends EventEmitter {
             [
               swarmFile,
               swarmExtension({
+                defaults: this.options.getSubagentModel?.() ?? {},
+                agents: this.options.getAgentPresets?.(options.cwd) ?? [],
                 workerContextPath: expectedStaticFiles.swarmWorker,
                 permissionExtensionPath: subagentPermissionFile,
                 permissionTitle,

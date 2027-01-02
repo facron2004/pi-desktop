@@ -219,8 +219,10 @@ test('item 10: a11y, ReviewView line navigation and icon, embedded terminal focu
   const conversationMenu = read('src/renderer/src/components/ConversationMenu.tsx')
   assert.match(conversationMenu, /\{onDisk && canRename \? \([\s\S]{0,600}?t\('Rename'\)/)
 
-  // SwarmPanel only references #swarm-worker-detail when that panel is mounted.
-  assert.match(swarm, /aria-controls=\{selected \? 'swarm-worker-detail' : undefined\}/)
+  // SwarmPanel only references its inspector when that panel is mounted, paired via useId().
+  assert.match(swarm, /const detailId = useId\(\)/)
+  assert.match(swarm, /aria-controls=\{selected \? detailId : undefined\}/)
+  assert.match(swarm, /id=\{detailId\}\s+className="swarm__inspector"/)
 
   // ReviewView uses FolderOpen for Reveal in file manager and wires onOpenLine into DiffView.
   assert.doesNotMatch(review, /FileWarning/)

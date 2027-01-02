@@ -1,8 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import { countChangedFiles } from '../src/renderer/src/lib/changes'
 import { systemRendersEmoji } from '../src/renderer/src/lib/emoji-probe'
-import { diffableEdits } from '../src/renderer/src/lib/tool-renderers'
+import { diffableEdits, summarizeTool, toolRendererOf, toolToneOf } from '../src/renderer/src/lib/tool-renderers'
 import { filterModels, getModelSearchCacheStats, normalizeModelSearchText } from '../src/renderer/src/lib/model-search'
 import {
   formatClock,
@@ -769,4 +771,161 @@ test('the emoji probe asks for the font unless the system drew a glyph', () => {
   assert.equal(systemRendersEmoji(surface('', 'tofu-png')), false)
   assert.equal(systemRendersEmoji({ render: () => { throw new Error('no canvas') } }), false)
   assert.equal(systemRendersEmoji(undefined), false)
+})
+
+test('summarizeTool covers all Swarm tools with readable labels and concise details', () => {
+  const swarmCall = (toolName: string, args: Record<string, unknown> = {}): ToolItem => ({
+    id: `swarm-${toolName}`,
+    kind: 'tool',
+    toolCallId: `call-${toolName}`,
+    toolName,
+    args,
+    status: 'ok',
+    timestamp: 1,
+    order: 1
+  })
+
+  assert.equal(toolRendererOf('swarm_revert'), 'subagent')
+  assert.equal(toolToneOf('swarm_revert'), 'subagent')
+
+  assert.deepEqual(summarizeTool(swarmCall('swarm_spawn', { name: 'alpha', role: 'Fix auth tests' })), {
+    label: 'Spawn worker',
+    detail: 'alpha · Fix auth tests',
+    tone: 'subagent'
+  })
+  assert.deepEqual(summarizeTool(swarmCall('swarm_spawn', { name: 'alpha', model: 'anthropic/claude' })), {
+    label: 'Spawn worker',
+    detail: 'alpha · anthropic/claude',
+    tone: 'subagent'
+  })
+
+  assert.deepEqual(summarizeTool(swarmCall('swarm_task', { name: 'alpha', task: 'Patch login flow' })), {
+    label: 'Assign worker',
+    detail: 'alpha · Patch login flow',
+    tone: 'subagent'
+  })
+  assert.deepEqual(
+    summarizeTool(swarmCall('swarm_task', { tasks: [{ name: 'alpha', task: 'Single batch task' }] })),
+    { label: 'Assign worker', detail: 'alpha · Single batch task', tone: 'subagent' }
+  )
+  assert.deepEqual(
+    summarizeTool(
+      swarmCall('swarm_task', {
+        tasks: [
+          { name: 'alpha', task: 'A' },
+          { name: 'beta', task: 'B' }
+        ],
+        backlog: ['C', 'D', 'E']
+      })
+    ),
+    { label: 'Assign worker', detail: '2 tasks +3 backlog · alpha, beta', tone: 'subagent' }
+  )
+  assert.deepEqual(
+    summarizeTool(
+      swarmCall('swarm_task', {
+        tasks: [
+          { name: 'w1', task: '1' },
+          { name: 'w2', task: '2' },
+          { name: 'w3', task: '3' },
+          { name: 'w4', task: '4' }
+        ]
+      })
+    ),
+    { label: 'Assign worker', detail: '4 tasks · w1, w2, w3 +1', tone: 'subagent' }
+  )
+
+  assert.deepEqual(summarizeTool(swarmCall('swarm_message', { name: 'alpha', message: 'Re-run unit tests' })), {
+    label: 'Message worker',
+    detail: 'alpha · Re-run unit tests',
+    tone: 'subagent'
+  })
+
+  assert.deepEqual(summarizeTool(swarmCall('swarm_collect', { names: ['alpha', 'beta'], waitMode: 'any' })), {
+    label: 'Collect workers',
+    detail: 'alpha, beta · any',
+    tone: 'subagent'
+  })
+  assert.deepEqual(summarizeTool(swarmCall('swarm_collect', { name: 'alpha' })), {
+    label: 'Collect workers',
+    detail: 'alpha',
+    tone: 'subagent'
+  })
+  assert.deepEqual(summarizeTool(swarmCall('swarm_collect', {})), {
+    label: 'Collect workers',
+    detail: '',
+    tone: 'subagent'
+  })
+
+  assert.deepEqual(summarizeTool(swarmCall('swarm_status', {})), {
+    label: 'Swarm',
+    detail: '',
+    tone: 'subagent'
+  })
+  assert.deepEqual(summarizeTool(swarmCall('swarm_status', { diffOffset: 0 })), {
+    label: 'Swarm',
+    detail: 'diff',
+    tone: 'subagent'
+  })
+  assert.deepEqual(summarizeTool(swarmCall('swarm_status', { diffOffset: 16000 })), {
+    label: 'Swarm',
+    detail: 'diff @ 16000',
+    tone: 'subagent'
+  })
+
+  assert.deepEqual(
+    summarizeTool(
+      swarmCall('swarm_integrate', {
+        head: 'a1b2c3d4e5f67890',
+        checks: ['npm run typecheck', 'npm run lint', 'npm test']
+      })
+    ),
+    { label: 'Integrate swarm', detail: 'a1b2c3d4 · npm run typecheck, npm run lint +1', tone: 'subagent' }
+  )
+
+  assert.deepEqual(summarizeTool(swarmCall('swarm_revert', { name: 'alpha' })), {
+    label: 'Revert worker',
+    detail: 'alpha',
+    tone: 'subagent'
+  })
+
+  assert.deepEqual(summarizeTool(swarmCall('swarm_disband', { name: 'alpha' })), {
+    label: 'Disband worker',
+    detail: 'alpha',
+    tone: 'subagent'
+  })
+  assert.deepEqual(summarizeTool(swarmCall('swarm_disband', {})), {
+    label: 'Disband team',
+    detail: '',
+    tone: 'subagent'
+  })
+})
+
+test('Swarm chat cards, result panel, task rail, and inspector route wire cleanly', () => {
+  const read = (rel: string) => readFileSync(path.resolve(process.cwd(), rel), 'utf8')
+  const resultPanel = read('src/renderer/src/components/conversation/ToolResultPanel.tsx')
+  const toolCard = read('src/renderer/src/components/ToolCard.tsx')
+  const taskPanel = read('src/renderer/src/components/TaskPanel.tsx')
+  const app = read('src/renderer/src/App.tsx')
+  const types = read('src/shared/types.ts')
+
+  // Swarm reports render as Markdown except raw unified diffs (`swarm_status` with `diffOffset`).
+  assert.match(resultPanel, /const isSwarmMarkdownResult =/)
+  assert.match(resultPanel, /item\.toolName === 'swarm_status' && typeof item\.args\?\.diffOffset !== 'number'/)
+  assert.match(resultPanel, /item\.toolName === 'subagent' \|\| isSwarmMarkdownResult/)
+  assert.match(resultPanel, /isSwarmMarkdownResult && Boolean\(visibleResult\) && item\.args\?\.wait !== false/)
+
+  // ToolCard exposes a quick Open Swarm action on swarm_* calls in both presentations.
+  assert.match(toolCard, /const isSwarmTool = item\.toolName\.startsWith\('swarm_'\)/)
+  assert.match(toolCard, /detail:\s*\{\s*tab:\s*'swarm'\s*\}/)
+  assert.equal((toolCard.match(/title=\{t\('Open Swarm'\)\}/g) ?? []).length, 2)
+
+  // TaskPanel mounts an isolated SwarmTeamSection that opens the Swarm page.
+  assert.match(taskPanel, /const SwarmTeamSection = memo\(function SwarmTeamSection\(\)/)
+  assert.match(taskPanel, /title=\{t\('Swarm team'\)\}/)
+  assert.match(taskPanel, /t\('Open Swarm'\)/)
+  assert.match(taskPanel, /detail:\s*\{\s*tab:\s*'swarm'\s*\}/)
+
+  // Shared InspectorRequest and App.tsx route `{ tab: 'swarm' }` to SwarmPanel.
+  assert.match(types, /export interface InspectorRequest \{[\s\S]{0,160}?'swarm'/)
+  assert.match(app, /if \(request\?\.tab === 'swarm'\) \{\s*handlePanelViewChange\('swarm'\)\s*setChangesOpen\(true\)\s*return\s*\}/)
 })

@@ -118,13 +118,22 @@ export const ToolResultPanel = memo(function ToolResultPanel({
     () => (shown && result ? countLines(result) : 0),
     [shown, result]
   )
+  // Swarm worker reports are Markdown prose like subagent answers, except
+  // `swarm_status` with `diffOffset`, which returns a raw unified Git patch.
+  const isSwarmMarkdownResult =
+    item.toolName === 'swarm_task' ||
+    item.toolName === 'swarm_message' ||
+    item.toolName === 'swarm_collect' ||
+    (item.toolName === 'swarm_status' && typeof item.args?.diffOffset !== 'number')
   // Multi-line command/error/large-read output is already line-paged by
   // LogOutput (200 lines per page + tail jump), so slicing by characters first
   // would double-truncate and hide the tail of long build logs. Keep character
-  // truncation for single-line blobs, subagent markdown, and highlighted reads.
+  // truncation for single-line blobs, subagent/swarm markdown, and highlighted reads.
   const usesLogOutput =
     item.status === 'error' ||
-    (item.toolName !== 'subagent' && (item.toolName !== 'read' || resultLines > LOG_PAGE_LINES))
+    (item.toolName !== 'subagent' &&
+      !isSwarmMarkdownResult &&
+      (item.toolName !== 'read' || resultLines > LOG_PAGE_LINES))
   const bypassCharTruncate =
     usesLogOutput && resultLines > 1 && result.length <= resultLines * RESULT_PREVIEW
   const truncated = !bypassCharTruncate && result.length > RESULT_PREVIEW
@@ -202,6 +211,7 @@ export const ToolResultPanel = memo(function ToolResultPanel({
     item.toolName === 'write' ||
     item.toolName === 'edit' ||
     item.toolName === 'subagent' ||
+    (isSwarmMarkdownResult && Boolean(visibleResult) && item.args?.wait !== false) ||
     Boolean(plan) ||
     Boolean(shot) ||
     Boolean(question) ||
@@ -310,7 +320,7 @@ export const ToolResultPanel = memo(function ToolResultPanel({
       {visibleResult && item.status !== 'error' && !suppressResult ? (
         item.toolName === 'read' && visibleResultLines <= LOG_PAGE_LINES ? (
           <CodeSnippet code={visibleResult} language={language} wrap startLine={readStartLine} />
-        ) : item.toolName === 'subagent' ? (
+        ) : item.toolName === 'subagent' || isSwarmMarkdownResult ? (
           <div className="tool__plan">
             <Markdown>{visibleResult}</Markdown>
           </div>
